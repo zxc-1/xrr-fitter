@@ -1,6 +1,27 @@
 # R23 release acceptance
 
-## Current release preparation — 2026-10-22
+## Published release 0.2.5 — 2026-10-23
+
+This section records the published 0.2.5 release and supersedes the
+2026-10-22 preparation record below. It is not publication approval for any
+later version. GitHub state was rechecked on 2026-12-05.
+
+| Scope | Evidence and boundary |
+|---|---|
+| Release | [`v0.2.5`](https://github.com/zxc-1/xrr-fitter/releases/tag/v0.2.5), published 2026-10-23 and marked latest. Annotated tag object `d858cb760b1ea5ccfa545fb2869052517691eb50` binds commit `377cf3b68ad0a172891ffb68f430fd4f9f6401bf`. Six assets: wheel, sdist, Windows executable and its identity JSON, `artifact-manifest.json` and `release-identity.json` |
+| Release identity | `release-identity.json` reports `PASS` for `377cf3b`. Its test manifest was collected at `2430c5ad3285b5fe102d712ecda45b6d4dd52e53` with collection SHA-256 `08686568ec933ac8b6431c3f180c32d98bc529039f15884dc1e4ca30c4d0b24e`; `approved_data` remains `NOT_RUN: owner post-delivery acceptance` |
+| Statistical producer | [run 39810747651](https://github.com/zxc-1/xrr-fitter/actions/runs/39810747651), attempt 1, computed the corpus at `1bd9508196455e47737c4f777945918823a1df92` (tree `9e24ee2d159b28b05cbf697ca71c6b18037d4b33`). Preflight, all eight shards, aggregate and release jobs succeeded; the aggregate `tools/verify.py statistical` gate passed for the 220-case corpus |
+| Main revalidation | [run 39878640270](https://github.com/zxc-1/xrr-fitter/actions/runs/39878640270) revalidated producer 39810747651 with `compute: false` at merge `4686809cc7ef2683368d97432c91b0652d3f86f6`, whose tree equals the producer tree. Aggregate and release identity passed without new fits |
+| Tag workflow | [run 39920873450](https://github.com/zxc-1/xrr-fitter/actions/runs/39920873450), attempt 2 at `377cf3b`: quality, tools, unit, gui, integration, spawn, regression, candidate readiness, distribution, identity, release, Windows build, draft release and checkpoint succeeded. The statistical aggregate reused producer 39810747651 with `compute: false`, so the shard job was skipped by design. `377cf3b` differs from `4686809` only in `verification/r23/tests.json`, which binds the collection to hosted Python 3.12.10 |
+| Historical 0.2.4 | [`v0.2.4`](https://github.com/zxc-1/xrr-fitter/releases/tag/v0.2.4) was published later the same day as a historical release. It keeps its original six assets bound to `7c93d06119d38ab169a2e698c8b7612aea5810fb`; no scientific fits were rerun for that publication |
+| Evidence retention | Statistical uploads use 14-day retention and `verify.yml` uploads use 1 day. On 2026-12-05 the Actions API listed no artifacts for runs 39810747651 and 39920873450, so their raw shard outcomes can no longer be downloaded. Job logs were still readable on that date and are subject to the repository's log retention |
+| Remaining boundaries | Real-data acceptance is `NOT_RUN`. Windows physical input and native frozen-GUI interaction are unverified. On macOS, accepted structure drop/reorder is UNVERIFIED and Dock quit, OS logout and trackpad inertia are NOT_RUN ([desktop record](macos-desktop-2026-10-21.md)). Advisory coverage of the ensurepip seed, OS and full runtime-loader closure remains incomplete |
+
+## Release preparation — 2026-10-22 (historical)
+
+The published 0.2.5 release above supersedes this preparation snapshot. Its
+wording, including "current", "next package" and unmet release acceptance,
+describes 2026-10-22.
 
 This section supersedes the undated interpretation of the historical verdict
 below. The source now prepares **0.2.5**; this document is not publication approval.
@@ -108,7 +129,9 @@ a separate backup destination and a successful restore check are available.
 The following records the original R23 candidate. Its frozen R22 subsystem and
 migration ledger were subsequently removed from the active source and retained on
 `archive/r22-reference`. Its test counts and release wording describe that dated
-candidate, not the current checkout.
+candidate, not the current checkout. The `archive/r22-reference` branch no longer
+exists; the last commit containing the complete subsystem,
+`bde5147f0a97d5dd5c3949882f61f82f702f708c`, remains in `main` history.
 
 | Scope | Verdict |
 |---|---|

@@ -145,16 +145,18 @@ scientific cases and their limits.
 
 ## Release and acceptance status
 
-The source tree prepares package `0.2.5`. As checked on 2026-10-21, the latest
-published release is `v0.2.3`; `v0.2.4` remains a draft bound to its 2026-09-16
-commit and does not contain the later fixes. Package builds and normal branch
-checks do not constitute a new published release.
+As checked on 2026-12-05, the latest published release is
+[`v0.2.5`](https://github.com/zxc-1/xrr-fitter/releases/tag/v0.2.5), published on
+2026-10-23 from commit `377cf3b`. `v0.2.4` was published the same day as a
+historical release with its original 2026-09-16 assets and does not contain the
+0.2.5 fixes. Package builds and normal branch checks do not constitute a new
+published release.
 
 Owner-approved real-data acceptance has not been completed. macOS desktop and
 Windows native-platform Qt checks have different input coverage; neither claims
 unverified physical trackpad or desktop drag/drop behavior. The
 [release acceptance record](docs/acceptance/r23-release-acceptance.md) tracks these
-boundaries, the current release preparation, and the dated historical evidence.
+boundaries, the published 0.2.5 evidence, and the dated historical evidence.
 
 ## Public API
 

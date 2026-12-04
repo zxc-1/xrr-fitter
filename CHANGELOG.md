@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The source tree prepares **0.2.5**. No 0.2.5 tag or release has been published.
-The existing 0.2.4 draft retains its original artifacts and source identity.
+No changes since 0.2.5.
+
+## [0.2.5] — 2026-10-23
+
+Published on 2026-10-23 from the annotated tag `v0.2.5`, which binds commit
+`377cf3b68ad0a172891ffb68f430fd4f9f6401bf`.
 
 ### Added
 - Folder import and filename-driven structure review, with clearer fitting,
@@ -33,6 +37,18 @@ The existing 0.2.4 draft retains its original artifacts and source identity.
   schema and the distinction between tagged drafts and published releases.
 - Online help uses a published, immutable guide snapshot so candidate builds
   open the manual before their version tag exists.
+- Local search and profile-basin recovery reflect Gaussian proposals at
+  parameter bounds instead of clipping them, so starts no longer sit at zero
+  resolution or roughness where the derivative vanishes. Interior proposals,
+  seeds, draw counts, sigma and solver budgets are unchanged.
+- When the first Stage E result materially improves on the best selectable
+  parent, later seeds add one local restart path around it. Only that path
+  contracts high-sensitivity coordinates by the residual Jacobian's column RMS;
+  seed counts, per-path solver budgets and classification thresholds are
+  unchanged.
+- Statistical shards keep the classification reasons, candidates and bootstrap
+  failure records of a case whose result fails its assertions in a separate
+  `failure-diagnostics.json`; the shard is still reported as failed.
 
 ### Security
 - Update the pinned bootstrap, build and audit installer to pip 26.2.2 for
@@ -40,10 +56,12 @@ The existing 0.2.4 draft retains its original artifacts and source identity.
 - Update locked Pillow inputs from 12.3.0 to 13.0.0 to resolve the advisory
   failures, with verified wheel bytes and refreshed environment evidence.
 
-## [0.2.4] — draft candidate, tagged 2026-09-16
+## [0.2.4] — tagged 2026-09-16, published 2026-10-23
 
-As checked on 2026-10-21, this candidate is still unpublished. The annotated tag
-and draft assets bind commit `7c93d06119d38ab169a2e698c8b7612aea5810fb`.
+Published on 2026-10-23, after 0.2.5, as a historical release with its original
+six assets. The annotated tag and assets bind commit
+`7c93d06119d38ab169a2e698c8b7612aea5810fb`; the release does not contain the
+0.2.5 fixes.
 
 ### Added
 - Explicit robust-log, Gaussian, and Poisson fitting objectives, project schema
@@ -77,8 +95,10 @@ retained here rather than presented as new 0.2.5 changes.
 
 ### Removed
 - The R22 reference-replay verification subsystem, its release-spec oracle, and
-  the R22 migration ledger. The full subsystem is preserved on the
-  `archive/r22-reference` branch.
+  the R22 migration ledger. The `archive/r22-reference` branch originally named
+  here no longer exists. The last commit containing the complete subsystem,
+  `bde5147f0a97d5dd5c3949882f61f82f702f708c`, remains in `main` history as the
+  parent of removal commit `8dd5801`.
 
 ### Fixed
 - Filename-driven batch imports now order layers from backing to surface.
@@ -88,6 +108,7 @@ retained here rather than presented as new 0.2.5 changes.
 - [0.2.2](https://github.com/zxc-1/xrr-fitter/releases/tag/v0.2.2) — 2026-07-31.
 - [0.2.1](https://github.com/zxc-1/xrr-fitter/releases/tag/v0.2.1) — 2026-07-30.
 
-[Unreleased]: https://github.com/zxc-1/xrr-fitter/compare/v0.2.4...main
-[0.2.4]: https://github.com/zxc-1/xrr-fitter/tree/v0.2.4
+[Unreleased]: https://github.com/zxc-1/xrr-fitter/compare/v0.2.5...main
+[0.2.5]: https://github.com/zxc-1/xrr-fitter/releases/tag/v0.2.5
+[0.2.4]: https://github.com/zxc-1/xrr-fitter/releases/tag/v0.2.4
 [0.2.3]: https://github.com/zxc-1/xrr-fitter/releases/tag/v0.2.3
