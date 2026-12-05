@@ -46,14 +46,38 @@ def source_identity() -> dict:
 
 
 def run_group(directory, cases, acquisition):
+    if (directory / "input.xrrproj.json").exists():
+        raise FileExistsError(f"existing run evidence at {directory}; choose a new output directory")
     project = default_count_project(directory / "data", cases, acquisition)
+    if project.fit_config.local_workers > 8:
+        raise ValueError("default-import verification permits at most eight local workers")
     api.save_project(project, directory / "input.xrrproj.json")
     load_before = os.getloadavg()
     started = time.perf_counter()
     stages = []
     last_stages = {}
 
+    def checkpoint(updated):
+        api.save_project(updated, directory / "checkpoint.xrrproj.json")
+
     def progress(event):
+        record = {
+            name: getattr(event, name)
+            for name in (
+                "dataset_id",
+                "stage",
+                "message",
+                "completed",
+                "total",
+                "nfev",
+                "best_objective",
+                "iteration",
+                "step_size",
+            )
+        }
+        record["elapsed_s"] = time.perf_counter() - started
+        with (directory / "progress.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, default=str) + "\n")
         key = (event.dataset_id, str(event.stage))
         if last_stages.get(event.dataset_id) != key[1]:
             last_stages[event.dataset_id] = key[1]
@@ -61,7 +85,7 @@ def run_group(directory, cases, acquisition):
             with (directory / "stages.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(stages[-1]) + "\n")
 
-    result = api.fit_automatically(project, progress_callback=progress)
+    result = api.fit_automatically(project, progress_callback=progress, checkpoint_callback=checkpoint)
     duration = time.perf_counter() - started
     rows = [dataset_record(result.updated_project, case, acquisition) for case in cases]
     summary = api.summarize_automatic_results(result.updated_project)
@@ -116,6 +140,7 @@ def run_matrix(output, selected, holdout):
     output.mkdir(parents=True, exist_ok=True)
     identity = source_identity()
     acquisitions = holdout_acquisitions() if holdout else (Acquisition(),)
+    passed = True
     for acquisition in acquisitions:
         for name, cases in _groups(selected):
             target = output / acquisition.name / name
@@ -129,6 +154,7 @@ def run_matrix(output, selected, holdout):
                 # The offline harness continues the matrix but always publishes a failed record.
                 record.update(elapsed_s=time.perf_counter() - started, load_after=os.getloadavg())
                 record.update({"exception": f"{type(error).__name__}: {error}", "traceback": traceback.format_exc()})
+            passed = bool(record.get("rows")) and all(row["acceptance_passed"] for row in record["rows"]) and passed
             with (output / "results.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
             write_table(output)
@@ -147,16 +173,17 @@ def run_matrix(output, selected, holdout):
                 ),
                 flush=True,
             )
+    return 0 if passed else 1
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cases", nargs="+", choices=[name for name, _ in _groups(None)])
     parser.add_argument("--holdout", action="store_true")
-    options = parser.parse_args()
-    run_matrix(options.output, options.cases, options.holdout)
+    options = parser.parse_args(argv)
+    return run_matrix(options.output, options.cases, options.holdout)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

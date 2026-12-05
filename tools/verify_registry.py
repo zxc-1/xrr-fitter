@@ -141,6 +141,7 @@ MODE_REGISTRY: Mapping[str, Mode] = {
         )
     ),
     "default-import": Mode((PYTEST_PREFIX + ("tests/acceptance/test_default_import_recovery.py", "-q"),)),
+    "manual-recovery": Mode((PYTEST_PREFIX + ("tests/acceptance/test_documented_manual_recovery.py", "-q"),)),
     "statistical": Mode((PYTEST_PREFIX + ("tests/acceptance/test_synthetic_recovery_corpus.py", "-q"),)),
     "approved-data": Mode(
         (

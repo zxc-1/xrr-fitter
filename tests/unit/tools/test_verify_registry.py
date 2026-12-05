@@ -131,6 +131,7 @@ def _expected_registry(module) -> dict[str, tuple[tuple[str, ...], ...]]:
             ),
         ),
         "default-import": (pytest_prefix + ("tests/acceptance/test_default_import_recovery.py", "-q"),),
+        "manual-recovery": (pytest_prefix + ("tests/acceptance/test_documented_manual_recovery.py", "-q"),),
         "statistical": (pytest_prefix + ("tests/acceptance/test_synthetic_recovery_corpus.py", "-q"),),
         "approved-data": (
             pytest_prefix + ("tests/acceptance/test_real_data_workflows.py", "-q"),

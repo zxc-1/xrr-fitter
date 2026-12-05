@@ -23,6 +23,7 @@ def _registry_names() -> tuple[str, ...]:
         "spawn",
         "regression",
         "default-import",
+        "manual-recovery",
         "statistical",
         "approved-data",
         "distribution",
