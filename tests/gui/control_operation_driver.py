@@ -294,7 +294,9 @@ class ControlDriver:
         """Drive nested exec loops without replacing dialog implementations."""
         remaining = list(handlers)
         failures = []
-        seen = []
+        # The modal active before this nested operation belongs to its caller.
+        parent_modal = QApplication.activeModalWidget()
+        seen = [] if parent_modal is None else [parent_modal]
         attempts = [0]
         timer = QTimer()
         timer.setInterval(10)
