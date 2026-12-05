@@ -12,6 +12,7 @@ import sys
 import time
 import traceback
 from dataclasses import asdict
+from math import isfinite
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +111,44 @@ def _groups(selected):
     return groups
 
 
+def _batch_acceptance_errors(record, count):
+    rows = record["rows"]
+    thicknesses = [row.get("parameters", {}).get("component.0.thickness_a", float("nan")) for row in rows]
+    uniformity = record.get("uniformity", ())
+    checks = (
+        (all(row.get("role") == "joint" for row in rows), "batch joint refinement unavailable"),
+        (all(row.get("statistics_member") is True for row in rows), "batch statistics membership incomplete"),
+        (
+            all(isfinite(value) for value in thicknesses) and thicknesses == sorted(thicknesses),
+            "batch thickness trend incorrect",
+        ),
+        (bool(uniformity) and uniformity[0].get("count") == count, "batch uniformity count incomplete"),
+    )
+    return [reason for passed, reason in checks if not passed]
+
+
+def _group_acceptance_errors(name, cases, record):
+    rows = record.get("rows", ())
+    if tuple(row["case"] for row in rows) != tuple(case.identifier for case in cases):
+        return ["dataset rows do not match requested cases"]
+    errors = [] if rows and all(row["acceptance_passed"] for row in rows) else ["dataset acceptance failed"]
+    if name == "batch":
+        errors.extend(_batch_acceptance_errors(record, len(cases)))
+    return errors
+
+
+def _failure_rows(record):
+    messages = {
+        "HARNESS ERROR": record.get("exception"),
+        "ACCEPTANCE FAILED": "; ".join(record.get("acceptance_errors", ())),
+    }
+    return [
+        f"| {record['acquisition']['name']} | {record['group']} | {status} | | | {message} | | |"
+        for status, message in messages.items()
+        if message
+    ]
+
+
 def write_table(output):
     lines = [
         "| Acquisition | Case | Status | Film thickness Å | Best / truth objective | Failed checks | Time s | Load |",
@@ -129,10 +168,7 @@ def write_table(output):
                 f"{row['objective']} / {truth.get('objective')} | {failed} | "
                 f"{record['elapsed_s']:.1f} | {record['load_before'][0]:.1f}–{record['load_after'][0]:.1f} |"
             )
-        if record.get("exception"):
-            lines.append(
-                f"| {record['acquisition']['name']} | {record['group']} | HARNESS ERROR | | | {record['exception']} | | |"
-            )
+        lines.extend(_failure_rows(record))
     (output / "results.md").write_text("\n".join(lines) + "\n")
 
 
@@ -154,7 +190,9 @@ def run_matrix(output, selected, holdout):
                 # The offline harness continues the matrix but always publishes a failed record.
                 record.update(elapsed_s=time.perf_counter() - started, load_after=os.getloadavg())
                 record.update({"exception": f"{type(error).__name__}: {error}", "traceback": traceback.format_exc()})
-            passed = bool(record.get("rows")) and all(row["acceptance_passed"] for row in record["rows"]) and passed
+            errors = _group_acceptance_errors(name, cases, record)
+            record.update(acceptance_passed=not errors, acceptance_errors=errors)
+            passed = not errors and passed
             with (output / "results.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
             write_table(output)
@@ -165,6 +203,7 @@ def run_matrix(output, selected, holdout):
                         "acquisition": acquisition.name,
                         "elapsed_s": record["elapsed_s"],
                         "exception": record.get("exception"),
+                        "acceptance_errors": errors,
                         "results": [
                             (row["case"], row["status"], row["acceptance_passed"]) for row in record.get("rows", [])
                         ],
