@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from tests.support.model_cases import prepared_data, simple_structure
 
+from xrr_fitter.analysis.boundaries import problem_boundary_hits
 from xrr_fitter.analysis.report import build_uncertainty_report
 from xrr_fitter.evaluation import encode_physical_vector, evaluate_model
 from xrr_fitter.fit.candidates import candidate_from_evaluation
@@ -172,3 +173,46 @@ def test_cross_constraint_target_is_not_a_joint_boundary_axis() -> None:
     report = _joint_report(problem, np.array([RESOLVED / UPPER]))
     assert report.boundary_hits == ()
     assert report.covariance is not None
+
+
+def _footprint_problem(value, seed=17):
+    name = "instrument.footprint_spill_angle_deg"
+    data = prepared_data(size=120, two_theta_deg=np.linspace(0.01, 6.0, 120))
+    data = replace(
+        data,
+        intensity_sigma_normalized=np.full(120, 1e-8),
+        intensity_sigma_raw=np.full(120, 1e-8 * data.normalization),
+    )
+    config = replace(FitConfig.fast(seed), noise_model="gaussian", scale_prior_enabled=False)
+    initial = compile_fit_problem(data, simple_structure(), InstrumentSpec(), config)
+    settings = tuple(
+        ParameterSetting(item.name, value, 0.0, 90.0)
+        if item.name == name
+        else ParameterSetting(item.name, item.initial, item.lower, item.upper, freedom=ParameterFreedom.FIXED)
+        for item in initial.parameter_definitions
+    )
+    problem = compile_fit_problem(data, initial.structure, initial.instrument, config, settings)
+    prediction = evaluate_model(problem, encode_physical_vector(problem, {})).model_normalized
+    observed = _observed_data(data, prediction, "gaussian", seed)
+    return compile_fit_problem(observed, problem.structure, problem.instrument, config, settings)
+
+
+def test_resolved_footprint_keeps_local_and_shared_covariance():
+    name = "instrument.footprint_spill_angle_deg"
+    members = (_footprint_problem(0.2), _footprint_problem(0.2, seed=18))
+    report = _single_report(members[0])
+    assert report.boundary_hits == ()
+    assert report.covariance is not None
+    shared = SharingRule("common-spill", tuple(ParameterReference(dataset, name) for dataset in ("left", "right")))
+    problem = compile_joint_problem(("left", "right"), members, (shared,))
+    joint = _joint_report(problem, encode_physical_vector(members[0], {}))
+    assert joint.boundary_hits == ()
+    assert joint.covariance is not None
+
+
+@pytest.mark.parametrize("value", (0.0, 90.0))
+def test_physical_footprint_endpoints_remain_boundary_evidence(value):
+    problem = _footprint_problem(value)
+    assert problem_boundary_hits(problem, encode_physical_vector(problem, {})) == (
+        "instrument.footprint_spill_angle_deg",
+    )

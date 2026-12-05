@@ -390,26 +390,6 @@ def _component_definitions(
     return _gradient_definitions(prefix, component, bounds, slab_budget)
 
 
-def _footprint_upper_deg(data: PreparedData) -> float:
-    from xrr_fitter.fit.initialization import critical_edge_candidates
-
-    mask = data.fit_mask
-    edges = critical_edge_candidates(
-        data.qz_a_inv[mask],
-        data.intensity_normalized[mask],
-    )
-    if not edges:
-        return 1.0
-    argument = np.clip(
-        edges[0] * data.beam.effective_wavelength_a / (4.0 * np.pi),
-        -1.0,
-        1.0,
-    )
-    theta_c = float(np.rad2deg(np.arcsin(argument)))
-    estimate = 2.0 * theta_c if theta_c > 0.0 else 1.0
-    return float(np.clip(estimate, 0.0, 90.0))
-
-
 def _instrument_definitions(
     data: PreparedData,
     instrument: InstrumentSpec,
@@ -417,9 +397,8 @@ def _instrument_definitions(
     compiled_background_upper = background_upper(data, instrument)
     footprint_locked = instrument.footprint_mode != "fit"
     footprint_initial = instrument.footprint_spill_angle_deg
-    footprint_upper = (
-        footprint_initial if footprint_locked else min(90.0, max(footprint_initial, _footprint_upper_deg(data)))
-    )
+    # The spill angle is beam/sample geometry; an optical edge cannot bound it.
+    footprint_upper = footprint_initial if footprint_locked else 90.0
     q_resolution = instrument.resolution_domain == "q"
     offset_lower, offset_upper = angle_offset_bounds(data)
     return (

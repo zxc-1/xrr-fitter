@@ -67,6 +67,7 @@ from xrr_fitter.fit.candidates import (
     select_full_search_candidates,
 )
 from xrr_fitter.fit.feature_starts import native_interface_start, thickness_feature_starts
+from xrr_fitter.fit.footprint_sampling import footprint_population
 from xrr_fitter.fit.global_search import (
     GlobalSearchResult,
     build_de_population,
@@ -539,10 +540,12 @@ def _stage_b_candidate(
         solved = solve_local(full_problem, unit, max_nfev=1, cancelled=cancelled)
         evidence = (optimizer_evidence(f"B-{index}", seed, f"B-{index}", 1, solved, 0),)
     else:
-        population = build_de_population(
-            unit,
-            seed=seed,
-            population_size=max(32, 6 * unit.size),
+        population = footprint_population(
+            coarse_problem,
+            problem.data,
+            (unit,),
+            lambda centers: build_de_population(centers[0], seed=seed, population_size=max(32, 6 * unit.size)),
+            (0,),
         )
 
         #
@@ -1251,11 +1254,17 @@ def _stage_e_seed(
             source_seed=child_seed,
             round_index=0,
         )
-    population = build_stage_e_population(
+    population = footprint_population(
+        setup.coarse_problem,
+        problem.data,
         setup.centers,
-        seed=child_seed,
-        population_size=setup.population_size,
-        perturbations_per_center=2,
+        lambda centers: build_stage_e_population(
+            centers,
+            seed=child_seed,
+            population_size=setup.population_size,
+            perturbations_per_center=2,
+        ),
+        tuple(3 * index for index in range(len(setup.centers))),
     )
 
     #

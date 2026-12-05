@@ -8,6 +8,7 @@ import numpy as np
 
 from xrr_fitter.evaluation import constraint_slack_system
 from xrr_fitter.model.fitting import FitEvaluationContext
+from xrr_fitter.model.instrument import acquisition_angle_scale
 from xrr_fitter.model.parameters import ParameterDefinition
 
 ZERO_NUISANCE_NAMES = frozenset(
@@ -44,7 +45,7 @@ def _log1p_ratio(value: float, floor: float) -> float:
     return log(value) - log(floor) + log1p(floor / value)
 
 
-def _resolved_background(unit: float, upper: float, floor: float, fraction: float) -> bool:
+def _resolved_additive_scale(unit: float, upper: float, floor: float, fraction: float) -> bool:
     value = unit * upper
     if value == 0.0:
         return False
@@ -56,7 +57,7 @@ def _resolved_background(unit: float, upper: float, floor: float, fraction: floa
 
 def _has_resolved_lower_scale(problem: FitEvaluationContext, definition: ParameterDefinition) -> bool:
     return (
-        definition.name == "instrument.background"
+        definition.name in {"instrument.background", "instrument.footprint_spill_angle_deg"}
         and definition.transform == "linear"
         and definition.lower == 0.0 < definition.upper
     )
@@ -70,6 +71,13 @@ def _background_noise_floor(problem):
     return problem.data.r_floor
 
 
+def _lower_resolution_scale(problem, definition):
+    if definition.name == "instrument.footprint_spill_angle_deg":
+        spacing, _maximum = acquisition_angle_scale(problem.data.two_theta_deg, problem.data.import_angle_offset_deg)
+        return spacing
+    return _background_noise_floor(problem)
+
+
 def _near_boundary(problem: FitEvaluationContext, index: int, unit: float, fraction: float) -> bool:
     if unit <= 0.0 or unit >= 1.0 - fraction:
         return True
@@ -77,9 +85,11 @@ def _near_boundary(problem: FitEvaluationContext, index: int, unit: float, fract
         return False
     definition = problem.parameter_definitions[index]
     if _has_resolved_lower_scale(problem, definition):
-        # The constant offset spans orders of magnitude above zero. Resolve its
-        # lower boundary using the same additive floor as the robust-log residual.
-        return not _resolved_background(unit, definition.upper, _background_noise_floor(problem), fraction)
+        # Background and geometric spill angles span orders of magnitude above
+        # zero. Resolve their lower limits against noise and angular sampling.
+        return not _resolved_additive_scale(
+            unit, definition.upper, _lower_resolution_scale(problem, definition), fraction
+        )
     return True
 
 

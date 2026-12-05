@@ -115,6 +115,12 @@ F(θ) = 1                              when θfp = 0
 F(θ) = min(1, sin(θ) / sin(θfp))      otherwise
 ```
 
+A fitted spill angle has the geometric domain `[0, 90]` degrees; a detected
+critical edge is a search feature, not an upper bound. Proposals span the recorded
+angular scale in `log1p(angle / median_spacing)` while the optimizer retains the
+same linear physical coordinate. Resolved small positive angles are checked
+against acquisition spacing when interpreting a lower-bound hit.
+
 Background families are
 
 ```text

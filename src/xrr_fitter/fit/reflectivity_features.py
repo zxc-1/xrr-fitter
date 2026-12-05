@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import signal
 
+from xrr_fitter.fit.footprint_sampling import footprint_acquisition_candidates
 from xrr_fitter.model.data import PreparedData
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.structure import LayerSpec, PeriodicBlock, StructureSpec
@@ -180,17 +181,11 @@ def footprint_angle_candidates(
         raise TypeError("instrument must be InstrumentSpec")
     if instrument.footprint_mode in {"geometry", "none"}:
         return (instrument.footprint_spill_angle_deg,)
-    candidate = _first_positive_angle(ramp_inflection_deg, critical_angle_deg)
-    if candidate is not None:
-        return 0.0, candidate
-    return (0.0,)
-
-
-def _first_positive_angle(*values: float | None) -> float | None:
-    return next(
-        (float(value) for value in values if value is not None and np.isfinite(value) and value > 0.0),
-        None,
+    features = (instrument.footprint_spill_angle_deg, ramp_inflection_deg, critical_angle_deg)
+    resolved = tuple(
+        float(value) for value in features if value is not None and np.isfinite(value) and 0.0 <= value <= 90.0
     )
+    return tuple(dict.fromkeys((0.0, *resolved, *footprint_acquisition_candidates(data))))
 
 
 def _surface_layers(structure: StructureSpec) -> tuple[LayerSpec, ...]:

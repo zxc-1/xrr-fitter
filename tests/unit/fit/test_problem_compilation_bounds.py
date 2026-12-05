@@ -64,8 +64,9 @@ def test_footprint_parameter_bounds_and_locking() -> None:
     assert "instrument.footprint_spill_angle_deg" not in {coordinate.name for coordinate in disabled.variables}
 
 
-def test_fit_footprint_bound_stays_inside_physical_angle_domain(monkeypatch) -> None:
-    monkeypatch.setattr("xrr_fitter.fit.parameters._footprint_upper_deg", lambda _data: 120.0)
+@pytest.mark.parametrize("edge", (1e-4, 0.01, 0.1))
+def test_fit_footprint_domain_does_not_use_an_optical_edge(monkeypatch, edge) -> None:
+    monkeypatch.setattr("xrr_fitter.fit.initialization.critical_edge_candidates", lambda *_args: (edge,))
 
     problem = _problem(instrument=InstrumentSpec(footprint_mode="fit"))
     definition = next(

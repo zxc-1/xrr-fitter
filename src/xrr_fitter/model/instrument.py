@@ -11,6 +11,23 @@ FWHM_TO_SIGMA = 1.0 / (2.0 * sqrt(2.0 * log(2.0)))
 RESOLUTION_KINDS = frozenset({"sigma_q_a_inv", "fwhm_q_a_inv", "sigma_two_theta_deg", "fwhm_two_theta_deg"})
 
 
+def acquisition_angle_scale(two_theta_deg: np.ndarray, angle_offset_deg: float) -> tuple[float, float]:
+    """Return angular spacing and extent from the complete recorded acquisition.
+
+    A fitted mask or an optical edge does not change the instrument's sampled
+    angle scale. Nonphysical acquisition rows do not define a spill angle.
+    """
+    theta = np.asarray(two_theta_deg, dtype=float) / 2.0 + angle_offset_deg
+    angles = np.unique(theta[np.isfinite(theta) & (theta >= 0.0) & (theta <= 90.0)])
+    if angles.size < 2:
+        raise ValueError("footprint sampling requires distinct finite acquisition angles")
+    spacing = float(np.median(np.diff(angles)))
+    maximum = float(angles[-1])
+    if spacing <= 0.0 or maximum <= 0.0:
+        raise ValueError("footprint sampling requires a positive acquisition angle scale")
+    return spacing, maximum
+
+
 def _nonempty(value: str, field: str) -> None:
     if not value.strip():
         raise ValueError(f"{field} must not be empty")

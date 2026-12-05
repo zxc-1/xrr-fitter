@@ -138,7 +138,9 @@ def test_footprint_candidates_respect_fit_and_locked_modes() -> None:
     )
     disabled = InstrumentSpec(footprint_mode="none", footprint_spill_angle_deg=0.0)
 
-    assert footprint_angle_candidates(data, FIT_INSTRUMENT, 0.22, None) == (0.0, 0.22)
+    fitted = footprint_angle_candidates(data, FIT_INSTRUMENT, 0.22, None)
+    assert {0.0, 0.22}.issubset(fitted)
+    assert max(fitted) == pytest.approx(float(np.max(data.two_theta_deg) / 2.0))
     assert footprint_angle_candidates(data, geometry, 0.22, 0.18) == (geometry.footprint_spill_angle_deg,)
     assert footprint_angle_candidates(data, disabled, 0.22, 0.18) == (0.0,)
     initial = estimate_initial_candidates(
@@ -148,6 +150,14 @@ def test_footprint_candidates_respect_fit_and_locked_modes() -> None:
         np.random.default_rng(1),
     )
     assert 0.0 in initial.footprint_angles_deg
+
+
+@pytest.mark.parametrize("angles", (np.empty(0), np.zeros(40)))
+def test_footprint_sampling_requires_a_resolved_acquisition_domain(angles):
+    data = _prepared_data(np.zeros(angles.size), np.ones(angles.size), two_theta_deg=angles)
+
+    with pytest.raises(ValueError, match="distinct finite acquisition angles"):
+        footprint_angle_candidates(data, FIT_INSTRUMENT, 0.2, None)
 
 
 def test_angle_offset_candidates_are_not_a_round_trip_of_import_qz() -> None:
