@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
-from scipy.optimize import least_squares
+from scipy.optimize import OptimizeResult, least_squares
 
 from xrr_fitter.evaluation import (
     cached_least_squares_callbacks,
@@ -96,6 +96,13 @@ def _step_length(previous: list[np.ndarray | None], value: np.ndarray) -> float 
     return None if last is None else float(np.linalg.norm(previous[0] - last))
 
 
+def least_squares_stop_reason(result: OptimizeResult, *, objective_increased: bool = False) -> str:
+    """Report the budget limit even when a worse solver result is discarded."""
+    if result.status == 0:
+        return "local_objective_increased:max_nfev" if objective_increased else "max_nfev"
+    return "local_objective_increased" if objective_increased else str(result.message)
+
+
 def solve_local(
     problem: object,
     start: np.ndarray,
@@ -162,12 +169,12 @@ def solve_local(
         return LocalSearchResult(
             unit,
             start_evaluation,
-            "local_objective_increased",
+            least_squares_stop_reason(optimized, objective_increased=True),
             int(optimized.nfev),
         )
     return LocalSearchResult(
         result_unit,
         evaluation,
-        str(optimized.message),
+        least_squares_stop_reason(optimized),
         int(optimized.nfev),
     )

@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 from tests.support.model_cases import prepared_data, simple_structure
 
+from xrr_fitter.fit.joint_problem import compile_joint_problem
+from xrr_fitter.fit.joint_solvers import solve_joint
 from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.fitting import FitConfig, SearchBudget
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -54,6 +56,24 @@ def _fixed_problem(*, scale_prior: bool = False):
     )
 
 
+def _zero_background_problem():
+    data = prepared_data(size=48, two_theta_deg=np.linspace(0.1, 5.2, 48))
+    structure, instrument = simple_structure(), InstrumentSpec(footprint_mode="none")
+    config = replace(FitConfig.fast(701), scale_prior_enabled=False)
+    base = compile_fit_problem(data, structure, instrument, config)
+    settings = tuple(
+        ParameterSetting(item.name, 0.0, 0.0, 0.1)
+        if item.name == "instrument.background"
+        else ParameterSetting(item.name, item.initial, item.lower, item.upper, freedom=ParameterFreedom.FIXED)
+        for item in base.parameter_definitions
+    )
+    problem = compile_fit_problem(data, structure, instrument, config, settings)
+    # Positive background only worsens the fit to observations below the zero-background prediction.
+    observed = 0.9 * _api().evaluate_vector(problem, np.zeros(1)).model_normalized
+    data = replace(data, intensity_normalized=observed, intensity_raw=observed * data.normalization)
+    return compile_fit_problem(data, structure, instrument, config, settings)
+
+
 def test_local_solver_reports_its_iteration_evaluation_and_step_length() -> None:
     """信赖域求解器要自报迭代数、评估数和实际步长。
 
@@ -97,6 +117,46 @@ def test_local_solver_reduces_objective_deterministically() -> None:
     assert first.nfev == second.nfev
 
 
+def test_local_solver_reports_function_evaluation_budget_exhaustion() -> None:
+    api = _api()
+    problem = _problem()
+    start = np.full(len(problem.variables), 0.72)
+
+    result = api.solve_local(problem, start, max_nfev=1)
+
+    assert result.evaluation.valid
+    assert result.nfev == 1
+    assert result.stop_reason == "max_nfev"
+
+
+def test_local_solver_retains_budget_reason_when_restoring_boundary_start() -> None:
+    api = _api()
+    problem = _zero_background_problem()
+    start = np.zeros(1)
+
+    result = api.solve_local(problem, start, max_nfev=1)
+
+    np.testing.assert_array_equal(result.unit_vector, start)
+    assert result.evaluation.valid
+    assert result.nfev == 1
+    assert result.stop_reason == "local_objective_increased:max_nfev"
+
+
+def test_joint_solver_retains_budget_reason_when_restoring_boundary_start() -> None:
+    member = _zero_background_problem()
+    problem = compile_joint_problem(("left", "right"), (member, member), ())
+    start = np.zeros(2)
+
+    result = solve_joint(problem, start, 1, None)
+
+    np.testing.assert_array_equal(result.unit_vector, start)
+    assert result.evaluation.valid
+    assert result.nfev == 1
+    assert result.objective_increased is True
+    assert result.converged is False
+    assert result.stop_reason == "local_objective_increased:max_nfev"
+
+
 def test_local_solver_retains_the_start_when_scipy_returns_a_worse_objective(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -116,6 +176,7 @@ def test_local_solver_retains_the_start_when_scipy_returns_a_worse_objective(
             x=worse,
             message="synthetic worse result",
             nfev=7,
+            status=2,
         ),
     )
 
@@ -171,6 +232,7 @@ def test_local_solver_passes_an_analytic_jacobian_to_scipy(
     result = api.solve_local(problem, start, max_nfev=5)
 
     assert result.nfev == 1
+    assert result.stop_reason == "captured analytic jacobian"
     assert system_calls > 0
 
 
@@ -188,6 +250,7 @@ def test_local_solver_scales_trust_region_steps_from_the_analytic_jacobian(
             x=np.asarray(x0, dtype=float),
             message="captured trust-region scaling",
             nfev=1,
+            status=1,
         )
 
     monkeypatch.setattr(api, "least_squares", fake_least_squares)
