@@ -1,0 +1,107 @@
+"""Interpret solver box boundaries on the scale resolved by each fit."""
+
+from __future__ import annotations
+
+from math import log, log1p, ulp
+
+import numpy as np
+
+from xrr_fitter.evaluation import constraint_slack_system
+from xrr_fitter.model.fitting import FitEvaluationContext
+from xrr_fitter.model.parameters import ParameterDefinition
+
+
+def unit_boundary_hits(names: tuple[str, ...], unit: np.ndarray, fraction: float) -> tuple[str, ...]:
+    return tuple(name for name, value in zip(names, unit, strict=True) if value <= fraction or value >= 1.0 - fraction)
+
+
+def _log1p_ratio(value: float, floor: float) -> float:
+    if value <= floor:
+        return log1p(value / floor)
+    return log(value) - log(floor) + log1p(floor / value)
+
+
+def _resolved_background(unit: float, upper: float, floor: float, fraction: float) -> bool:
+    value = unit * upper
+    if value == 0.0:
+        return False
+    if upper <= floor * ulp(1.0):
+        # At this scale the logarithmic coordinate reduces to the linear one.
+        return unit > fraction
+    return _log1p_ratio(value, floor) > fraction * _log1p_ratio(upper, floor)
+
+
+def _has_resolved_lower_scale(problem: FitEvaluationContext, definition: ParameterDefinition) -> bool:
+    return (
+        problem.config.noise_model == "robust_log"
+        and definition.name == "instrument.background"
+        and definition.transform == "linear"
+        and definition.lower == 0.0 < definition.upper
+    )
+
+
+def _near_boundary(problem: FitEvaluationContext, index: int, unit: float, fraction: float) -> bool:
+    if unit <= 0.0 or unit >= 1.0 - fraction:
+        return True
+    if not 0.0 < unit <= fraction:
+        return False
+    definition = problem.parameter_definitions[index]
+    if _has_resolved_lower_scale(problem, definition):
+        # The constant offset spans orders of magnitude above zero. Resolve its
+        # lower boundary using the same additive floor as the robust-log residual.
+        return not _resolved_background(unit, definition.upper, problem.data.r_floor, fraction)
+    return True
+
+
+def problem_boundary_hits(problem: FitEvaluationContext, unit: np.ndarray) -> tuple[str, ...]:
+    fraction = problem.config.confidence.boundary_fraction
+    derived = _local_constraint_tangents(problem, unit)
+    constrained_axes = set(np.flatnonzero(np.any(derived != 0.0, axis=0)))
+    return tuple(
+        coordinate.name
+        for index, (coordinate, value) in enumerate(zip(problem.variables, unit, strict=True))
+        if index in constrained_axes or _near_boundary(problem, coordinate.parameter_index, float(value), fraction)
+    )
+
+
+def _local_constraint_tangents(problem: FitEvaluationContext, unit: np.ndarray) -> np.ndarray:
+    slacks, tangents = constraint_slack_system(problem, unit)
+    return tangents[slacks <= 32.0 * ulp(1.0)]
+
+
+def joint_boundary_hits(
+    names: tuple[str, ...],
+    unit: np.ndarray,
+    problems: tuple[FitEvaluationContext, ...],
+    scatter_maps: tuple[tuple[int, ...], ...],
+) -> tuple[str, ...]:
+    """A shared axis hits a solver-box boundary when any direct owner reaches one."""
+    fraction = problems[0].config.confidence.boundary_fraction
+    hits = set()
+    for problem, scatter in zip(problems, scatter_maps, strict=True):
+        for coordinate, index in zip(problem.variables, scatter, strict=True):
+            if index >= 0 and _near_boundary(problem, coordinate.parameter_index, float(unit[index]), fraction):
+                hits.add(index)
+    return tuple(name for index, name in enumerate(names) if index in hits)
+
+
+def derived_joint_boundary_hits(
+    names: tuple[str, ...],
+    problems: tuple[FitEvaluationContext, ...],
+    scatter_maps: tuple[tuple[int, ...], ...],
+    local_units: tuple[np.ndarray, ...],
+    local_tangents: tuple[np.ndarray, ...],
+) -> tuple[str, ...]:
+    """Map active derived inequalities to the global axes that move their slack."""
+    # The local transform has already resolved the physical box, including any
+    # geometry-dependent upper limit. Allow roundoff in this physical projection.
+    active_tolerance = 32.0 * ulp(1.0)
+    hits = set()
+    for problem, scatter, unit, tangent in zip(problems, scatter_maps, local_units, local_tangents, strict=True):
+        local_slack_tangents = _local_constraint_tangents(problem, unit) @ tangent
+        hits.update(np.flatnonzero(np.any(local_slack_tangents != 0.0, axis=0)))
+        for local_index, global_index in enumerate(scatter):
+            value = float(unit[local_index])
+            if global_index < 0 and min(value, 1.0 - value) <= active_tolerance:
+                hits.update(np.flatnonzero(tangent[local_index]))
+    return tuple(name for index, name in enumerate(names) if index in hits)

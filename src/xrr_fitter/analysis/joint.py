@@ -8,6 +8,7 @@ from math import isfinite
 
 import numpy as np
 
+from xrr_fitter.analysis.boundaries import derived_joint_boundary_hits, joint_boundary_hits, unit_boundary_hits
 from xrr_fitter.analysis.classification import (
     classify_candidate_evidence_with_reasons,
     cluster_unit_vectors,
@@ -20,6 +21,7 @@ from xrr_fitter.model.analysis import ConfidenceClass, CovarianceEvidence, Resid
 from xrr_fitter.model.fitting import ConfidenceThresholds
 from xrr_fitter.model.joint_bootstrap_provenance import validate_joint_bootstrap
 from xrr_fitter.model.provenance import joint_residual_owner_sha256
+from xrr_fitter.model.search import evaluation_budget_exhausted
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +41,13 @@ class _JointEnsemble:
     @property
     def width(self) -> int:
         return len(self.names)
+
+
+@dataclass(frozen=True, slots=True)
+class JointPointEvidence:
+    covariance: CovarianceEvidence
+    residuals: tuple[ResidualEvidence, ...]
+    boundary_hits: tuple[str, ...]
 
 
 def _matrix(rows: object, count: int, width: int, field: str) -> np.ndarray:
@@ -123,22 +132,17 @@ def _eligible_indices(ensemble: _JointEnsemble) -> tuple[int, ...]:
     )
 
 
-def _boundary_hits(
+def _joint_calibration(
     names: tuple[str, ...],
     vector: np.ndarray | None,
     fraction: float,
-) -> tuple[str, ...]:
-    if vector is None:
-        return ()
-    return tuple(
-        name for name, value in zip(names, vector, strict=True) if value <= fraction or value >= 1.0 - fraction
-    )
-
-
-def _joint_calibration(names: tuple[str, ...], best_vector: np.ndarray | None, point_evidence: Callable | None):
-    if best_vector is not None and point_evidence is not None:
-        return point_evidence(best_vector)
-    return CovarianceEvidence(names, None, "not_evaluated", 0, (), "joint_numerical_evidence_missing"), ()
+    point_evidence: Callable[[np.ndarray], JointPointEvidence] | None,
+) -> JointPointEvidence:
+    if vector is not None and point_evidence is not None:
+        return point_evidence(vector)
+    hits = () if vector is None else unit_boundary_hits(names, vector, fraction)
+    covariance = CovarianceEvidence(names, None, "not_evaluated", 0, (), "joint_numerical_evidence_missing")
+    return JointPointEvidence(covariance, (), hits)
 
 
 def _best_joint_diagnostics(ensemble: _JointEnsemble, best_index: int | None, residuals: tuple[ResidualEvidence, ...]):
@@ -150,7 +154,7 @@ def _best_joint_diagnostics(ensemble: _JointEnsemble, best_index: int | None, re
 def _uncertainty_report(
     ensemble: _JointEnsemble,
     thresholds: ConfidenceThresholds,
-    point_evidence: Callable | None,
+    point_evidence: Callable[[np.ndarray], JointPointEvidence] | None,
 ) -> UncertaintyReport:
     eligible = _eligible_indices(ensemble)
     values = ensemble.physical[np.asarray(eligible, dtype=int)] if eligible else ensemble.physical[:0]
@@ -161,19 +165,16 @@ def _uncertainty_report(
     )
     best_vector = None if best_index is None else ensemble.vectors[best_index]
     spread = _parameter_spread(values) if values.shape[0] >= 2 else None
-    covariance, residuals = _joint_calibration(ensemble.names, best_vector, point_evidence)
-    correlation, sigma = covariance_summary(covariance)
+    point = _joint_calibration(ensemble.names, best_vector, thresholds.boundary_fraction, point_evidence)
+    residuals = point.residuals
+    correlation, sigma = covariance_summary(point.covariance)
     return UncertaintyReport(
         correlation_names=ensemble.names,
         correlation_matrix=correlation,
         profiles=(),
         bootstrap_intervals=(),
         bootstrap_failure_rate=0.0 if eligible else 1.0,
-        boundary_hits=_boundary_hits(
-            ensemble.names,
-            best_vector,
-            thresholds.boundary_fraction,
-        ),
+        boundary_hits=point.boundary_hits,
         strong_correlations=_strong_correlations(
             ensemble.names,
             correlation,
@@ -186,7 +187,7 @@ def _uncertainty_report(
         bootstrap_performed=False,
         prior_conflicts=(),
         parameter_sigma=sigma,
-        covariance_evidence=covariance,
+        covariance_evidence=point.covariance,
         member_residuals=residuals,
         search_parameter_spread=spread,
     )
@@ -220,7 +221,8 @@ def analyze_joint_ensemble(
     valid: tuple[bool, ...],
     diagnostics: tuple[tuple[object, ...], ...],
     thresholds: ConfidenceThresholds,
-    point_evidence: Callable | None = None,
+    stop_reasons: tuple[str, ...] | None = None,
+    point_evidence: Callable[[np.ndarray], JointPointEvidence] | None = None,
     bootstrap: Callable | None = None,
     bootstrap_owner: Callable | None = None,
 ) -> tuple[UncertaintyReport, ConfidenceClass, tuple[str, ...]]:
@@ -235,11 +237,12 @@ def analyze_joint_ensemble(
         diagnostics,
     )
     report = _uncertainty_report(ensemble, thresholds, point_evidence)
+    stop_evidence = _optimizer_stop_evidence(ensemble.identifiers, report.candidate_id, stop_reasons)
     if ensemble.count == 0:
         return report, ConfidenceClass.UNTRUSTED, ("no_active_candidates",)
     report = _with_bootstrap(report, ensemble.vectors, ensemble.identifiers, bootstrap, bootstrap_owner)
     if report.bootstrap_performed and report.bootstrap_failure_rate > 0.20:
-        return report, ConfidenceClass.UNTRUSTED, ("bootstrap_failure_rate",)
+        return report, ConfidenceClass.UNTRUSTED, ("bootstrap_failure_rate", *stop_evidence)
     clusters = (
         (tuple(range(ensemble.count)),)
         if ensemble.width == 0
@@ -259,7 +262,19 @@ def analyze_joint_ensemble(
         equivalent_cost_fraction=thresholds.equivalent_cost_fraction,
         equivalent_cost_floor=thresholds.equivalent_cost_floor,
     )
+    if stop_evidence:
+        return report, ConfidenceClass.UNTRUSTED, (*evidence, *stop_evidence)
     return report, confidence, evidence
+
+
+def _optimizer_stop_evidence(candidate_ids, winner, stop_reasons) -> tuple[str, ...]:
+    if stop_reasons is None:
+        return ()
+    if len(stop_reasons) != len(candidate_ids):
+        raise ValueError("joint stop reasons must match the candidate axis")
+    if winner is not None and evaluation_budget_exhausted(stop_reasons[candidate_ids.index(winner)]):
+        return ("optimizer_budget_exhausted",)
+    return ()
 
 
 def _joint_residual_evidence(
@@ -295,9 +310,10 @@ def analyze_joint_point(
     local_evaluations: tuple,
     inference_layout: Callable,
     *,
+    scatter_maps: tuple[tuple[int, ...], ...],
     residual_evidence: tuple[ResidualEvidence, ...] | None = None,
     layout_fingerprint: str | None = None,
-) -> tuple[CovarianceEvidence, tuple[ResidualEvidence, ...]]:
+) -> JointPointEvidence:
     """Use one owned joint family for covariance; low-level calls never invent calibration."""
     evidence = _joint_residual_evidence(
         dataset_ids,
@@ -307,12 +323,17 @@ def analyze_joint_point(
         residual_evidence,
         layout_fingerprint,
     )
+    hits = joint_boundary_hits(names, unit_vector, problems, scatter_maps)
     try:
-        covariance = joint_covariance(names, unit_vector, problems, inference_layout(), evidence)
+        layout = inference_layout()
+        derived = derived_joint_boundary_hits(names, problems, scatter_maps, layout[0], layout[1])
+        active = set(hits).union(derived)
+        hits = tuple(name for name in names if name in active)
+        covariance = joint_covariance(names, hits, problems, layout, evidence)
     except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
         method = covariance_method(tuple(problem.config.noise_model for problem in problems))
         covariance = CovarianceEvidence(names, None, method, 0, (), f"{type(error).__name__}:{error}")
-    return covariance, evidence
+    return JointPointEvidence(covariance, evidence, hits)
 
 
-__all__ = ["analyze_joint_ensemble", "analyze_joint_point"]
+__all__ = ["JointPointEvidence", "analyze_joint_ensemble", "analyze_joint_point"]

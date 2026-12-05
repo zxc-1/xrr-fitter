@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from xrr_fitter.analysis.boundaries import problem_boundary_hits
 from xrr_fitter.analysis.derivatives import correlation_from_covariance, physical_parameter_jacobian
 from xrr_fitter.evaluation import EvaluationConstraintError, StatisticalUnavailableError, statistical_information
 from xrr_fitter.model.analysis import CovarianceEvidence, ResidualEvidence
@@ -72,13 +73,12 @@ def covariance_from_matrices(
     return CovarianceEvidence(names, matrix, method, rank)
 
 
-def calibration_unavailable_reason(
+def _calibration_unavailable_reason(
     modes: tuple[str, ...],
-    unit_vector: np.ndarray,
+    boundary_hits: tuple[str, ...],
     residuals: tuple[ResidualEvidence, ...],
-    boundary_fraction: float,
 ) -> str | None:
-    if np.any((unit_vector <= boundary_fraction) | (unit_vector >= 1 - boundary_fraction)):
+    if boundary_hits:
         return "boundary_solution"
     if "robust_log" in modes:
         if not residuals or any(not evidence.executed for evidence in residuals):
@@ -96,7 +96,7 @@ def problem_covariance(
     names = tuple(variable.name for variable in problem.variables)
     modes = (problem.config.noise_model,)
     method = covariance_method(modes)
-    reason = calibration_unavailable_reason(modes, unit_vector, residuals, problem.config.confidence.boundary_fraction)
+    reason = _calibration_unavailable_reason(modes, problem_boundary_hits(problem, unit_vector), residuals)
     try:
         data, prior, meat = statistical_information(problem, unit_vector)
         physical = physical_parameter_jacobian(problem, unit_vector)
@@ -107,7 +107,7 @@ def problem_covariance(
 
 def joint_covariance(
     names: tuple[str, ...],
-    unit_vector: np.ndarray,
+    boundary_hits: tuple[str, ...],
     problems: tuple[FitEvaluationContext, ...],
     layout: tuple,
     residuals: tuple[ResidualEvidence, ...],
@@ -116,9 +116,7 @@ def joint_covariance(
     units, scatters, physical, multipliers = layout
     modes = tuple(problem.config.noise_model for problem in problems)
     method = covariance_method(modes)
-    reason = calibration_unavailable_reason(
-        modes, unit_vector, residuals, problems[0].config.confidence.boundary_fraction
-    )
+    reason = _calibration_unavailable_reason(modes, boundary_hits, residuals)
     data, prior, meat = (np.zeros((len(names), len(names))) for _ in range(3))
     try:
         for problem, unit, scatter, alpha in zip(problems, units, scatters, multipliers, strict=True):

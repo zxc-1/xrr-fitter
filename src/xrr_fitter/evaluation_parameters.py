@@ -308,6 +308,35 @@ def values_and_jacobians(
     return values, value_jacobians
 
 
+def constraint_slack_system(
+    problem: FitEvaluationContext,
+    unit_vector: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return normalized local constraint slacks and analytic unit tangents.
+
+    Keep declared and geometry-dependent upper bounds separately so a tie
+    retains both inequalities. Constant targets have zero tangent unless a
+    moving roughness cap restricts their support.
+    """
+    targets = tuple(d for d in problem.parameter_definitions if d.constrained)
+    if not targets:
+        return np.empty(0), np.empty((0, len(problem.variables)))
+    values, jacobians = values_and_jacobians(problem, unit_vector)
+    dynamic = _roughness_dynamic_upper_jacobians(problem, values, jacobians)
+    rows = []
+    for definition in targets:
+        name = definition.name
+        value, tangent = values[name], jacobians[name]
+        scale = max(abs(definition.lower), abs(definition.upper), abs(value), np.finfo(float).tiny)
+        rows.append(((value - definition.lower) / scale, tangent / scale))
+        rows.append(((definition.upper - value) / scale, -tangent / scale))
+        if definition.transform == "roughness_fraction":
+            upper, upper_tangent = dynamic[name]
+            rows.append(((upper - value) / scale, (upper_tangent - tangent) / scale))
+    slacks, tangents = zip(*rows, strict=True)
+    return np.asarray(slacks), np.asarray(tangents)
+
+
 def values_by_name(
     problem: FitEvaluationContext,
     unit_vector: np.ndarray,

@@ -68,7 +68,8 @@ def test_cross_dataset_scale_constraint_enters_global_covariance() -> None:
     minus = evaluate_joint_vector(problem, unit - 1e-6).residuals
     slope = (plus - minus) / 2e-6
     mapping = values_and_jacobians(local[0], unit)[1]["instrument.scale"][0]
-    covariance, members = _joint_point_evidence(problem, unit)
+    point = _joint_point_evidence(problem, unit)
+    covariance, members = point.covariance, point.residuals
     assert tuple(item.dataset_id for item in members) == ("left", "right")
     assert covariance.matrix[0, 0] == pytest.approx(mapping**2 / (slope @ slope), rel=1e-7)
 
@@ -83,7 +84,7 @@ def test_joint_robust_member_weights_enter_bread_once_and_meat_twice() -> None:
         data, _prior, scores = statistical_information(local, local_unit)
         bread += alpha * (scatter.T @ data @ scatter)[0, 0]
         meat += alpha**2 * (scatter.T @ scores @ scatter)[0, 0]
-    covariance, _residuals = _joint_point_evidence(problem, unit)
+    covariance = _joint_point_evidence(problem, unit).covariance
     assert covariance.matrix[0, 0] == pytest.approx(mapping[0, 0] ** 2 * meat / bread**2, rel=1e-10)
 
 

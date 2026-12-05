@@ -26,6 +26,7 @@ import numpy as np
 
 from xrr_fitter.analysis.bootstrap import TaskRunner, bootstrap_problem_local
 from xrr_fitter.analysis.bootstrap_generation import Recompile
+from xrr_fitter.analysis.boundaries import problem_boundary_hits
 from xrr_fitter.analysis.classification import classify_result_with_evidence
 from xrr_fitter.analysis.covariance import covariance_summary, problem_covariance
 from xrr_fitter.analysis.derivatives import (
@@ -199,10 +200,7 @@ def _correlation_evidence(
     if evidence is None:
         evidence = problem_covariance(problem, unit_vector, residuals)
     correlation, sigma = covariance_summary(evidence)
-    fraction = problem.config.confidence.boundary_fraction
-    boundary_hits = tuple(
-        name for name, value in zip(names, unit_vector, strict=True) if value <= fraction or value >= 1.0 - fraction
-    )
+    boundary_hits = problem_boundary_hits(problem, unit_vector)
     strong = strong_parameter_correlations(
         names,
         correlation,

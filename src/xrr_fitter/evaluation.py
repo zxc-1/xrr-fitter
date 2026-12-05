@@ -173,6 +173,7 @@ from xrr_fitter.evaluation_parameters import (
 from xrr_fitter.evaluation_parameters import (
     _zero_jacobian_pair as _zero_jacobian_pair,
 )
+from xrr_fitter.evaluation_parameters import constraint_slack_system as constraint_slack_system
 from xrr_fitter.evaluation_parameters import (
     encode_physical_vector as encode_physical_vector,
 )
