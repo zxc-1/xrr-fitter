@@ -25,7 +25,7 @@ def _skipped_result(result, stage="E"):
 
 @pytest.mark.parametrize("stage", ["B", "E"])
 def test_automatic_joint_does_not_retry_or_accept_terminal_skip(stage) -> None:
-    prepared = (_prepared("left", 0, released_imag=()), _prepared("right", 1, released_imag=()))
+    prepared = (_prepared("left", 0, free_imag=()), _prepared("right", 1, free_imag=()))
     prefits = tuple(_prefit(item, 1.0) for item in prepared)
     incomplete = tuple(_skipped_result(_fit_result(item, 2.0), stage) for item in prepared)
     attempts = []

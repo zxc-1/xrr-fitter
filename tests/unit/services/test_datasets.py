@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import periodictable
 import pytest
 from tests.support.model_cases import final_fit_result, simple_structure
 
@@ -29,6 +30,7 @@ from xrr_fitter.model.parameters import (
     SharingRule,
 )
 from xrr_fitter.model.project import ProjectUiState, ScalePriorState
+from xrr_fitter.physics.materials import material_sld
 from xrr_fitter.services.datasets import (
     _dataset_id as _allocate_dataset_id,
 )
@@ -237,7 +239,7 @@ def test_add_dataset_interprets_filename_materials_from_backing_to_surface(
             "Air",
             "Si",
             ("Zr", "Si", "Si3N4"),
-            6.52,
+            periodictable.Zr.density,
             (True, True, True),
             (False, False, False),
         ),
@@ -246,12 +248,15 @@ def test_add_dataset_interprets_filename_materials_from_backing_to_surface(
             cases[1][0],
             "Air",
             "Si",
-            ("TaN", None, None),
+            ("TaN", "SiCMo", "CrSiC"),
             14.30,
-            (True, False, False),
-            (False, True, True),
+            (True, True, True),
+            (False, False, False),
         ),
     )
+    for dataset in project.datasets:
+        for layer in dataset.structure.components:
+            assert material_sld(layer.material, layer.density_scale, dataset.beam.effective_wavelength_a).imag > 0.0
 
 
 def test_add_dataset_reuses_matching_filename_structure_for_batch(

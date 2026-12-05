@@ -38,10 +38,11 @@ def test_formula_material_reuses_parsed_formula_across_sld_calls(
         return original(formula)
 
     monkeypatch.setattr(materials_module.periodictable, "formula", counted)
-    clear_cache = getattr(materials_module, "_parsed_formula", None)
-    if clear_cache is not None:
-        clear_cache.cache_clear()
+    # The outer SLD cache may be warm from an earlier material or stack test.
+    materials_module._nominal_formula_sld.cache_clear()
+    materials_module._parsed_formula.cache_clear()
     material_sld(material, 1.0, 1.5406)
+    assert calls == ["Si"]
     material_sld(material, 0.73, 1.54439)
 
     assert calls == ["Si"]
