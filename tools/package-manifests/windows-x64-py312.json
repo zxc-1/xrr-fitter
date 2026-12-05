@@ -1,7 +1,7 @@
 {
-  "lock_sha256": "2143ad3a485de2a66727d09d8be797bd5c9fecb0f1cd2f2514c6b0c2d035d735",
+  "lock_sha256": "17a0331a29ed39790c21d605d2b9258546734edcbcdbab08c595dc20e2cf1de0",
   "pip_version": "26.2.2",
-  "pyproject_sha256": "666a4d8fa842e60ab6e4389b77a1266c04ea8c676744f90d8a58baca504d2418",
+  "pyproject_sha256": "f3cdcf557445d197a16ec68bf26692838147f0a632e9749c7c745e7fff1fe6bd",
   "python_version": "3.12",
   "schema": "xrr-package-manifest-v1",
   "target": "windows-x64-py312",
@@ -225,11 +225,11 @@
       "version": "1.18.0"
     },
     {
-      "filename": "setuptools-83.0.0-py3-none-any.whl",
+      "filename": "setuptools-84.2.1-py3-none-any.whl",
       "name": "setuptools",
-      "sha256": "29b23c360f22f414dc7336bb39178cc7bcbf6021ed2733cde173f09dba19abb3",
-      "url": "https://files.pythonhosted.org/packages/5d/40/e1e72872c6354b306daef1703549e8e83b4d43cfea356311bf722a043752/setuptools-83.0.0-py3-none-any.whl",
-      "version": "83.0.0"
+      "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+      "url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+      "version": "84.2.1"
     },
     {
       "filename": "shiboken6-6.11.2-cp310-abi3-win_amd64.whl",
