@@ -52,6 +52,7 @@ from xrr_fitter.fit.thickness_features import (
 from xrr_fitter.fit.thickness_features import (
     scaled_qz4_with_floor as _scaled_qz4_with_floor,
 )
+from xrr_fitter.fit.thickness_features import signal_feature_view
 from xrr_fitter.fit.thickness_features import (
     spectral_thickness_candidates as spectral_thickness_candidates,
 )
@@ -98,6 +99,7 @@ def _thickness_hypotheses(
     qz: np.ndarray,
     observed: np.ndarray,
     r_floor: float,
+    domain_qz: np.ndarray,
 ) -> tuple[tuple[float, ...], tuple[float, ...], tuple[str, ...]]:
     """Combine three thickness estimators and apply the wide fallback."""
     transformed = _scaled_qz4_with_floor(qz, observed, r_floor)
@@ -114,8 +116,15 @@ def _thickness_hypotheses(
     )
     if reliable:
         return thickness, periods, ()
-    _, _, hard_min, hard_max = _observable_thickness_bounds(qz)
-    fallback = tuple(float(value) for value in np.geomspace(hard_min, hard_max, 8))
+    observed_min, observed_max, hard_min, hard_max = _observable_thickness_bounds(domain_qz)
+    # Half a Fourier interval covers each distinguishable thickness basin.
+    # Above the four-samples-per-fringe limit retain broad alias hypotheses.
+    count = max(2, int(np.ceil((observed_max - hard_min) / (0.5 * observed_min))) + 1)
+    resolved = np.linspace(hard_min, observed_max, count)
+    aliases = np.geomspace(observed_max, hard_max, 8)
+    fallback = tuple(
+        float(value) for value in np.unique(np.clip(np.concatenate((resolved, aliases)), hard_min, hard_max))
+    )
     return fallback, (), ("初始特征不足",)
 
 
@@ -204,17 +213,19 @@ def estimate_initial_candidates(
     observed = data.intensity_normalized[mask]
     if qz.size < 16:
         raise ValueError("at least 16 fitted points are required for feature extraction")
+    feature_qz, feature_observed = signal_feature_view(data)
     thickness, periods, thickness_warnings = _thickness_hypotheses(
-        qz,
-        observed,
+        feature_qz,
+        feature_observed,
         data.r_floor,
+        qz,
     )
     if thickness_warnings:
         # Sparse or damped curves can have a significant spectral mode without
         # two resolvable fringe spacings. Keep that evidence beside (not instead
         # of) the wide grid; failure to corroborate it is not evidence of absence.
         evidence = structure_evidence(data, structure)
-        thickness = _merge_candidates((thickness, evidence.peak_positions_a))
+        thickness = tuple(sorted(set((*thickness, *evidence.peak_positions_a))))
     angle_offsets, critical_angle, angle_warnings = _angle_offset_hypotheses(
         data,
         structure,

@@ -183,13 +183,14 @@ def test_unreliable_single_method_peaks_fall_back_to_wide_observable_grid() -> N
 
     observed_min = max(2.0, 2.0 * np.pi / np.ptp(qz))
     observed_max = min(2e5, np.pi / (2.0 * np.median(np.diff(qz))))
-    expected = np.geomspace(
-        max(2.0, 0.25 * observed_min),
-        min(2e5, 4.0 * observed_max),
-        8,
-    )
     assert "初始特征不足" in initial.warnings
-    np.testing.assert_allclose(initial.thickness_a, expected)
+    values = np.asarray(initial.thickness_a)
+    assert values[0] == pytest.approx(max(2.0, 0.25 * observed_min))
+    assert values[-1] == pytest.approx(min(2e5, 4.0 * observed_max))
+    # At least two starts per independent Fourier thickness interval through
+    # the observable range; an eight-point log grid skips whole fringe basins.
+    resolved = values[values <= observed_max]
+    assert np.max(np.diff(resolved)) <= 0.5 * observed_min * (1.0 + 1e-12)
 
 
 def test_extreme_q_range_keeps_fallback_thicknesses_inside_hard_bounds() -> None:

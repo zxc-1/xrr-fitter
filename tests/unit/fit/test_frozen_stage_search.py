@@ -106,7 +106,7 @@ def _assert_frozen_candidates(result) -> None:
         ),
     )
     assert tuple(summary.total_nfev for summary in result.stage_summaries) == (
-        512,
+        40,
         67,
         2,
         2,
@@ -115,11 +115,11 @@ def _assert_frozen_candidates(result) -> None:
 
 
 def _assert_frozen_progress(progress) -> None:
-    # The 512 pool evaluations stay frozen; the separate review completion
-    # event prevents a Stage-B skip from being consumed inside Stage A.
+    # Applying the compiled locks collapses the old 512 rows to 40 complete
+    # identities. Review completion remains a separate Stage-A event.
     assert tuple(value.total for value in progress[-10:]) == (
-        513,
-        513,
+        41,
+        41,
         2,
         2,
         1,
@@ -130,7 +130,7 @@ def _assert_frozen_progress(progress) -> None:
         4,
     )
     assert tuple(value.message for value in progress[-10:]) == (
-        "processed initial candidate 512; physically rejected 0; invalid evaluations 0",
+        "processed initial candidate 40; physically rejected 0; invalid evaluations 0",
         "completed initial full-grid review and screening",
         "completed short differential evolution 1",
         "completed short differential evolution 2",
@@ -168,7 +168,7 @@ def _assert_frozen_checkpoints(checkpoints) -> None:
             "2e006dff3a7e489619e37403d3e58c9afb50642a06acd3b1aff9c2f392cc9120",
             # Diagnostic statistics v4 change identity, not this non-Poisson replay.
             "9e6ec4d6515d908b340ff3cb88b550bfa53659695c13730479d484cd0a2a56c6",
-            "bab9ebdb6b2377582c6d3e5afddbec238d6b4c427be151500cbd19c18ff076f3",
+            "aa3ce592769f1d444d65a6be9fb3ef7fbcbc2489e15c00f96d4483c1dfa0149f",
         )
     }
 
@@ -186,18 +186,18 @@ def test_stage_a_replays_frozen_coarse_grid_selection_and_audit() -> None:
 
     assert tuple(start.feature_key for start in starts) == (
         "declared-baseline",
-        "geometry-10",
+        "geometry-8",
     )
-    assert summary.candidate_ids == ("declared-baseline", "geometry-10", "geometry-11")
+    assert summary.candidate_ids == ("declared-baseline", "geometry-8", "geometry-9", "geometry-10:declared-nuisance")
     assert summary.best_objective == pytest.approx(
         5.728299963651607,
         rel=0.0,
         abs=1e-15,
     )
-    assert summary.total_nfev == 512
+    assert summary.total_nfev == 40
     assert summary.stop_reasons == (
         "evaluated",
-        "fringe_rejected:391",
+        "fringe_rejected:32",
     )
     assert warnings == ("stage_a_fringe_candidate_rejected",)
 

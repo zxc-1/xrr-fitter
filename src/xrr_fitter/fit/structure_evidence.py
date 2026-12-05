@@ -9,6 +9,7 @@ from scipy import signal
 
 from xrr_fitter.fit.thickness_features import (
     scaled_qz4_with_floor,
+    signal_feature_view,
     span_cannot_resolve_bounded_thickness,
     uniform_feature_view,
 )
@@ -44,9 +45,7 @@ def structure_evidence(
     structure: StructureSpec,
 ) -> StructureEvidence:
     """Count resolvable thickness modes against independent structure DOF."""
-    mask = data.fit_mask
-    qz = data.qz_a_inv[mask]
-    observed = data.intensity_normalized[mask]
+    qz, observed = signal_feature_view(data)
     model_count = _independent_thickness_dof(structure)
     warning_text = "结构复杂度超过数据可分辨的厚度尺度，部分厚度参数预期不可辨识"
     if qz.size < 16 or np.ptp(qz) <= 0.0:

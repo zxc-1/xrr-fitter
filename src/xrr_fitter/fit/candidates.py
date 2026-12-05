@@ -319,22 +319,22 @@ def _validate_candidate_limit(limit: object) -> None:
 def _overlay_start(
     baseline: CandidateStart,
     row: tuple[tuple[str, float], ...],
-    index: int,
+    feature_key: str,
 ) -> CandidateStart:
     values = dict(baseline.values)
     values.update(row)
-    return CandidateStart(tuple(sorted(values.items())), f"direct-sld-{index}")
+    return CandidateStart(tuple(sorted(values.items())), feature_key)
 
 
 def _protected_starts(
     baseline: CandidateStart,
-    rows: tuple[tuple[tuple[str, float], ...], ...],
+    rows: tuple[tuple[str, tuple[tuple[str, float], ...]], ...],
     limit: int,
 ) -> tuple[CandidateStart, ...]:
     protected: list[CandidateStart] = [baseline]
     seen = {baseline.values}
-    for index, row in enumerate(rows):
-        start = _overlay_start(baseline, row, index)
+    for feature_key, row in rows:
+        start = _overlay_start(baseline, row, feature_key)
         if start.values not in seen:
             protected.append(start)
             seen.add(start.values)
@@ -362,6 +362,8 @@ def build_candidate_pool(
     instrument: InstrumentSpec,
     rng: np.random.Generator,
     limit: int = 512,
+    *,
+    parameter_definitions: tuple = (),
 ) -> tuple[CandidateStart, ...]:
     """Build a deterministic capped pool with a protected declared baseline.
 
@@ -372,13 +374,19 @@ def build_candidate_pool(
     """
     _validate_candidate_limit(limit)
     baseline = _declared_baseline_start(data, structure, instrument)
+    if parameter_definitions:
+        baseline = CandidateStart(
+            tuple(sorted((d.name, d.initial) for d in parameter_definitions)), baseline.feature_key
+        )
     if limit == 1:
         return (baseline,)
     initial = estimate_initial_candidates(data, structure, instrument, rng)
-    protected = _protected_starts(baseline, initial.direct_sld_rows, limit)
-    if len(protected) == limit:
-        return protected
     geometry = geometry_variants(structure, initial, rng)
+    geometric_starts = tuple((f"{key}:declared-nuisance", row) for key, row in geometry)
+    material_starts = tuple((f"direct-sld-{index}", row) for index, row in enumerate(initial.direct_sld_rows))
+    protected = _protected_starts(baseline, material_starts + geometric_starts, max(2, limit // 2))
+    if len(protected) == limit:
+        return _bounded_candidate_pool(protected, baseline, parameter_definitions)
     dimensions = (
         initial.density_scales,
         initial.roughness_fractions,
@@ -401,7 +409,22 @@ def build_candidate_pool(
         all_dimensions = (geometry, *dimensions)
         combinations = _selected_combinations(all_dimensions, rng, generated_limit)
         generated = tuple(_make_start(structure, combination[0], (), *combination[1:]) for combination in combinations)
-    return tuple(dict.fromkeys((*protected, *generated[:generated_limit])))
+    return _bounded_candidate_pool(
+        tuple(dict.fromkeys((*protected, *generated[:generated_limit]))), baseline, parameter_definitions
+    )
+
+
+def _bounded_candidate_pool(pool, baseline, definitions):
+    """Construct physical proposals within the compiled declaration domain."""
+    if not definitions:
+        return pool
+    fixed = {definition.name: definition.initial for definition in definitions if definition.locked}
+    result = []
+    for start in pool:
+        values = {**dict(baseline.values), **dict(start.values), **fixed}
+        if all(definition.lower <= values[definition.name] <= definition.upper for definition in definitions):
+            result.append(CandidateStart(tuple(sorted(values.items())), start.feature_key))
+    return tuple(dict.fromkeys(result))
 
 
 def _start_distance(first: CandidateStart, second: CandidateStart) -> float:

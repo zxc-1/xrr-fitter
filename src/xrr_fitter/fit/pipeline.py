@@ -236,7 +236,7 @@ def _stage_outcome(
             request.problem,
             request.dataset_id,
             starts,
-            seeds[:2],
+            seeds[: len(starts)],
             progress=progress,
             cancelled=cancelled,
         )
