@@ -80,6 +80,7 @@ def _local_bootstrap_fit(problem: object, start: np.ndarray) -> np.ndarray | str
     try:
         initial = evaluate_model(problem, start)
         residual, jacobian = cached_least_squares_callbacks(partial(least_squares_system, problem))
+        trust_solver = _trust_region_solver(jacobian(start))
         optimized = least_squares(
             residual,
             start,
@@ -88,15 +89,28 @@ def _local_bootstrap_fit(problem: object, start: np.ndarray) -> np.ndarray | str
             loss=least_squares_loss(problem),
             max_nfev=maximum,
             method="trf",
+            tr_solver=trust_solver,
             x_scale="jac",
             ftol=1e-10,
             xtol=1e-10,
             gtol=1e-10,
         )
         fitted = evaluate_model(problem, np.asarray(optimized.x, dtype=float))
-    except (EvaluationConstraintError, FloatingPointError) as error:
+    except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
         return f"{type(error).__name__}:{error}"
     return _converged_result(initial, optimized, fitted)
+
+
+def _trust_region_solver(jacobian: np.ndarray) -> str:
+    """Regularize rank-deficient tangents without removing physical directions.
+
+    In particular, a footprint plateau produces a zero column. Scaled rank
+    detection must not confuse a small-unit but measurable column with a null
+    direction. LSMR retains every variable, including second-order directions.
+    """
+    scales = np.linalg.norm(jacobian, axis=0)
+    scaled = np.divide(jacobian, scales, out=np.zeros_like(jacobian), where=scales > 0)
+    return "lsmr" if np.linalg.matrix_rank(scaled) < jacobian.shape[1] else "exact"
 
 
 def _converged_result(initial, optimized, fitted) -> np.ndarray | str:

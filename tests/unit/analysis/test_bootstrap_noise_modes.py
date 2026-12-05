@@ -138,6 +138,78 @@ def test_optimizer_nonconvergence_is_not_a_successful_bootstrap_fit(monkeypatch)
     assert all("maximum evaluations" in reason for _index, reason in result.failure_reasons)
 
 
+def _flat_footprint_problem():
+    from xrr_fitter.evaluation import encode_physical_vector
+    from xrr_fitter.fit.problem import compile_fit_problem
+    from xrr_fitter.io.examples import _single_layer_example
+    from xrr_fitter.io.xy import read_xy_bytes
+
+    content, project = _single_layer_example()
+    dataset = project.datasets[0]
+    data = read_xy_bytes(content, source_path=dataset.source_path, beam=dataset.beam)
+    budget = replace(project.fit_config.budget, local_min_nfev=30, local_nfev_per_parameter=2)
+    config = replace(project.fit_config, budget=budget)
+    problem = compile_fit_problem(data, dataset.structure, dataset.instrument, config)
+    start = encode_physical_vector(
+        problem,
+        {
+            "instrument.scale": 0.86 / data.normalization,
+            "instrument.background": 2e-7 / data.normalization,
+            "instrument.relative_sigma": 0.004,
+        },
+    )
+    return problem, start
+
+
+def test_zero_sensitivity_nuisance_does_not_consume_the_bootstrap_local_budget():
+    from xrr_fitter.evaluation import evaluate_model, least_squares_system
+
+    module = import_module("xrr_fitter.analysis.bootstrap")
+    problem, start = _flat_footprint_problem()
+    _, jacobian = least_squares_system(problem, start)
+    footprint = next(i for i, item in enumerate(problem.variables) if item.name.endswith("footprint_spill_angle_deg"))
+    assert np.count_nonzero(jacobian[:, footprint]) == 0
+
+    fitted = module._local_bootstrap_fit(problem, start)
+
+    assert isinstance(fitted, np.ndarray), fitted
+    assert evaluate_model(problem, fitted).objective <= evaluate_model(problem, start).objective
+
+
+def test_rank_deficient_bootstrap_still_records_a_real_budget_failure():
+    module = import_module("xrr_fitter.analysis.bootstrap")
+    problem, start = _flat_footprint_problem()
+    budget = replace(problem.config.budget, local_min_nfev=1, local_nfev_per_parameter=1)
+    problem = replace(problem, config=replace(problem.config, budget=budget))
+    start = start.copy()
+    start[0] = 0.65
+
+    fitted = module._local_bootstrap_fit(problem, start)
+
+    assert isinstance(fitted, str)
+    assert fitted.startswith("optimizer_nonconvergence:")
+
+
+def test_bootstrap_rank_detection_preserves_small_but_independent_coordinates():
+    module = import_module("xrr_fitter.analysis.bootstrap")
+    assert module._trust_region_solver(np.diag([1e-20, 1e20])) == "exact"
+    assert module._trust_region_solver(np.array([[1e-20, 1e20], [2e-20, 2e20]])) == "lsmr"
+
+
+def test_bootstrap_rank_failure_is_retained_as_explicit_numerical_evidence(monkeypatch):
+    module = import_module("xrr_fitter.analysis.bootstrap")
+    problem = scale_problem()
+    candidate = scale_candidate(problem)
+
+    def fail_rank(_jacobian):
+        raise np.linalg.LinAlgError("SVD did not converge")
+
+    monkeypatch.setattr(module, "_trust_region_solver", fail_rank)
+    result = module._local_bootstrap_fit(problem, candidate.unit_vector)
+
+    assert result == "LinAlgError:SVD did not converge"
+
+
 def test_robust_log_inverse_does_not_clip_valid_subfloor_draws() -> None:
     from xrr_fitter.analysis.bootstrap_generation import bootstrap_source, synthetic_context
     from xrr_fitter.analysis.residual_resampling import moving_block_draw, residual_block_length
