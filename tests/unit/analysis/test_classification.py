@@ -286,7 +286,8 @@ def test_classify_result_builds_default_profile_path_for_close_clusters(
     profiles = import_module("xrr_fitter.analysis.profiles")
     calls: list[tuple[np.ndarray, np.ndarray, float]] = []
 
-    def merge(_problem, first: np.ndarray, second: np.ndarray, limit: float) -> bool:
+    def merge(_problem, first: np.ndarray, second: np.ndarray, limit: float, *, infeasible_reasons) -> bool:
+        assert infeasible_reasons == []
         calls.append((first, second, limit))
         return False
 

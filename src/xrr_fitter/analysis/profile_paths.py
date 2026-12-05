@@ -8,7 +8,7 @@ from math import isfinite
 import numpy as np
 from scipy.optimize import minimize, minimize_scalar
 
-from xrr_fitter.evaluation import evaluate_model
+from xrr_fitter.evaluation import EvaluationConstraintError, evaluate_model
 from xrr_fitter.model.analysis import ParameterProfile
 
 Scalar = Callable[[np.ndarray], float]
@@ -53,6 +53,8 @@ def default_profile_path_merge(
     first_unit: np.ndarray,
     second_unit: np.ndarray,
     threshold: float,
+    *,
+    infeasible_reasons: list[str] | None = None,
 ) -> bool:
     """Prove that two candidate endpoints share a sub-threshold profile path.
 
@@ -74,7 +76,15 @@ def default_profile_path_merge(
         base = (1.0 - fraction) * first + fraction * second
 
         def safe(unit: np.ndarray) -> float:
-            value = float(objective(np.asarray(unit, dtype=float)))
+            try:
+                value = float(objective(np.asarray(unit, dtype=float)))
+            except (EvaluationConstraintError, FloatingPointError, OverflowError, np.linalg.LinAlgError) as error:
+                reason = (
+                    error.reason if isinstance(error, EvaluationConstraintError) else f"{type(error).__name__}:{error}"
+                )
+                if infeasible_reasons is not None and reason not in infeasible_reasons:
+                    infeasible_reasons.append(reason)
+                return penalty
             return value if isfinite(value) else penalty
 
         constraint = {

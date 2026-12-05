@@ -282,6 +282,10 @@ def _fully_open_primary(profiles: tuple[object, ...]) -> bool:
     )
 
 
+def _path_infeasibility_evidence(reasons: list[str]) -> tuple[str, ...]:
+    return tuple(f"profile_path_infeasible:{reason}" for reason in reasons)
+
+
 def classify_result_with_evidence(
     problem: FitEvaluationContext,
     candidates: tuple[object, ...],
@@ -305,14 +309,15 @@ def classify_result_with_evidence(
     thresholds = _thresholds(problem)
     clusters = cluster_unit_vectors(vectors, thresholds.cluster_join_distance)
     merge = profile_path_merge
+    infeasible_reasons: list[str] = []
     if merge is None and hasattr(problem, "variables"):
         from xrr_fitter.analysis.profiles import default_profile_path_merge
 
         def merge(first, second, limit):
-            return default_profile_path_merge(problem, first, second, limit)
+            return default_profile_path_merge(problem, first, second, limit, infeasible_reasons=infeasible_reasons)
 
     profiles = tuple(report.profiles)
-    return classify_candidate_evidence_with_reasons(
+    confidence, evidence = classify_candidate_evidence_with_reasons(
         vectors,
         costs,
         clusters,
@@ -329,6 +334,7 @@ def classify_result_with_evidence(
         equivalent_cost_fraction=thresholds.equivalent_cost_fraction,
         equivalent_cost_floor=thresholds.equivalent_cost_floor,
     )
+    return confidence, evidence + _path_infeasibility_evidence(infeasible_reasons)
 
 
 def classify_result(*args, **kwargs) -> ConfidenceClass:

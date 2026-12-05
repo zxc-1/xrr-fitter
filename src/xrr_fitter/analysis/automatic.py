@@ -91,6 +91,13 @@ def _search_upgrade(evidence: tuple[str, ...], budget_exhausted: bool) -> bool:
     return budget_exhausted or any(code in SEARCH_UPGRADE_EVIDENCE for code in evidence)
 
 
+def _missing_report_decision(evidence: tuple[str, ...]) -> AutomaticQualityDecision:
+    failures = tuple(item for item in evidence if item.startswith("analysis_failed:"))
+    if failures:
+        return AutomaticQualityDecision(False, False, (), (), failures)
+    return _failed_decision("missing quality report")
+
+
 def assess_automatic_quality(
     problem: object,
     result: object,
@@ -104,7 +111,7 @@ def assess_automatic_quality(
         return _failed_decision("no valid candidate")
     report = result.uncertainty
     if report is None:
-        return _failed_decision("missing quality report")
+        return _missing_report_decision(result.classification_evidence)
 
     reasons, implicated = _report_concerns(report)
     evidence = tuple(result.classification_evidence)
