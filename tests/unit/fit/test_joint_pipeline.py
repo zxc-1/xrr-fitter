@@ -497,7 +497,14 @@ def test_joint_pipeline_uses_one_global_layout_short_and_full_de_then_local_refi
         local_calls.append(start.size)
         residual(start)
         jac(start)
-        return SimpleNamespace(x=start, message="captured local", nfev=1, success=True, status=1)
+        return SimpleNamespace(
+            x=start,
+            message="captured local",
+            nfev=1,
+            success=True,
+            status=1,
+            active_mask=np.zeros(start.size, dtype=int),
+        )
 
     monkeypatch.setattr(solvers, "differential_evolution", fake_de)
     monkeypatch.setattr(solvers, "least_squares", fake_local)

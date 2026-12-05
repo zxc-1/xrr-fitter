@@ -18,7 +18,7 @@ from xrr_fitter.fit.joint_evaluation import (
     joint_least_squares_system,
 )
 from xrr_fitter.fit.joint_problem import compile_joint_problem
-from xrr_fitter.fit.local_search import SearchCancelled, least_squares_stop_reason
+from xrr_fitter.fit.local_search import SearchCancelled, evaluated_solver_point, least_squares_stop_reason
 from xrr_fitter.model.search import SearchEvidence
 
 
@@ -88,7 +88,9 @@ def solve_joint(
         callback=lambda *_args, **_kwargs: poll(cancelled),
     )
     result_unit = np.array(solved.x, dtype=float, copy=True)
-    evaluation = evaluate_joint_vector(problem, result_unit)
+    result_unit, evaluation, stop_reason = evaluated_solver_point(
+        solved, result_unit, partial(evaluate_joint_vector, problem)
+    )
     tolerance = max(1e-12, 1e-8 * initial_evaluation.objective)
     objective_increased = bool(
         initial_evaluation.valid
@@ -106,7 +108,7 @@ def solve_joint(
     return SolvedJoint(
         result_unit,
         evaluation,
-        least_squares_stop_reason(solved),
+        stop_reason,
         int(solved.nfev),
         converged=bool(solved.success),
     )

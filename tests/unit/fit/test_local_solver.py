@@ -157,6 +157,35 @@ def test_joint_solver_retains_budget_reason_when_restoring_boundary_start() -> N
     assert result.stop_reason == "local_objective_increased:max_nfev"
 
 
+@pytest.mark.parametrize("joint", (False, True))
+def test_converged_solver_projects_active_bound_without_losing_the_boundary_optimum(monkeypatch, joint):
+    member = _zero_background_problem()
+    problem = compile_joint_problem(("left", "right"), (member, member), ()) if joint else member
+    size = 2 if joint else 1
+    solver = import_module("xrr_fitter.fit.joint_solvers") if joint else _api()
+    # TRF keeps its iterates strictly feasible even when the optimum is exactly zero.
+    monkeypatch.setattr(
+        solver,
+        "least_squares",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            x=np.full(size, 1e-10),
+            active_mask=-np.ones(size, dtype=int),
+            message="ftol",
+            nfev=2,
+            status=2,
+            success=True,
+        ),
+    )
+    start = np.zeros(size)
+    result = solve_joint(problem, start, 40, None) if joint else solver.solve_local(problem, start, max_nfev=40)
+
+    np.testing.assert_array_equal(result.unit_vector, start)
+    assert result.evaluation.valid
+    assert result.stop_reason == "ftol:active_bound_projection"
+    if joint:
+        assert result.converged and not result.objective_increased
+
+
 def test_local_solver_retains_the_start_when_scipy_returns_a_worse_objective(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -177,6 +206,7 @@ def test_local_solver_retains_the_start_when_scipy_returns_a_worse_objective(
             message="synthetic worse result",
             nfev=7,
             status=2,
+            active_mask=np.zeros(worse.size, dtype=int),
         ),
     )
 
@@ -251,6 +281,7 @@ def test_local_solver_scales_trust_region_steps_from_the_analytic_jacobian(
             message="captured trust-region scaling",
             nfev=1,
             status=1,
+            active_mask=np.zeros(len(x0), dtype=int),
         )
 
     monkeypatch.setattr(api, "least_squares", fake_least_squares)
@@ -441,6 +472,13 @@ def test_local_solver_propagates_unexpected_evaluation_errors(
 def test_invalid_local_residual_and_jacobian_are_finite_and_shape_compatible() -> None:
     api = _api()
     problem = _problem()
+    # Default compilation excludes nonpositive angles; explicitly inject this
+    # invalid domain to retain coverage of the evaluator's infeasible barrier.
+    definitions = tuple(
+        replace(item, lower=-0.1) if item.name == "instrument.angle_offset_deg" else item
+        for item in problem.parameter_definitions
+    )
+    problem = replace(problem, parameter_definitions=definitions)
     invalid = np.zeros(len(problem.variables))
 
     residual = api.local_residual(problem, invalid)
