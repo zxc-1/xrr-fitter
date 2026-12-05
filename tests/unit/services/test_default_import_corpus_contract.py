@@ -27,12 +27,15 @@ def test_truth_oracle_rejects_a_locked_wrong_parameter_even_if_encode_ignores_it
     project = default_count_project(tmp_path, (case,))
     problem = reported_problem(project, project.datasets[0])
     assert truth_evaluation(problem, case, Acquisition())["errors"] == []
+    result = truth_evaluation(_lock_density(problem), case, Acquisition())
+    assert result["objective"] is None
+    assert any("density_scale: locked" in error for error in result["errors"])
+
+
+def _lock_density(problem):
     definitions = tuple(
         replace(item, locked=True) if item.name == "component.0.density_scale" else item
         for item in problem.parameter_definitions
     )
     variables = tuple(item for item in problem.variables if item.name != "component.0.density_scale")
-    wrong = replace(problem, parameter_definitions=definitions, variables=variables)
-    result = truth_evaluation(wrong, case, Acquisition())
-    assert result["objective"] is None
-    assert any("density_scale: locked" in error for error in result["errors"])
+    return replace(problem, parameter_definitions=definitions, variables=variables)
