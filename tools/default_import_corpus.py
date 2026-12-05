@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Offline default-import matrix. Holdouts require an explicit --holdout switch."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import traceback
+from dataclasses import asdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from tests.support.default_import_metrics import dataset_record  # noqa: E402
+from tests.support.default_import_recovery import (  # noqa: E402
+    BATCH_CASES,
+    DEVELOPMENT_CASES,
+    NEGATIVE_CASES,
+    Acquisition,
+    default_count_project,
+    holdout_acquisitions,
+)
+
+import xrr_fitter.api as api  # noqa: E402
+
+
+def source_identity() -> dict:
+    changed = subprocess.check_output(
+        ["git", "ls-files", "--modified", "--others", "--exclude-standard", "-z"], cwd=ROOT
+    )
+    digest = hashlib.sha256()
+    for name in sorted(set(changed.decode().split("\0")) - {""}):
+        digest.update(name.encode())
+        digest.update((ROOT / name).read_bytes())
+    return {
+        "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip(),
+        "working_tree_sha256": digest.hexdigest(),
+        "modified_files": len(set(changed.decode().split("\0")) - {""}),
+    }
+
+
+def run_group(directory, cases, acquisition):
+    project = default_count_project(directory / "data", cases, acquisition)
+    api.save_project(project, directory / "input.xrrproj.json")
+    load_before = os.getloadavg()
+    started = time.perf_counter()
+    stages = []
+
+    def progress(event):
+        key = (event.dataset_id, str(event.stage))
+        if not stages or tuple(stages[-1][1:3]) != key:
+            stages.append((round(time.perf_counter() - started, 3), *key))
+
+    result = api.fit_automatically(project, progress_callback=progress)
+    duration = time.perf_counter() - started
+    api.save_project(result.updated_project, directory / "output.xrrproj.json")
+    rows = [dataset_record(result.updated_project, case, acquisition) for case in cases]
+    summary = api.summarize_automatic_results(result.updated_project)
+    return {
+        "rows": rows,
+        "elapsed_s": duration,
+        "load_before": load_before,
+        "load_after": os.getloadavg(),
+        "stages": stages,
+        "uniformity": [asdict(item) for item in summary.uniformity],
+    }
+
+
+def _groups(selected):
+    groups = [(case.identifier, (case,)) for case in DEVELOPMENT_CASES + NEGATIVE_CASES]
+    groups.append(("batch", BATCH_CASES))
+    if selected:
+        groups = [(name, cases) for name, cases in groups if name in selected]
+    return groups
+
+
+def write_table(output):
+    lines = [
+        "| Acquisition | Case | Status | Film thickness Å | Best / truth objective | Failed checks | Time s | Load |",
+        "|---|---|---|---|---|---|---:|---|",
+    ]
+    for line in (output / "results.jsonl").read_text().splitlines():
+        record = json.loads(line)
+        for row in record.get("rows", []):
+            thickness = ", ".join(
+                f"{m['value']:.2f}/{m['truth']:g}" for m in row["measurements"] if m["name"].endswith("thickness_a")
+            )
+            truth = row.get("truth") or {}
+            failed = ", ".join(m["name"] for m in row["measurements"] if not m["passed"])
+            failed = "; ".join(filter(None, (failed, *truth.get("errors", []))))
+            lines.append(
+                f"| {row['acquisition']} | {row['case']} | {row['status']} | {thickness} | "
+                f"{row['objective']} / {truth.get('objective')} | {failed} | "
+                f"{record['elapsed_s']:.1f} | {record['load_before'][0]:.1f}–{record['load_after'][0]:.1f} |"
+            )
+        if record.get("exception"):
+            lines.append(
+                f"| {record['acquisition']['name']} | {record['group']} | HARNESS ERROR | | | {record['exception']} | | |"
+            )
+    (output / "results.md").write_text("\n".join(lines) + "\n")
+
+
+def run_matrix(output, selected, holdout):
+    output.mkdir(parents=True, exist_ok=True)
+    identity = source_identity()
+    acquisitions = holdout_acquisitions() if holdout else (Acquisition(),)
+    for acquisition in acquisitions:
+        for name, cases in _groups(selected):
+            target = output / acquisition.name / name
+            record = {"group": name, "acquisition": asdict(acquisition), **identity}
+            print(f"START {acquisition.name}/{name}", flush=True)
+            try:
+                record.update(run_group(target, cases, acquisition))
+            except Exception as error:
+                # The offline harness continues the matrix but always publishes a failed record.
+                record.update({"exception": f"{type(error).__name__}: {error}", "traceback": traceback.format_exc()})
+            with (output / "results.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            write_table(output)
+            print(json.dumps(record, ensure_ascii=False, default=str), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cases", nargs="+", choices=[name for name, _ in _groups(None)])
+    parser.add_argument("--holdout", action="store_true")
+    options = parser.parse_args()
+    run_matrix(options.output, options.cases, options.holdout)
+
+
+if __name__ == "__main__":
+    main()
