@@ -66,7 +66,13 @@ def _depth_grid(stack: SlabStack, step_a: float) -> tuple[np.ndarray, np.ndarray
 def _transition(depth: np.ndarray, interface: float, sigma: float) -> np.ndarray:
     if sigma == 0.0:
         return np.where(depth < interface, 0.0, np.where(depth > interface, 1.0, 0.5))
-    return 0.5 * (1.0 + erf((depth - interface) / (np.sqrt(2.0) * sigma)))
+    distance = depth - interface
+    width = np.sqrt(2.0) * sigma
+    # For a vanishing positive width, a finite distance can map to +/-infinity.
+    # These are valid erf tails; preserve errors in distance/width construction.
+    with np.errstate(over="ignore"):
+        argument = distance / width
+    return 0.5 * (1.0 + erf(argument))
 
 
 def _profile(depth: np.ndarray, interfaces: np.ndarray, stack: SlabStack) -> np.ndarray:
