@@ -12,6 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from xrr_fitter.evaluation import EvaluationConstraintError, PhysicalValueError, encode_physical_vector
+from xrr_fitter.fit.global_search import _individual_peak_geometries
 from xrr_fitter.fit.structure_evidence import structure_evidence
 from xrr_fitter.fit.thickness_features import scaled_qz4_with_floor, signal_feature_view, spectral_thickness_candidates
 from xrr_fitter.model.fitting import FitEvaluationContext
@@ -110,19 +111,48 @@ def thickness_feature_starts(problem: FitEvaluationContext, baseline: dict[str, 
     free, fixed_total = _thickness_partition(problem, baseline)
     if not free or len(problem.variables) == len(free):
         return ()
+    if len(free) > 1:
+        return _layer_peak_starts(problem, baseline, free)
     free_total = sum(free.values())
     starts = []
     for total in _resolved_thickness_totals(problem):
         values = dict(baseline)
         values.update((name, (total - fixed_total) * baseline[name] / free_total) for name in free)
-        if not _within_thickness_bounds(problem, values):
+        unit = _encode_feature(problem, values)
+        if unit is not None:
+            starts.append(unit)
+    return tuple(starts)
+
+
+def _layer_peak_starts(problem, baseline, free):
+    """Keep individual-layer and interface-separation assignments in full refinement.
+
+    Finite Fourier resolution groups equivalent oxide shifts before the bounded
+    launch set is filled. The native layer retains its independent declaration.
+    """
+    films = [
+        (index, layer)
+        for index, layer in enumerate(problem.structure.components)
+        if f"component.{index}.thickness_a" in free
+    ]
+    fixed = tuple((name, baseline[name]) for name in _ordinary_thickness_names(problem) if name not in free)
+    peaks = _resolved_thickness_totals(problem)[::3]
+    geometries = _individual_peak_geometries(films, peaks, fixed)
+    qz, _observed = signal_feature_view(problem.data)
+    half_bin = np.pi / float(np.ptp(qz))
+    selected, starts = [], []
+    for geometry in geometries:
+        values = baseline | dict(geometry)
+        point = np.array([values[name] for name in free])
+        if any(np.max(np.abs(point - previous)) < half_bin for previous in selected):
             continue
-        try:
-            starts.append(encode_physical_vector(problem, values))
-        except (EvaluationConstraintError, PhysicalValueError):
-            # An optional feature proposal outside the user's physical domain
-            # is not a solver attempt; keep only feasible launch coordinates.
+        unit = _encode_feature(problem, values)
+        if unit is None:
             continue
+        selected.append(point)
+        starts.append(unit)
+        if len(starts) == 9:
+            break
     return tuple(starts)
 
 
@@ -132,3 +162,14 @@ def _within_thickness_bounds(problem, values):
         for definition in problem.parameter_definitions
         if definition.name.endswith(".thickness_a")
     )
+
+
+def _encode_feature(problem, values):
+    if not _within_thickness_bounds(problem, values):
+        return None
+    try:
+        return encode_physical_vector(problem, values)
+    except (EvaluationConstraintError, PhysicalValueError):
+        # These are proposals, not solver attempts. Only feasible coordinates
+        # enter the recorded launch set.
+        return None

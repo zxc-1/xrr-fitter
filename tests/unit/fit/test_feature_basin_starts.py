@@ -45,3 +45,29 @@ def test_feature_starts_preserve_fixed_nuisance_values_and_explicit_thickness_bo
         assert 50.0 <= physical["component.0.thickness_a"] <= 300.0
         assert physical["instrument.relative_sigma"] == 0.007
         assert np.all(np.isfinite(start))
+
+
+def test_multilayer_feature_launches_preserve_individual_and_sum_peak_assignments(tmp_path):
+    from tests.support.default_import_recovery import DEVELOPMENT_CASES, default_count_project
+
+    from xrr_fitter.fit.feature_starts import thickness_feature_starts
+    from xrr_fitter.fit.thickness_features import signal_feature_view
+
+    case = next(case for case in DEVELOPMENT_CASES if case.identifier == "C1")
+    project = default_count_project(tmp_path, (case,))
+    problem = prepare_dataset_fit(project, project.datasets[0].dataset_id, project.master_seed).problem
+    baseline = {item.name: item.initial for item in problem.parameter_definitions}
+    starts = thickness_feature_starts(problem, baseline)
+    qz, _observed = signal_feature_view(problem.data)
+    resolution = 2 * np.pi / np.ptp(qz)
+    decoded = [values_by_name(problem, start) for start in starts]
+
+    assert any(
+        abs(row["component.0.thickness_a"] - 200.0) < resolution
+        and abs(row["component.1.thickness_a"] - 30.0) < resolution
+        for row in decoded
+    )
+    np.testing.assert_allclose(
+        [row["component.2.thickness_a"] for row in decoded], baseline["component.2.thickness_a"], rtol=1e-14
+    )
+    assert len(starts) <= 9
