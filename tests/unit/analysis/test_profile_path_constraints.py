@@ -25,3 +25,22 @@ def test_profile_path_does_not_convert_programming_errors_into_barriers():
 
     with pytest.raises(RuntimeError, match="implementation defect"):
         default_profile_path_merge(objective, np.array([0.2]), np.array([0.8]), 1.0)
+
+
+def test_already_feasible_straight_path_needs_no_nuisance_optimization(monkeypatch):
+    import xrr_fitter.analysis.profile_paths as paths
+
+    calls = []
+    original = paths.minimize
+
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(paths, "minimize", counted)
+
+    def objective(unit):
+        return float(np.sum((unit - 0.5) ** 2))
+
+    assert paths.default_profile_path_merge(objective, np.array([0.2, 0.3]), np.array([0.8, 0.7]), 0.2)
+    assert calls == []

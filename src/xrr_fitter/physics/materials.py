@@ -64,15 +64,12 @@ def elemental_densities_g_cm3() -> dict[str, float]:
     }
 
 
-def _formula_sld(
-    material: MaterialSpec,
-    density_scale: float,
-    wavelength_a: float,
-) -> complex:
-    assert material.formula is not None and material.bulk_density_g_cm3 is not None
+@lru_cache(maxsize=1024)
+def _nominal_formula_sld(formula: str, bulk_density: float, wavelength_a: float) -> complex:
+    """Atomic scattering factors depend on chemistry and wavelength, not fit density."""
     real, absorption = periodictable.xray_sld(
-        _parsed_formula(material.formula),
-        density=material.bulk_density_g_cm3 * density_scale,
+        _parsed_formula(formula),
+        density=bulk_density,
         wavelength=wavelength_a,
     )[:2]
     return _finite_sld(complex(real, abs(absorption)) * 1e-6)
@@ -84,4 +81,6 @@ def material_sld(material: MaterialSpec, density_scale: float, wavelength_a: flo
     _require_positive(wavelength_a, "wavelength_a")
     if material.sld_override_a2 is not None:
         return _finite_sld(material.sld_override_a2 * density_scale)
-    return _formula_sld(material, density_scale, wavelength_a)
+    return _finite_sld(
+        _nominal_formula_sld(material.formula, material.bulk_density_g_cm3, wavelength_a) * density_scale
+    )

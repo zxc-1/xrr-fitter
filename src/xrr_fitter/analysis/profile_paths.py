@@ -87,6 +87,9 @@ def default_profile_path_merge(
                 return penalty
             return value if isfinite(value) else penalty
 
+        direct = safe(base)
+        if direct <= threshold:
+            return direct
         constraint = {
             "type": "eq",
             "fun": lambda unit: float((np.asarray(unit) - base) @ direction),
@@ -99,10 +102,10 @@ def default_profile_path_merge(
             constraints=(constraint,),
             options={"ftol": 1e-10, "maxiter": 100},
         )
-        candidates = [base]
+        costs = [direct]
         if optimized.x.shape == base.shape and np.all(np.isfinite(optimized.x)):
-            candidates.append(np.clip(optimized.x, 0.0, 1.0))
-        return min(safe(candidate) for candidate in candidates)
+            costs.append(safe(np.clip(optimized.x, 0.0, 1.0)))
+        return min(costs)
 
     fractions = np.linspace(0.0, 1.0, 11)
     if any(cost(float(fraction)) > threshold for fraction in fractions):
