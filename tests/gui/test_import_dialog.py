@@ -372,3 +372,51 @@ def test_folder_preview_lists_files_and_refreshes_recursion(qtbot, tmp_path) -> 
     assert dialog.preview_table.rowCount() == 2
     assert dialog.import_button().text() == "导入 2 个"
     assert dialog.preview_table.item(1, 0).text() == "second.XY"
+
+
+@pytest.mark.parametrize("mode", ("fixed", "bounded"))
+def test_import_dialog_records_declared_relative_resolution(qtbot, tmp_path, mode):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    dialog = ImportDialog((_write_curve(tmp_path / "sample.xy"),))
+    qtbot.addWidget(dialog)
+    dialog.select_beam_kind("monochromatic")
+    control = dialog.findChild(QComboBox, "relativeResolutionModeEditor")
+    assert control is not None
+    control.setCurrentIndex(control.findData(mode))
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionValueEditor").setValue(0.004)
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionLowerEditor").setValue(0.002)
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionUpperEditor").setValue(0.008)
+    value = dialog.instrument_spec()
+    assert value.relative_sigma == 0.004
+    assert value.relative_sigma_bounds == ((0.002, 0.008) if mode == "bounded" else None)
+
+
+def test_import_dialog_preserves_calibrated_saved_preset(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    instrument = api.InstrumentSpec(relative_sigma=0.004, relative_sigma_bounds=(0.002, 0.008))
+    preset = api.MeasurementPreset("measured", api.BeamSpec("monochromatic"), instrument)
+    dialog = ImportDialog((_write_curve(tmp_path / "sample.xy"),), preset=preset)
+    qtbot.addWidget(dialog)
+    value = dialog.findChild(QDoubleSpinBox, "relativeResolutionValueEditor")
+    assert value is not None
+    assert value.value() == 0.004
+    assert not value.isEnabled()
+    assert dialog.instrument_spec() == instrument
+
+
+def test_import_dialog_rejects_reversed_resolution_calibration(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    dialog = ImportDialog((_write_curve(tmp_path / "sample.xy"),))
+    qtbot.addWidget(dialog)
+    dialog.select_beam_kind("monochromatic")
+    mode = dialog.findChild(QComboBox, "relativeResolutionModeEditor")
+    assert mode is not None
+    mode.setCurrentIndex(mode.findData("bounded"))
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionLowerEditor").setValue(0.008)
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionUpperEditor").setValue(0.002)
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert "relative_sigma" in dialog.validation_text()

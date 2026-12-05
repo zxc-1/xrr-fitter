@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.data.resolution import ResolutionCalibrationEditor
 from xrr_fitter.gui.data.sources import folder_data_paths
 from xrr_fitter.gui.noise import NOISE_MODE_LABELS, NOISE_MODE_REQUIREMENTS
 from xrr_fitter.gui.sizing import CompactDoubleSpinBox, ContentSizedTable
@@ -385,6 +386,7 @@ class ImportDialog(QDialog):
             (self.resolution_domain, instrument.resolution_domain),
         ):
             editor.setCurrentIndex(editor.findData(value))
+        self.relative_resolution.load_instrument(instrument)
         self.theta_convention.setChecked(preset.angle_convention == "theta")
         self.two_theta_convention.setChecked(preset.angle_convention == "two_theta")
         self.angle_row.setEnabled(False)
@@ -457,6 +459,10 @@ class ImportDialog(QDialog):
         self.resolution_domain = _combo(
             "resolutionDomainEditor",
             (("q", "q"), ("θ", "theta")),
+        )
+        self.relative_resolution = ResolutionCalibrationEditor()
+        self.resolution_domain.currentIndexChanged.connect(
+            lambda _index: self.relative_resolution.set_domain(str(self.resolution_domain.currentData()))
         )
         self.footprint.setCurrentIndex(self.footprint.findData("fit"))
         self.footprint.currentIndexChanged.connect(self._refresh_geometry_controls)
@@ -688,6 +694,7 @@ class ImportDialog(QDialog):
                 ("光束宽度", self.beam_width),
                 ("背景模型", self.background),
                 ("分辨率域", self.resolution_domain),
+                ("相对 σ 标定", self.relative_resolution),
             )
         ):
             _wrap2_field(instrument_grid, index, caption, field)
@@ -844,6 +851,7 @@ class ImportDialog(QDialog):
                 footprint_mode=mode,
                 background_kind=str(self.background.currentData()),
                 resolution_domain=str(self.resolution_domain.currentData()),
+                **self.relative_resolution.declaration(),
             )
         length = self.sample_length.value()
         width = self.beam_width.value()
@@ -857,6 +865,7 @@ class ImportDialog(QDialog):
             beam_width_mm=width,
             background_kind=str(self.background.currentData()),
             resolution_domain=str(self.resolution_domain.currentData()),
+            **self.relative_resolution.declaration(),
         )
 
     def angle_convention(self) -> str:

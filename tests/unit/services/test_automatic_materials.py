@@ -64,3 +64,24 @@ def test_unknown_direct_sld_density_scale_is_locked_to_one() -> None:
         1.0,
         True,
     )
+
+
+def test_filename_import_uses_the_measurement_resolution_calibration(tmp_path):
+    source = tmp_path / "N1 Si3N4.xy"
+    source.write_text("\n".join(f"{0.1 * index} {index**-4}" for index in range(1, 65)))
+    instrument = api.InstrumentSpec(relative_sigma=0.004, relative_sigma_bounds=(0.002, 0.008))
+    preset = api.MeasurementPreset("measured", api.BeamSpec("monochromatic"), instrument)
+    preview = api.preview_import_batch((source,), preset, "resolution-import")
+    imported = api.import_dataset_batch(api.new_project(), preview)
+    assert imported.failures == ()
+    project = imported.updated_project
+    dataset = project.datasets[0]
+    definition = next(
+        item
+        for item in api.describe_parameters(project, dataset.dataset_id)
+        if item.name == "instrument.relative_sigma"
+    )
+    assert (definition.initial, definition.lower, definition.upper, definition.locked) == (0.004, 0.002, 0.008, False)
+    target = tmp_path / "calibrated.xrrproj.json"
+    api.save_project(project, target)
+    assert api.load_project(target).measurement_preset == preset

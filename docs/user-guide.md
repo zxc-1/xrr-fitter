@@ -97,6 +97,22 @@ JSON。
 `footprint_spill_angle_deg`、可选样品/光束几何尺寸、`background_kind` 和
 `resolution_domain`。项目加载时不为缺少的 beam 或 instrument 猜默认值。
 
+测量预设可以保存独立标定的相对分辨率 `σq/q`。导入对话框的仪器高级选项提供
+“未标定”“固定标定值”和“标定范围内拟合”：只声明 `relative_sigma` 时固定该值；
+同时声明 `relative_sigma_bounds=(lower, upper)` 时，从标定值开始在此范围内拟合。
+只给范围时从中点开始。标定范围适用于每个搜索阶段，参数设置不能扩大它；要更换
+标定范围，应修改仪器声明。未标定时保持原设置，不填入假定的仪器分辨率。
+这些字段仅用于 `resolution_domain="q"`，角域分辨率继续使用既有 `sigma_theta_deg`。
+
+```python
+instrument = api.InstrumentSpec(
+    relative_sigma=0.004,
+    relative_sigma_bounds=(0.002, 0.008),
+)
+```
+
+上面的数值只是接口示例，应替换成仪器的实际标定结果；预设随项目保存并用于后续导入。
+
 ### 创建、保存和加载
 
 ```python

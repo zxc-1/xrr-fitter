@@ -75,6 +75,14 @@ standard deviations combine in quadrature:
 σq,total² = (η qz)² + σq,absolute² + σq,point²
 ```
 
+A q-domain instrument may declare an independently calibrated `relative_sigma`
+and/or `relative_sigma_bounds`. A value alone is fixed; a range supplies the hard
+domain, with its midpoint used only when no center is declared. Every compiled
+search stage retains that domain, and explicit parameter settings may narrow it
+but cannot silently expand it. With no calibration, the existing resolution
+initialization and bounds remain unchanged. No sample-specific resolution or
+additional search budget is inferred.
+
 `theta_domain_smear()` is the mutually exclusive expert angular-divergence
 mode. Both functions use normalized Gauss–Hermite quadrature with per-point
 orders `17 → 33 → 65`. The first finer value is accepted when

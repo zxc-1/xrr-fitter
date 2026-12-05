@@ -13,6 +13,7 @@ from xrr_fitter.fit.derived_bounds import synchronize_derived_bounds as _synchro
 from xrr_fitter.fit.drift import drift_coefficients
 from xrr_fitter.fit.drift_bounds import drift_scale_bounds as _drift_scale_bounds
 from xrr_fitter.fit.gradient_bounds import component_slab_count as _component_slab_count
+from xrr_fitter.fit.resolution_calibration import relative_resolution_definition, validate_resolution_calibration
 from xrr_fitter.model.data import PreparedData
 from xrr_fitter.model.fitting import FitConfig
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -491,17 +492,7 @@ def _instrument_definitions(
             True,
             expert_only=True,
         ),
-        _definition(
-            "instrument.relative_sigma",
-            "相对分辨率 σq/q",
-            "",
-            "instrument",
-            0.0,
-            0.0,
-            0.1,
-            "linear",
-            not q_resolution,
-        ),
+        relative_resolution_definition(instrument),
         _definition(
             "instrument.footprint_spill_angle_deg",
             "足迹满斑角 θ_fp",
@@ -681,6 +672,7 @@ def validate_instrument_modes(
     instrument: InstrumentSpec,
 ) -> None:
     by_name = {definition.name: definition for definition in definitions}
+    validate_resolution_calibration(by_name, instrument)
     if instrument.resolution_domain == "theta":
         for name in ("instrument.relative_sigma", "instrument.absolute_sigma_a_inv"):
             _require_locked_value(

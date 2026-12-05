@@ -227,3 +227,22 @@ def test_an_unknown_freedom_names_itself_instead_of_falling_back() -> None:
 
     with pytest.raises(ProjectSchemaError, match="unsupported parameter setting freedom"):
         project_from_dict(payload)
+
+
+def test_resolution_calibration_survives_dataset_and_measurement_preset_roundtrip():
+    from xrr_fitter.model.automation import MeasurementPreset
+    from xrr_fitter.model.data import BeamSpec
+    from xrr_fitter.model.instrument import InstrumentSpec
+
+    instrument = InstrumentSpec(relative_sigma=0.004, relative_sigma_bounds=(0.002, 0.008))
+    preset = MeasurementPreset("calibrated", BeamSpec("monochromatic"), instrument)
+    value = replace(project(replace(dataset_project("sample"), instrument=instrument)), measurement_preset=preset)
+    payload = project_to_dict(value)
+    assert payload["datasets"][0]["instrument"]["relative_sigma"] == 0.004
+    assert payload["measurement_preset"]["instrument"]["relative_sigma_bounds"] == [0.002, 0.008]
+    restored = project_from_bytes(project_to_bytes(value))
+    assert restored == value
+
+    payload["datasets"][0]["instrument"]["relative_sigma_bounds"] = [0.008, 0.002]
+    with pytest.raises(ProjectSchemaError, match="relative_sigma"):
+        project_from_dict(payload)

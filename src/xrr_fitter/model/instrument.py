@@ -32,6 +32,18 @@ def _validate_modes(footprint: str, background: str, resolution: str) -> None:
         raise ValueError("resolution_domain must be q or theta")
 
 
+def _relative_resolution_bounds(bounds, value) -> tuple[float, float]:
+    limits = tuple(bounds)
+    if len(limits) != 2 or not all(isfinite(item) for item in limits):
+        raise ValueError("relative_sigma_bounds requires two finite limits")
+    lower, upper = limits
+    if not 0.0 <= lower <= upper:
+        raise ValueError("relative_sigma_bounds requires 0 <= lower <= upper")
+    if value is not None and not lower <= value <= upper:
+        raise ValueError("relative_sigma must lie within its calibrated bounds")
+    return limits
+
+
 def _geometry_sizes(length: float | None, width: float | None) -> tuple[float, float]:
     if length is None or width is None or not isfinite(length) or not isfinite(width):
         raise ValueError("geometry footprint mode requires finite sample and beam sizes")
@@ -94,6 +106,8 @@ class InstrumentSpec:
     beam_width_mm: float | None = None
     background_kind: str = "constant"
     resolution_domain: str = "q"
+    relative_sigma: float | None = None
+    relative_sigma_bounds: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         if self.instrument_id is not None:
@@ -103,6 +117,18 @@ class InstrumentSpec:
         if not isfinite(angle) or not 0.0 <= angle <= 90.0:
             raise ValueError("footprint_spill_angle_deg must be finite and in [0, 90]")
         self._validate_footprint()
+        self._validate_relative_resolution()
+
+    def _validate_relative_resolution(self) -> None:
+        value, bounds = self.relative_sigma, self.relative_sigma_bounds
+        if value is None and bounds is None:
+            return
+        if self.resolution_domain != "q":
+            raise ValueError("relative_sigma calibration requires q-domain resolution")
+        if value is not None and (not isfinite(value) or value < 0.0):
+            raise ValueError("relative_sigma must be finite and nonnegative")
+        if bounds is not None:
+            object.__setattr__(self, "relative_sigma_bounds", _relative_resolution_bounds(bounds, value))
 
     def _validate_footprint(self) -> None:
         if self.footprint_mode == "geometry":

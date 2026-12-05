@@ -75,7 +75,7 @@ def _column_mapping_from_dict(value: object) -> DataColumnMapping:
 
 
 def _instrument_to_dict(value: InstrumentSpec) -> dict[str, object]:
-    return {
+    payload = {
         "instrument_id": value.instrument_id,
         "footprint_mode": value.footprint_mode,
         "footprint_spill_angle_deg": value.footprint_spill_angle_deg,
@@ -84,6 +84,11 @@ def _instrument_to_dict(value: InstrumentSpec) -> dict[str, object]:
         "background_kind": value.background_kind,
         "resolution_domain": value.resolution_domain,
     }
+    if value.relative_sigma is not None:
+        payload["relative_sigma"] = value.relative_sigma
+    if value.relative_sigma_bounds is not None:
+        payload["relative_sigma_bounds"] = list(value.relative_sigma_bounds)
+    return payload
 
 
 def _instrument_from_dict(value: object) -> InstrumentSpec:
@@ -99,6 +104,7 @@ def _instrument_from_dict(value: object) -> InstrumentSpec:
             "resolution_domain",
         },
         "instrument",
+        optional={"relative_sigma", "relative_sigma_bounds"},
     )
     return InstrumentSpec(**payload)
 
