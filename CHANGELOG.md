@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No changes since 0.2.5.
+### Security
+- Update the pinned setuptools build backend from 83.0.0 to 84.2.1 for
+  GHSA-xmj3-9gf7-h52w, with regenerated wheel manifests, release
+  specification and test manifest.
 
 ## [0.2.5] — 2026-10-23
 
