@@ -77,11 +77,13 @@ SiO2 自然氧化层；若相邻层已是精确 `SiO2`，则不重复插入。�
 当前持久格式为：
 
 ```text
-SCHEMA_VERSION = 2
-ALGORITHM_VERSION = "xrr-fit-v1"
+SCHEMA_VERSION = 5
+ALGORITHM_VERSION = "xrr-fit-v2-poisson-7"
 ```
 
 加载器会拒绝不支持的 schema 或 algorithm version，不静默迁移成当前算法。
+本次标定分辨率、足迹搜索域与质量判定更新使用新的算法身份；旧项目和检查点会被明确拒绝，
+请从原始数据重新导入。本次不改变 schema=5，也不改默认噪声模式和拟合预算。
 项目根保存 `fit_config`、`input_angle_kind="two_theta_deg"`、`batch_mode`、
 ordered datasets、sharing rules 和 `ProjectUiState`。`base_directory` 仅在
 `load_project()` 后由项目文件所在目录赋值，是 runtime-only 字段，绝不写入

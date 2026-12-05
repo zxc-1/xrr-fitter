@@ -25,7 +25,7 @@ def test_finished_rms_protocol_rejects_the_revised_joint_runtime(tool):
     assert tool.protocol.version_identity() == actual
     assert actual == {
         "schema_version": 5,
-        "algorithm_version": "xrr-fit-v2-poisson-6",
+        "algorithm_version": "xrr-fit-v2-poisson-7",
         "objective_version": "2",
         "diagnostic_version": "poisson-refit-null-v4",
     }

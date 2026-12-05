@@ -260,7 +260,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-6` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-7` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -290,6 +290,29 @@ and `FitConfig.fast` without truth starts or bounds. `tools/default_import_corpu
 commit, time, machine load, truth-domain check and parameter recovery. This is
 synthetic verification; approved real-data acceptance remains `NOT_RUN` until the
 owner supplies those measurements.
+
+
+The opt-in `python tools/verify.py manual-recovery` mode executes the documented
+manual workflow for both examples, perturbed starts, three count-data structures
+and model-error controls. It is outside PR and release mode lists. The default
+bootstrap budget stays at eight: runs with fewer than 200 attempted replicates
+retain failures and unavailable-interval evidence without a failure-rate veto.
+For statistical runs of at least 200 attempts, the existing 20% gate remains.
+Budget-ended bootstrap replicates remain failures unless the objective strictly
+improves and both the bounded TRF optimality and last accepted step meet the
+original `1e-10` convergence scales. Infeasibility and objective increase keep
+separate failure reasons. Unconverged physical integration and resolved systematic
+residuals cannot produce a trusted or correlated manual result.
+
+`python tools/manual_recovery_corpus.py --output /tmp/xrr-manual` runs the ten cases
+sequentially, saves checkpoints after each published search stage, and writes
+`results.jsonl` plus `results.md` with parameters, truth objective, timing, load and
+source identity. At most eight local workers are accepted; the runner adds no
+outer parallelism. Use `--cases single-150 --resume` to continue an existing saved
+checkpoint. Missing checkpoints fail explicitly; continuation time is marked
+separately from a fresh run. A failed acceptance returns a nonzero exit status.
+Full manual, automatic corpus and statistical verification are scheduled one at
+a time on the final commit. These generated inputs remain synthetic evidence.
 
 ## Pinned Refnx Benchmark
 
