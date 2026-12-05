@@ -165,10 +165,12 @@ def _assert_frozen_checkpoints(checkpoints) -> None:
         (
             "85729258067ff1c953257f6e784b6ec5a5c9e175e92f449ae0bc04680c1e42ea",
             "1f0681cfcc77d487b345d3739394e100597601782f7ae45f900a1cefa564a84f",
-            "2e006dff3a7e489619e37403d3e58c9afb50642a06acd3b1aff9c2f392cc9120",
+            # Instrument identity now includes the two optional resolution calibration fields.
+            "62509a28877eb56c792838f8eea759ff8cae37d25dca7b52a8ec362eed3cb27c",
             # Diagnostic statistics v4 change identity, not this non-Poisson replay.
             "9e6ec4d6515d908b340ff3cb88b550bfa53659695c13730479d484cd0a2a56c6",
-            "aa3ce592769f1d444d65a6be9fb3ef7fbcbc2489e15c00f96d4483c1dfa0149f",
+            # The physical footprint upper bound is 90 degrees, independent of the optical edge.
+            "362d082ade20bd24165bcd4f70055db96096defb56bc5a0e935c8f6392d227e1",
         )
     }
 
