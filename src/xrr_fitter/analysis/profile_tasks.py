@@ -67,6 +67,20 @@ def _problem_profile_plan[Plan](
     if name not in names:
         raise ValueError(f"unknown profile parameter: {name}")
     index = names.index(name)
+    if getattr(problem.variables[index], "transform", None) == "roughness_fraction":
+        from xrr_fitter.analysis.roughness_profiles import prepare_roughness_profile
+
+        return prepare_roughness_profile(
+            problem,
+            unit_vector,
+            name,
+            prepare_plan=prepare_plan,
+            evaluate=evaluate,
+            system=least_squares_system,
+            loss=least_squares_loss,
+            interval_options=interval_options,
+            cancelled=cancelled,
+        )
 
     def objective(unit: np.ndarray) -> float:
         try:

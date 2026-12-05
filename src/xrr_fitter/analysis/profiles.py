@@ -1,8 +1,9 @@
 """Profile-likelihood scans and profile-path basin evidence.
 
-A profile fixes one unit-space coordinate and reoptimizes every nuisance
-coordinate. The reported x-axis may remain that unit coordinate or may be
-mapped into a physical or binary-derived value. Objective values always come
+A profile fixes one scan coordinate and reoptimizes every nuisance coordinate.
+Problem-specific coordinate solvers hold coupled physical or binary-derived
+quantities fixed instead of fixing their geometry-dependent unit fractions.
+The reported x-axis may map an independent unit coordinate. Objective values always come
 from the shared evaluation boundary, so fitting and analysis use identical
 residual, weighting, prior, and invalid-candidate conventions.
 
@@ -98,6 +99,7 @@ class _Callbacks:
     residual: Vector | None
     residual_jacobian: Vector | None
     cancelled: Callable[[], bool] | None
+    coordinate_solver: Callable[[np.ndarray, int | None, float | None], np.ndarray | None] | None = None
 
     def poll(self) -> None:
         if self.cancelled is not None and self.cancelled():
@@ -359,6 +361,13 @@ def _profile_point(
         trial = _trial(setup, fixed)
         return trial, float(callbacks.objective(trial)), warm
     start, best = _best_start(callbacks, setup, fixed, warm)
+    if callbacks.coordinate_solver is not None:
+        optimized = callbacks.coordinate_solver(_trial(setup, fixed, start), setup.index, fixed)
+        if optimized is None:
+            objective = setup.center_objective if fixed == setup.center[setup.index] else np.inf
+            return _trial(setup, fixed, start), objective, start
+        observed = float(callbacks.objective(optimized))
+        return optimized, observed, optimized[list(setup.nuisance)]
     optimized = (
         _scalar_nuisance(callbacks, setup, fixed, start)
         if callbacks.residual is None
@@ -615,15 +624,21 @@ def _recentered_point(
     residual_loss: object,
     max_nfev: int | None,
 ) -> tuple[float, np.ndarray, float] | None:
-    optimized = _solve_recentered_profile(
-        callbacks,
-        setup,
-        start,
-        residual_loss,
-        max_nfev,
-    )
+    if callbacks.coordinate_solver is not None:
+        candidate = callbacks.coordinate_solver(start, None, None)
+        if candidate is None:
+            return None
+    else:
+        optimized = _solve_recentered_profile(
+            callbacks,
+            setup,
+            start,
+            residual_loss,
+            max_nfev,
+        )
+        candidate = optimized.x
     callbacks.poll()
-    candidate = np.asarray(optimized.x, dtype=float)
+    candidate = np.asarray(candidate, dtype=float)
     if candidate.shape != start.shape or np.any(~np.isfinite(candidate)):
         return None
     candidate = np.clip(candidate, 0.0, 1.0)
@@ -841,9 +856,10 @@ def _prepare_profile_plan(
     cancelled: Callable[[], bool] | None = None,
     seek_basin: bool = False,
     interval_options: Mapping[str, object] | None = None,
+    coordinate_solver: Callable[[np.ndarray, int | None, float | None], np.ndarray | None] | None = None,
 ) -> _ProfilePlan:
     """Validate callbacks and freeze all state needed after task submission."""
-    callbacks = _Callbacks(objective, value_mapper, gradient, residual, residual_jacobian, cancelled)
+    callbacks = _Callbacks(objective, value_mapper, gradient, residual, residual_jacobian, cancelled, coordinate_solver)
     setup = _prepare(
         callbacks,
         center_unit,

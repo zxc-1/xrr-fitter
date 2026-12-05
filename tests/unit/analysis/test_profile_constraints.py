@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from importlib import import_module
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,7 +14,13 @@ from xrr_fitter.analysis.profiles import (
     profile_parameter,
     profile_parameter_with_decision,
 )
-from xrr_fitter.evaluation import EvaluationConstraintError, encode_physical_vector, evaluate_model, values_by_name
+from xrr_fitter.evaluation import (
+    EvaluationConstraintError,
+    encode_physical_vector,
+    evaluate_model,
+    values_and_jacobians,
+    values_by_name,
+)
 from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.fitting import FitConfig
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -183,3 +191,182 @@ def test_profile_keeps_the_feasible_center_next_to_an_invalid_grid_coordinate() 
     assert np.any((profile.values == center[0]) & (profile.objectives == 0.0))
     assert not profile.lower_closed
     assert profile.upper_closed
+
+
+def _roughness_slice_problem(name: str, *, narrow_background: bool = False):
+    targets = (
+        ("component.0.thickness_a", name, "instrument.background")
+        if narrow_background
+        else ("component.0.thickness_a", name)
+    )
+    base = compile_fit_problem(
+        prepared_data(size=48),
+        simple_structure(),
+        InstrumentSpec(footprint_mode="none"),
+        replace(FitConfig.fast(901), scale_prior_enabled=False),
+    )
+    settings = []
+    for definition in base.parameter_definitions:
+        value, lower, upper = definition.initial, definition.lower, definition.upper
+        if definition.name == "component.0.thickness_a":
+            value, lower, upper = 12.0, 2.0, 50.0
+        elif definition.name.endswith("roughness_a"):
+            value, lower, upper = 0.0, 0.0, 50.0
+        elif definition.name == "instrument.background" and narrow_background:
+            value, lower, upper = 1e-7, 0.0, 0.1
+        settings.append(
+            ParameterSetting(
+                definition.name,
+                value,
+                lower,
+                upper,
+                freedom=ParameterFreedom.from_locked(definition.name not in targets),
+            )
+        )
+    return compile_fit_problem(base.data, base.structure, base.instrument, base.config, tuple(settings))
+
+
+def _physical_roughness_loss(monkeypatch, problem, name, *, narrow_background=False):
+    module = import_module("xrr_fitter.analysis.profiles")
+    observed = []
+
+    def system(context, unit):
+        values, tangents = values_and_jacobians(context, unit)
+        thickness, sigma = values["component.0.thickness_a"], values[name]
+        residual = np.array([1.0, sigma / np.sqrt(1000.0), (thickness + 0.5 * sigma - 12.0) / np.sqrt(1000.0)])
+        jacobian = np.vstack(
+            (np.zeros(len(unit)), tangents[name], tangents["component.0.thickness_a"] + 0.5 * tangents[name])
+        )
+        jacobian[1:] /= np.sqrt(1000.0)
+        if narrow_background:
+            residual = np.append(residual, (values["instrument.background"] - 1e-7 - sigma * 1e-9) / 1e-8)
+            jacobian = np.vstack((jacobian, (tangents["instrument.background"] - 1e-9 * tangents[name]) / 1e-8))
+        observed.append((sigma, thickness))
+        scale = np.sqrt(problem.objective_point_count)
+        return scale * residual, scale * jacobian
+
+    def evaluate(context, unit, *, fit_only=False):
+        residual, _jacobian = system(context, unit)
+        return SimpleNamespace(objective=float(residual @ residual / problem.objective_point_count), valid=True)
+
+    monkeypatch.setattr(module, "evaluate_model", evaluate)
+    monkeypatch.setattr(module, "least_squares_system", system)
+    monkeypatch.setattr(
+        module,
+        "least_squares_loss",
+        lambda _problem: lambda squared: np.vstack((2 * squared, np.full(squared.size, 2.0), np.zeros(squared.size))),
+    )
+    return observed
+
+
+@pytest.mark.parametrize("name", ["component.0.roughness_a", "backing.roughness_a"])
+def test_roughness_profile_fixes_physical_value_and_follows_moving_geometry_cap(monkeypatch, name):
+    problem = _roughness_slice_problem(name)
+    observed = _physical_roughness_loss(monkeypatch, problem, name)
+    center = encode_physical_vector(problem, {})
+
+    (profile,) = build_problem_profiles(problem, center, (name,), interval_options={"objective_delta": 0.02})
+
+    assert profile.upper_closed
+    finite = np.isfinite(profile.objectives)
+    sigma = profile.values[finite]
+    optimum_thickness = np.maximum(12.0 - 0.5 * sigma, sigma / 0.49)
+    expected = 1.0 + 0.001 * (sigma**2 + (optimum_thickness + 0.5 * sigma - 12.0) ** 2)
+    np.testing.assert_allclose(profile.objectives[finite], expected, atol=2e-6, rtol=0)
+    assert np.max(sigma) >= 5.0
+    assert np.isinf(profile.objectives[profile.values > 24.5]).all()
+    assert all(sigma <= 0.49 * thickness + 1e-12 for sigma, thickness in observed)
+
+
+@pytest.mark.parametrize("success", [False, True], ids=["not-converged", "wrong-equality"])
+def test_roughness_profile_cannot_close_from_unsolved_physical_constraint(monkeypatch, success):
+    name = "backing.roughness_a"
+    problem = _roughness_slice_problem(name)
+    _physical_roughness_loss(monkeypatch, problem, name)
+    index = next(index for index, item in enumerate(problem.variables) if item.name == name)
+
+    def unsolved(_objective, start, **options):
+        result = np.array(start, copy=True)
+        result[index] = options["bounds"][index][0]
+        return SimpleNamespace(success=success, x=result)
+
+    monkeypatch.setattr(import_module("xrr_fitter.analysis.roughness_profiles"), "minimize", unsolved)
+    center = encode_physical_vector(problem, {})
+    (profile,) = build_problem_profiles(problem, center, (name,), interval_options={"objective_delta": 0.02})
+
+    assert not profile.upper_closed
+    assert np.isinf(profile.objectives[profile.values > 0.0]).all()
+
+
+def test_physical_roughness_profile_scales_narrow_background_direction(monkeypatch):
+    name = "backing.roughness_a"
+    problem = _roughness_slice_problem(name, narrow_background=True)
+    _physical_roughness_loss(monkeypatch, problem, name, narrow_background=True)
+    center = encode_physical_vector(problem, {})
+
+    (profile,) = build_problem_profiles(problem, center, (name,), interval_options={"objective_delta": 0.02})
+
+    assert profile.upper_closed
+    assert np.max(profile.values[np.isfinite(profile.objectives)]) >= 10.0
+    finite = np.isfinite(profile.objectives)
+    sigma = profile.values[finite]
+    thickness = np.maximum(12.0 - 0.5 * sigma, sigma / 0.49)
+    expected = 1.0 + 0.001 * (sigma**2 + (thickness + 0.5 * sigma - 12.0) ** 2)
+    np.testing.assert_allclose(profile.objectives[finite], expected, atol=2e-6, rtol=0)
+
+
+def test_physical_slice_restores_geometry_roundoff_without_clipping_reported_sigma(monkeypatch):
+    module = import_module("xrr_fitter.analysis.roughness_profiles")
+    name = "backing.roughness_a"
+    problem = _roughness_slice_problem(name)
+    _physical_roughness_loss(monkeypatch, problem, name)
+    profiles = import_module("xrr_fitter.analysis.profiles")
+    index = next(index for index, variable in enumerate(problem.variables) if variable.name == name)
+    coordinate = module._RoughnessCoordinate(problem, name, index, 0.0, 50.0)
+    original = np.array(encode_physical_vector(problem, {THICKNESS: 15.306122448979592}), copy=True)
+    original[index] = 1.0
+    cap = values_by_name(problem, original)[name]
+    transformed = coordinate.encode(original)
+    transformed[index] = np.nextafter(transformed[index], np.inf)
+    target = coordinate.reported(transformed)
+    assert target > cap
+    monkeypatch.setattr(module, "minimize", lambda _fun, start, **_kwargs: SimpleNamespace(success=True, x=start))
+    solve = module._coordinate_solver(
+        coordinate,
+        lambda unit: profiles.evaluate_model(problem, unit).objective,
+        profiles.least_squares_system,
+        profiles.least_squares_loss(problem),
+        200,
+        lambda: None,
+    )
+
+    solved = solve(transformed, index, transformed[index])
+    decoded = coordinate.decode(solved)
+
+    assert values_by_name(problem, decoded)[name] == target
+    assert values_by_name(problem, decoded)[THICKNESS] > values_by_name(problem, original)[THICKNESS]
+
+
+@pytest.mark.parametrize("error_type", [EvaluationConstraintError, RuntimeError])
+def test_physical_roughness_profile_retains_domain_failures_and_propagates_programming_errors(monkeypatch, error_type):
+    module = import_module("xrr_fitter.analysis.roughness_profiles")
+    name = "backing.roughness_a"
+    problem = _roughness_slice_problem(name)
+    _physical_roughness_loss(monkeypatch, problem, name)
+
+    def restricted(context, unit):
+        values, tangents = values_and_jacobians(context, unit)
+        if values[THICKNESS] > 13.0:
+            raise error_type("declared_profile_domain")
+        return values, tangents
+
+    monkeypatch.setattr(module, "values_and_jacobians", restricted)
+    center = encode_physical_vector(problem, {})
+    if error_type is RuntimeError:
+        with pytest.raises(RuntimeError, match="declared_profile_domain"):
+            build_problem_profiles(problem, center, (name,), interval_options={"objective_delta": 0.02})
+        return
+
+    (profile,) = build_problem_profiles(problem, center, (name,), interval_options={"objective_delta": 0.02})
+
+    assert np.isinf(profile.objectives[profile.values >= 10.0]).all()
