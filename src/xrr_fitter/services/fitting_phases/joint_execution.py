@@ -66,8 +66,6 @@ def _qualified_joint_refinement(
     joint_fit_request: Callable,
     run_joint_fit: Callable,
     continue_joint_search: Callable,
-    analysis_request: Callable,
-    run_analysis: Callable,
     assess_automatic_quality: Callable,
     analyze_joint_searches: Callable,
 ) -> tuple[
@@ -91,8 +89,6 @@ def _qualified_joint_refinement(
     analysis_options = dict(
         progress=progress,
         cancelled=cancelled,
-        analysis_request=analysis_request,
-        run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         analyze_joint_searches=analyze_joint_searches,
     )
@@ -250,8 +246,6 @@ def fit_automatic_joint_group(
     joint_fit_request: Callable,
     run_joint_fit: Callable,
     continue_joint_search: Callable,
-    analysis_request: Callable,
-    run_analysis: Callable,
     assess_automatic_quality: Callable,
     analyze_joint_searches: Callable,
     fit_automatic_prepared_dataset: Callable,
@@ -292,8 +286,6 @@ def fit_automatic_joint_group(
         joint_fit_request=joint_fit_request,
         run_joint_fit=run_joint_fit,
         continue_joint_search=continue_joint_search,
-        analysis_request=analysis_request,
-        run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         analyze_joint_searches=analyze_joint_searches,
     )

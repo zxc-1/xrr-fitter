@@ -180,29 +180,15 @@ def _joint_member_quality_result(result: FitResult, dataset_id: str) -> FitResul
     return replace(result, uncertainty=_member_quality_report(report, members[0], names))
 
 
-def _local_quality_results(prepared, searches, joint_results, analysis_request, run_analysis, cancelled, progress):
+def _local_quality_results(prepared, joint_results):
+    """Keep global classification and covariance ownership for every noise model."""
     results = []
-    for item, search, joint_result in zip(prepared, searches, joint_results, strict=True):
+    for item, joint_result in zip(prepared, joint_results, strict=True):
         best = joint_result.best_candidate
         if best is None or not best.valid or joint_result.uncertainty is None:
             results.append(joint_result)
-        elif item.problem.config.noise_model == "poisson":
-            results.append(_joint_member_quality_result(joint_result, item.dataset_id))
         else:
-            results.append(
-                run_analysis(
-                    analysis_request(
-                        item.dataset_id,
-                        item.problem,
-                        search,
-                        profile_names=(),
-                        bootstrap_enabled=False,
-                        parameter_priors=item.updated_dataset.parameter_priors,
-                    ),
-                    cancelled=cancelled,
-                    progress=progress,
-                )
-            )
+            results.append(_joint_member_quality_result(joint_result, item.dataset_id))
     return tuple(results)
 
 
@@ -218,8 +204,6 @@ def _run_automatic_joint_refinement(
     consensus_joint_vector: Callable,
     joint_fit_request: Callable,
     run_joint_fit: Callable,
-    analysis_request: Callable,
-    run_analysis: Callable,
     assess_automatic_quality: Callable,
     analyze_joint_searches: Callable,
 ) -> tuple[
@@ -250,8 +234,6 @@ def _run_automatic_joint_refinement(
             searches,
             cancelled=cancelled,
             progress=progress,
-            analysis_request=analysis_request,
-            run_analysis=run_analysis,
             assess_automatic_quality=assess_automatic_quality,
             analyze_joint_searches=analyze_joint_searches,
         ),
@@ -265,8 +247,6 @@ def _assess_automatic_joint_refinement(
     *,
     cancelled,
     progress,
-    analysis_request,
-    run_analysis,
     assess_automatic_quality,
     analyze_joint_searches,
 ):
@@ -277,15 +257,7 @@ def _assess_automatic_joint_refinement(
         cancelled=cancelled,
         progress=progress,
     )
-    local_results = _local_quality_results(
-        prepared,
-        searches,
-        joint_results,
-        analysis_request,
-        run_analysis,
-        cancelled,
-        progress,
-    )
+    local_results = _local_quality_results(prepared, joint_results)
     decisions = tuple(
         assess_automatic_quality(item.problem, result) for item, result in zip(prepared, local_results, strict=True)
     )

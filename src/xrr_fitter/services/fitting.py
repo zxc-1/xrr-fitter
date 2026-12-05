@@ -685,8 +685,6 @@ def fit_automatic_joint_group(
         joint_fit_request=JointFitRequest,
         run_joint_fit=partial(_run_skippable_search, run_joint_fit),
         continue_joint_search=continue_joint_search,
-        analysis_request=AnalysisRequest,
-        run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         analyze_joint_searches=_analyze_joint_searches,
         fit_automatic_prepared_dataset=fit_automatic_prepared_dataset,

@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 from tests.support.model_cases import dataset_project
 from tests.unit.analysis.covariance_cases import scale_candidate, scale_problem
@@ -14,8 +15,9 @@ from xrr_fitter.fit.joint_continuation import continue_joint_search
 from xrr_fitter.fit.joint_pipeline import JointFitRequest, run_joint_fit
 from xrr_fitter.fit.joint_problem import compile_joint_problem
 from xrr_fitter.fit.problem import compile_fit_problem
-from xrr_fitter.model.analysis import ConfidenceClass, FitResult
+from xrr_fitter.model.analysis import ConfidenceClass, CovarianceEvidence, FitResult
 from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus, DatasetAutomation
+from xrr_fitter.model.fitting import FitSearchResult, FitStageSummary
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting, SharingRule
 from xrr_fitter.model.provenance import fit_search_provenance_sha256
 from xrr_fitter.model.search import evaluation_budget_exhausted
@@ -150,9 +152,7 @@ def test_joint_quality_preserves_analysis_evidence_when_all_final_attempts_are_i
         for index, (local, dataset_id) in enumerate(zip(problem.problems, DATASET_IDS, strict=True))
     )
 
-    quality_results = joint_selection._local_quality_results(
-        prepared, searches, results, AnalysisRequest, run_analysis, None, None
-    )
+    quality_results = joint_selection._local_quality_results(prepared, results)
 
     assert quality_results == results
     for item, result in zip(prepared, results, strict=True):
@@ -237,9 +237,7 @@ def test_automatic_joint_spends_one_continuation_and_accounts_for_it(monkeypatch
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
         run_joint_fit=search,
-        analysis_request=AnalysisRequest,
         continue_joint_search=continue_joint_search,
-        run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         analyze_joint_searches=fitting._analyze_joint_searches,
     )
@@ -276,9 +274,7 @@ def test_automatic_joint_with_no_final_winner_returns_explicit_failed_quality(mo
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
         run_joint_fit=search,
-        analysis_request=AnalysisRequest,
         continue_joint_search=continue_joint_search,
-        run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         analyze_joint_searches=fitting._analyze_joint_searches,
     )
@@ -298,3 +294,71 @@ def _assert_continuation_accounted(initial, result):
     assert after.nfev == before.nfev + retry.optimizer_nfev
     assert _stage_e(result).total_nfev == _stage_e(initial).total_nfev + retry.optimizer_nfev
     assert evaluation_budget_exhausted(after.stop_reason)
+
+
+def _indistinguishable_local_search(problem, exhausted):
+    """Different joint solutions may project onto exactly the same local point."""
+    candidate = scale_candidate(problem)
+    candidates = tuple(
+        replace(
+            candidate,
+            candidate_id=f"E-{index}",
+            stop_reason="max_nfev" if exhausted and index == 0 else "`ftol` termination condition is satisfied.",
+            ranking_objective=1.0,
+        )
+        for index in range(4)
+    )
+    summary = FitStageSummary(
+        "E", tuple(item.candidate_id for item in candidates), 1.0, 4, tuple(item.stop_reason for item in candidates)
+    )
+    search = FitSearchResult(
+        problem.parameter_definitions, candidates, 0, (), (), (summary,), problem.region_labels, problem.weights
+    )
+    return replace(search, provenance_sha256=fit_search_provenance_sha256(problem, search))
+
+
+def _global_quality_report(local):
+    report = local.uncertainty
+    names = ("left::instrument.scale", "right::instrument.scale")
+    variance = float(report.covariance_evidence.matrix[0, 0])
+    covariance = CovarianceEvidence(names, np.eye(2) * variance, report.covariance_evidence.method, 2, (), None)
+    member = report.member_residuals[0]
+    return replace(
+        report,
+        correlation_names=names,
+        correlation_matrix=np.eye(2),
+        parameter_sigma=np.sqrt(np.diag(covariance.matrix)),
+        covariance_evidence=covariance,
+        member_residuals=(member, replace(member, dataset_id="right")),
+        parameter_members=(
+            (ParameterReference("left", "instrument.scale"),),
+            (ParameterReference("right", "instrument.scale"),),
+        ),
+    )
+
+
+@pytest.mark.parametrize("noise_model", ("gaussian", "robust_log"))
+@pytest.mark.parametrize("exhausted", (False, True), ids=("global-multiple", "global-unstable-budget"))
+def test_joint_quality_cannot_publish_global_failure_as_locally_passed(noise_model, exhausted):
+    problem = scale_problem(noise_model)
+    search = _indistinguishable_local_search(problem, exhausted)
+    local = run_analysis(AnalysisRequest("left", problem, search, profile_names=(), bootstrap_enabled=False))
+    assert assess_automatic_quality(problem, local).passed
+    reason = "optimizer_budget_exhausted" if exhausted else "distinct_equivalent_clusters"
+    joint = replace(
+        local,
+        uncertainty=_global_quality_report(local),
+        confidence=ConfidenceClass.UNTRUSTED if exhausted else ConfidenceClass.MULTIPLE,
+        classification_evidence=(reason,),
+    )
+    prepared = PreparedDatasetFit("left", 0, dataset_project("left"), problem)
+
+    (quality,) = joint_selection._local_quality_results((prepared,), (joint,))
+    decision = assess_automatic_quality(problem, quality)
+    published = joint_selection._automatic_joint_result(prepared, joint, decision)
+
+    assert not published.passed
+    assert quality.classification_evidence == joint.classification_evidence
+    assert quality.uncertainty.covariance_evidence is joint.uncertainty.covariance_evidence
+    assert quality.uncertainty.parameter_members == joint.uncertainty.parameter_members
+    assert tuple(item.dataset_id for item in quality.uncertainty.member_residuals) == ("left",)

@@ -14,7 +14,6 @@ from tests.unit.analysis.covariance_cases import scale_problem
 from xrr_fitter.analysis.automatic import assess_automatic_quality
 from xrr_fitter.analysis.bootstrap import bootstrap_local
 from xrr_fitter.analysis.bootstrap_samples import bootstrap_result_from_fits
-from xrr_fitter.analysis.report import AnalysisRequest
 from xrr_fitter.evaluation import encode_physical_vector
 from xrr_fitter.fit.joint_candidates import consensus_joint_vector
 from xrr_fitter.fit.joint_pipeline import JointFitRequest, _project_candidate, _summary
@@ -192,8 +191,17 @@ def test_cancelling_last_joint_null_fit_cannot_publish_a_report(monkeypatch):
         fitting._analyze_joint_searches(problem, searches, ((), ()), cancelled=lambda: bool(cancelled))
 
 
-def test_automatic_shared_poisson_uses_joint_evidence_without_local_analysis():
-    problem, searches = _joint_searches()
+def _assert_shared_covariance_owner(local, result, dataset_ids):
+    assert local.uncertainty.covariance_evidence is result.uncertainty.covariance_evidence
+    assert local.uncertainty.covariance_evidence.matrix is not None
+    assert local.uncertainty.parameter_members == result.uncertainty.parameter_members
+    assert local.uncertainty.correlation_names == ("shared-scale",)
+    assert {reference.dataset_id for reference in local.uncertainty.parameter_members[0]} == set(dataset_ids)
+
+
+@pytest.mark.parametrize("noise_model", ("poisson", "gaussian", "robust_log"))
+def test_automatic_shared_fit_uses_joint_evidence_without_local_analysis(noise_model):
+    problem, searches = _joint_searches(modes=(noise_model, noise_model))
     prepared = _prepared(problem)
     _problem, _searches, results, local_results, decisions = joint_selection._run_automatic_joint_refinement(
         prepared,
@@ -206,8 +214,6 @@ def test_automatic_shared_poisson_uses_joint_evidence_without_local_analysis():
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
         run_joint_fit=lambda *_args, **_kwargs: searches,
-        analysis_request=AnalysisRequest,
-        run_analysis=_forbidden,
         assess_automatic_quality=assess_automatic_quality,
         analyze_joint_searches=fitting._analyze_joint_searches,
     )
@@ -217,6 +223,7 @@ def test_automatic_shared_poisson_uses_joint_evidence_without_local_analysis():
         assert len(members) == 1 and members[0].dataset_id == dataset_id
         assert members[0] in result.uncertainty.member_residuals
         assert members[0].calibration is result.uncertainty.member_residuals[0].calibration
+        _assert_shared_covariance_owner(local, result, problem.dataset_ids)
 
 
 def test_prefit_isolation_uses_effective_evidence_not_a_stale_raw_advisory():

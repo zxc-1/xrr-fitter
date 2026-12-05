@@ -171,19 +171,6 @@ def _prefit(
     )
 
 
-def _analysis_request(dataset_id, problem, search_result, **kwargs):
-    return SimpleNamespace(
-        dataset_id=dataset_id,
-        problem=problem,
-        search_result=search_result,
-        **kwargs,
-    )
-
-
-def _passing_local_analysis(*_args, **_kwargs):
-    return SimpleNamespace(uncertainty=_clean_quality_report())
-
-
 def _passing_quality(*_args):
     return SimpleNamespace(passed=True, reasons=(), search_upgrade=False)
 
@@ -197,25 +184,31 @@ def _stub_joint_searches(request, **_kwargs):
 
 
 def _constant_joint_analysis(results):
-    return lambda _problem, _searches, _priors, **_options: results
+    owned = _joint_results_with_members(results)
+    return lambda _problem, _searches, _priors, **_options: owned
+
+
+def _joint_results_with_members(results, systematic_ids=()):
+    members = tuple(result.uncertainty.member_residuals[0] for result in results)
+    members = tuple(replace(member, systematic=member.dataset_id in systematic_ids) for member in members)
+    report = replace(
+        results[0].uncertainty,
+        member_residuals=members,
+        systematic_residual=any(member.systematic for member in members),
+        parameter_members=(),
+    )
+    return tuple(replace(result, uncertainty=report) for result in results)
 
 
 class _JointProjectionHarness:
-    def __init__(self, searches, global_results, local_results):
+    def __init__(self, searches, global_results, systematic_ids=()):
         self.searches = searches
-        self.global_results = global_results
-        self.local_results = local_results
+        self.global_results = tuple(_joint_results_with_members(results, systematic_ids) for results in global_results)
         self.requests = []
-        self.analysis_requests = []
 
     def run_joint(self, request, **_kwargs):
         self.requests.append(request)
         return self.searches[len(self.requests) - 1]
-
-    def run_analysis(self, request, **_kwargs):
-        self.analysis_requests.append(request)
-        run, index = divmod(len(self.analysis_requests) - 1, 2)
-        return self.local_results[run][index]
 
     def analyze_joint(self, _problem, _searches, _priors, **_options):
         return self.global_results[len(self.requests) - 1]
@@ -233,7 +226,6 @@ def _fit_joint_group(
     prefits,
     *,
     run_joint_fit=_unexpected_capability,
-    run_analysis=_passing_local_analysis,
     assess_automatic_quality=_passing_quality,
     analyze_joint_searches=_unexpected_capability,
     fit_automatic_prepared_dataset=_unexpected_capability,
@@ -250,8 +242,6 @@ def _fit_joint_group(
         joint_fit_request=JointFitRequest,
         run_joint_fit=run_joint_fit,
         continue_joint_search=_unexpected_capability,
-        analysis_request=_analysis_request,
-        run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         analyze_joint_searches=analyze_joint_searches,
         fit_automatic_prepared_dataset=fit_automatic_prepared_dataset,
@@ -411,13 +401,17 @@ def test_joint_conflict_releases_roughness_once_and_restarts_from_projection() -
         _prefit(prepared[0], 1.0),
         _prefit(prepared[1], 1.0),
     )
-    first_joint = (
-        _fit_result(prepared[0], 2.0, density_scale=0.72),
-        _fit_result(prepared[1], 0.9, density_scale=0.72),
+    first_joint = _joint_results_with_members(
+        (
+            _fit_result(prepared[0], 2.0, density_scale=0.72),
+            _fit_result(prepared[1], 0.9, density_scale=0.72),
+        )
     )
-    second_joint = (
-        _fit_result(prepared[0], 0.8, density_scale=0.68),
-        _fit_result(prepared[1], 0.8, density_scale=0.68),
+    second_joint = _joint_results_with_members(
+        (
+            _fit_result(prepared[0], 0.8, density_scale=0.68),
+            _fit_result(prepared[1], 0.8, density_scale=0.68),
+        )
     )
     requests = []
 
@@ -460,7 +454,7 @@ def test_joint_conflict_releases_roughness_once_and_restarts_from_projection() -
     assert all(item.passed for item in results)
 
 
-def test_joint_projection_uses_dataset_local_quality_for_release_and_status() -> None:
+def test_joint_projection_uses_owned_member_residuals_for_release_and_status() -> None:
     prepared = (
         _prepared("left", 0),
         _prepared("right", 1),
@@ -469,21 +463,13 @@ def test_joint_projection_uses_dataset_local_quality_for_release_and_status() ->
         _prefit(prepared[0], 1.0),
         _prefit(prepared[1], 1.0),
     )
-    local_results = (
-        SimpleNamespace(
-            uncertainty=SimpleNamespace(systematic_residual=False, residual_autocorrelation=False),
-        ),
-        SimpleNamespace(
-            uncertainty=SimpleNamespace(systematic_residual=True, residual_autocorrelation=False),
-        ),
-    )
     harness = _JointProjectionHarness(
         ((object(), object()), (object(), object())),
         (
             (_fit_result(prepared[0], 0.8), _fit_result(prepared[1], 0.9)),
             (_fit_result(prepared[0], 0.7), _fit_result(prepared[1], 0.8)),
         ),
-        (local_results, local_results),
+        systematic_ids=("right",),
     )
 
     decisions = iter(
@@ -520,19 +506,13 @@ def test_joint_projection_uses_dataset_local_quality_for_release_and_status() ->
         prepared,
         prefits,
         run_joint_fit=harness.run_joint,
-        run_analysis=harness.run_analysis,
         assess_automatic_quality=lambda *_args: next(decisions),
         analyze_joint_searches=harness.analyze_joint,
     )
 
     assert len(harness.requests) == 2
-    assert len(harness.analysis_requests) == 4
-    assert all(request.profile_names == () for request in harness.analysis_requests)
-    assert all(request.bootstrap_enabled is False for request in harness.analysis_requests)
-    assert all(request.parameter_priors == () for request in harness.analysis_requests)
-    assert tuple(request.dataset_id for request in harness.analysis_requests) == (
-        "left",
-        "right",
+    assert results[0].fit_result.uncertainty is harness.global_results[-1][0].uncertainty
+    assert tuple(member.dataset_id for member in results[0].fit_result.uncertainty.member_residuals) == (
         "left",
         "right",
     )
