@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -84,9 +85,35 @@ def run_fit(arguments) -> int:
     result = _fit_result(project, arguments, sink)
     if arguments.output is not None:
         _save_project_or_error(result.updated_project, arguments.output)
-    for warning in result.warnings:
+    for warning in result.warning_messages:
         print(warning, file=sys.stderr)
+    _print_fit_summaries(result, as_json=arguments.json_progress)
     return exit_codes.fit_exit_code(result)
+
+
+def _fit_summary(result, item):
+    dataset = next(value for value in result.updated_project.datasets if value.dataset_id == item.dataset_id)
+    candidate = item.fit_result.best_candidate
+    parameters = () if candidate is None else candidate.parameters
+    return {
+        "type": "fit_summary",
+        "dataset_id": item.dataset_id,
+        "status": dataset.automation.status.value if result.mode == "automatic" else "manual",
+        "confidence": item.fit_result.confidence.value,
+        "thickness_a": {value.name: value.value for value in parameters if value.name.endswith(".thickness_a")},
+    }
+
+
+def _print_fit_summaries(result, *, as_json):
+    for item in result.datasets:
+        summary = _fit_summary(result, item)
+        if as_json:
+            print(json.dumps(summary, ensure_ascii=False, allow_nan=False), flush=True)
+        else:
+            layers = ", ".join(f"{name}={value:.8g} Å" for name, value in summary["thickness_a"].items())
+            print(
+                f"{item.dataset_id}\t{summary['status']}\t{summary['confidence']}\t{layers or '厚度不可用'}", flush=True
+            )
 
 
 def _fit_result(project, arguments, sink) -> api.ProjectFitResult:

@@ -72,6 +72,7 @@ from xrr_fitter.model.mcmc_sampling import EnsembleSamples as EnsembleSamples
 from xrr_fitter.model.mcmc_sampling import McmcConfig as McmcConfig
 from xrr_fitter.model.parameters import ParameterDefinition, ParameterReference
 from xrr_fitter.model.profile import ParameterProfile as ParameterProfile
+from xrr_fitter.model.result_messages import warning_message
 
 # Re-exported so analysis values keep one import entry point; the band lives in
 # its own module only to keep both files inside the maintainability gate.
@@ -443,6 +444,11 @@ class FitResult:
     @property
     def best_candidate(self) -> FitCandidate | None:
         return None if self.best_index is None else self.candidates[self.best_index]
+
+    @property
+    def warning_messages(self) -> tuple[str, ...]:
+        """Explain stable warning codes without altering persisted evidence."""
+        return tuple(warning_message(value) for value in self.warnings)
 
 
 @dataclass(frozen=True, slots=True)

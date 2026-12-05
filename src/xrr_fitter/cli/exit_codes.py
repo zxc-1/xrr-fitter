@@ -38,6 +38,13 @@ def fit_exit_code(result: api.ProjectFitResult) -> int:
     """Derive the process exit code from a published project fit result."""
     if result.cancelled:
         return cancelled_exit_code()
+    if result.mode == "automatic":
+        datasets = {item.dataset_id: item for item in result.updated_project.datasets}
+        passed = bool(result.datasets) and all(
+            item.dataset_id in datasets and datasets[item.dataset_id].automation.status is api.AutomaticStatus.PASSED
+            for item in result.datasets
+        )
+        return SUCCESS if passed else NOT_CONVERGED
     return worst_exit_code(item.fit_result.confidence for item in result.datasets)
 
 

@@ -13,6 +13,15 @@ from xrr_fitter.model.data import BeamSpec
 from xrr_fitter.model.instrument import InstrumentSpec
 
 
+def test_automatic_feedback_explains_status_and_preserves_raw_reasons():
+    reason = "parameter boundary hit; systematic residual; physical diagnostic"
+    value = DatasetAutomation(status=AutomaticStatus.REVIEW, reason=reason)
+    assert value.status_label == "需复核"
+    assert value.reason_text == "层参数触及边界；检出系统性残差；物理模型诊断未通过"
+    assert value.reason == reason
+    assert DatasetAutomation().reason_text is None
+
+
 def test_measurement_preset_owns_beam_instrument_and_angle_offset() -> None:
     preset = MeasurementPreset(
         "lab-cu-kalpha",

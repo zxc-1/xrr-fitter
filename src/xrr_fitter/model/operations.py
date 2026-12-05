@@ -9,6 +9,7 @@ from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.automation import ImportFailure
 from xrr_fitter.model.fitting import FitProgress
 from xrr_fitter.model.project import XrrProject
+from xrr_fitter.model.result_messages import warning_message
 
 
 def _nonempty(value: str, field: str) -> None:
@@ -59,6 +60,11 @@ class ProjectFitResult:
             raise TypeError("cancelled must be bool")
         object.__setattr__(self, "datasets", datasets)
         object.__setattr__(self, "warnings", tuple(self.warnings))
+
+    @property
+    def warning_messages(self) -> tuple[str, ...]:
+        """Use the same dataset-owned explanations as individual fit reports."""
+        return tuple(warning_message(value) for value in self.warnings)
 
 
 @dataclass(frozen=True, slots=True)

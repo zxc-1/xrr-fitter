@@ -100,7 +100,9 @@ def test_mode_reaches_the_selected_fit_route_and_saved_project(monkeypatch, tmp_
         Namespace(project="project.json", output=output, json_progress=False, auto=automatic, noise_model=mode)
     )
 
-    assert code == 0
+    # This routing stub publishes no completed datasets; automatic mode cannot
+    # claim success until it publishes at least one PASSED result.
+    assert code == (1 if automatic else 0)
     assert [event for event, _ in seen] == (["automatic"] if automatic else ["preflight", "manual"])
     updated = seen[-1][1]
     assert updated.fit_config.noise_model == (mode or original.fit_config.noise_model)
@@ -181,7 +183,7 @@ def test_fit_reports_effective_mode_and_requirements_on_stderr_before_fitting(
         )
     )
 
-    assert code == 0
+    assert code == (1 if automatic else 0)
     assert len(before_fit) == 1
     _assert_mode_announcement(before_fit[0], mode, requirements)
     _assert_progress_streams(capsys.readouterr(), as_json)

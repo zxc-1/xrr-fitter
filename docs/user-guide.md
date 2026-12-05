@@ -846,7 +846,10 @@ xrr-fitter-cli export <project> <output_dir> [--ort]
 
 - `validate` 只读校验工程与源文件的新鲜度，并报告拟合就绪状态，不运行任何优化器。
 - `fit` 运行拟合流水线；`--auto` 走自动批次路径，`--output` 把更新后的工程写到指定
-  路径，`--json-progress` 把进度写成 stdout 的 JSON Lines，否则写成 stderr 的文本行。
+  路径。stdout 每个数据集输出一行摘要，包含 id、自动状态（手动为 `manual`）、置信度和
+  各层厚度（Å）；警告在 stderr 使用与 GUI 相同的中文解释，并保留原始警告码。
+  `--json-progress` 把进度写成 stdout 的 JSON Lines，并在最后追加 `type="fit_summary"`
+  的摘要记录；否则进度写成 stderr 的文本行。原进度记录字段保持不变。
 - `mcmc` 对选定候选运行采样并持久化增广后的工程。
 - `export` 原子发布已有结果，并在 stdout 打印运行目录；`--ort` 额外生成每个
   dataset 的 ORSO `fit_result.ort`。
@@ -855,10 +858,13 @@ xrr-fitter-cli export <project> <output_dir> [--ort]
 
 | 退出码 | 名称 | 含义 |
 | --- | --- | --- |
-| 0 | SUCCESS | 拟合收敛到 trusted/correlated confidence，或只读操作成功 |
-| 1 | NOT_CONVERGED | 拟合完成但 confidence 为 multiple/untrusted，或运行被取消 |
+| 0 | SUCCESS | 自动拟合发布的数据集全部 PASSED；手动拟合为 trusted/correlated；或只读操作成功 |
+| 1 | NOT_CONVERGED | 自动拟合存在 REVIEW、FAILED、未完成项或未发布结果；手动为 multiple/untrusted；或运行被取消 |
 | 2 | INVALID_INPUT | 工程文件缺失、不合法，或拟合前置检查未就绪 |
 | 3 | STALE_SOURCE | 源文件相对工程记录已变化，拒绝在陈旧数据上拟合 |
+
+自动拟合的退出码以质量状态为准：即使置信度显示“可用但相关”，REVIEW 仍返回 1。
+这使无人值守脚本能够识别需要复核的结果；0/1/2/3 的数值定义没有扩展。
 
 续跑不需要单独的子命令。`--output` 或 GUI 写出的 checkpoint 就是一份完整工程文件，
 再次对它执行 `xrr-fitter-cli fit` 会自动核对 data hash、structure、instrument、

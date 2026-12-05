@@ -80,18 +80,6 @@ DIAGNOSTIC_LABELS = {
     "suspected_unmodeled_footprint": "疑似未建模的足迹效应",
 }
 
-# Stage warnings arrive as stable machine codes, unlike the prose some stages
-# already emit. Rendering the code alone left a Chinese surface showing raw
-# identifiers, so a known code gains an explanation while keeping the code for
-# users matching against logs.
-FIT_WARNING_LABELS = {
-    "fringe_count_screen_disabled": "条纹计数筛选已关闭",
-    "stage_a_all_candidates_rejected": "阶段 A 的候选解全部被剔除",
-    "stage_a_fringe_candidate_rejected": "部分候选解因条纹特征不符被剔除",
-    "stage_a_invalid_candidate_evaluation": "部分候选解的评估结果无效",
-    "stage_a_physical_candidate_rejected": "候选解因不满足物理约束被剔除",
-}
-
 LENGTH_SUFFIXES = (
     "thickness_a",
     "period_a",
@@ -352,20 +340,8 @@ def _owned_warning(owner: str | None, text: str) -> str:
     return text if owner is None else f"{owner}: {text}"
 
 
-def _fit_warning_text(warning: object) -> str:
-    """Explain a known stage warning code, passing anything else through.
-
-    Some stages already emit Chinese prose, so only exact code matches are
-    translated; an unrecognised value is never reworded, because losing an
-    unmapped warning would hide evidence the user needs.
-    """
-    text = str(warning)
-    label = FIT_WARNING_LABELS.get(text)
-    return text if label is None else f"{label}（{text}）"
-
-
 def _warning_lines(result: object) -> tuple[str, ...]:
-    lines = [_fit_warning_text(warning) for warning in result.warnings]
+    lines = list(result.warning_messages)
     for candidate in result.candidates:
         lines.extend(
             _owned_warning(candidate.candidate_id, _diagnostic_text(diagnostic)) for diagnostic in candidate.diagnostics

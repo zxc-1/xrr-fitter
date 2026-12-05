@@ -131,7 +131,10 @@ def test_json_progress_is_line_delimited_json(tmp_path: Path) -> None:
     assert result.returncode in {0, 1}, result.stdout + result.stderr
     _assert_mode_display(result, "robust_log")
     records = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
-    assert records
+    assert len(records) > 1
+    assert records[-1]["type"] == "fit_summary"
+    assert records[-1]["status"] == "manual"
+    assert "component.0.thickness_a" in records[-1]["thickness_a"]
     assert all(
         set(item)
         == {
@@ -142,7 +145,7 @@ def test_json_progress_is_line_delimited_json(tmp_path: Path) -> None:
             "stage",
             "total",
         }
-        for item in records
+        for item in records[:-1]
     )
 
 
@@ -156,7 +159,7 @@ def test_cli_fit_matches_the_in_process_api_fit(tmp_path: Path) -> None:
     )
     assert result.returncode in {0, 1}, result.stdout + result.stderr
     _assert_mode_display(result, "robust_log")
-    assert result.stdout == ""
+    assert "\tmanual\t" in result.stdout and "component.0.thickness_a=" in result.stdout
 
     direct = api.fit_project(api.load_project(project_path))
     direct_output = tmp_path / "direct.json"
@@ -233,7 +236,7 @@ def test_cli_mode_change_discards_old_checkpoint_and_matches_public_api(tmp_path
 
     assert result.returncode in {0, 1}, result.stdout + result.stderr
     _assert_mode_display(result, mode)
-    assert result.stdout == ""
+    assert "counts\tmanual\t" in result.stdout and " Å" in result.stdout
     loaded = api.load_project(output)
     assert loaded.fit_config.noise_model == mode
     assert loaded.datasets[0].fit_mask == original.datasets[0].fit_mask
@@ -259,7 +262,7 @@ def test_cli_without_mode_override_resumes_saved_likelihood_checkpoint(tmp_path:
 
     assert result.returncode in {0, 1}, result.stdout + result.stderr
     _assert_mode_display(result, "gaussian")
-    assert result.stdout == ""
+    assert "counts\tmanual\t" in result.stdout and " Å" in result.stdout
     loaded = api.load_project(output)
     assert loaded.fit_config.noise_model == "gaussian"
     assert loaded.datasets[0].checkpoint.stage_summaries == before.checkpoint.stage_summaries
@@ -281,8 +284,10 @@ def test_cli_auto_forwards_the_explicit_mode_to_real_fitting(tmp_path: Path, mod
 
     assert result.returncode in {0, 1}, result.stdout + result.stderr
     _assert_mode_display(result, mode)
-    assert result.stdout == ""
     loaded = api.load_project(output)
+    status = loaded.datasets[0].automation.status
+    assert f"counts\t{status.value}\t" in result.stdout
+    assert result.returncode == (0 if status is api.AutomaticStatus.PASSED else 1)
     fitted = loaded.datasets[0].last_valid_result
     assert loaded.fit_config.noise_model == mode
     assert fitted is not None
