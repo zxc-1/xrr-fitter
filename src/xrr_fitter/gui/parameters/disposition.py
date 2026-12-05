@@ -19,7 +19,7 @@ from xrr_fitter.gui.parameters.table import FREEDOM_TOOLTIPS, prior_summary
 
 FREE_LABEL = "自由"
 FIXED_LABEL = "固定"
-RANGE_ONLY_LABEL = "仅范围"
+RANGE_ONLY_LABEL = "先验范围"
 
 #: 没有先验时说的话。留空会被读成「先验没加载出来」，而「无」在这里有确切含义——上下限
 #: 之内一律等权。
@@ -29,7 +29,7 @@ NO_PRIOR_TEXT = "先验：无（均匀）"
 #: 和这三个圆点表示的是同一个档位，两处措辞不同会被读成两件事。
 #: 被约束表达式驱动时三档都点不动，这句话既说清为什么，也指出去哪里改。
 CONSTRAINT_DRIVEN_TOOLTIP = (
-    "由约束表达式驱动：值是算出来的，三档都不适用。要改回自由、仅范围或固定，请到「约束」页删掉那条规则。"
+    "由约束表达式驱动：值是算出来的，三档都不适用。要改回自由、先验范围或固定，请到「约束」页删掉那条规则。"
 )
 
 

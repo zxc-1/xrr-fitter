@@ -129,11 +129,10 @@ def _bounds(name: str, initial: float, lower: float, upper: float) -> None:
 
 
 class ParameterFreedom(StrEnum):
-    """一个参数在拟合里被允许怎么动。
+    """参数的自由、固定或 MCMC 先验范围设置。
 
-    旧的 ``locked: bool`` 只能表达两态,于是「在一段范围里受约束地动」这件事在界面上无处安放:
-    用户想说「别跑出这个区间」时只剩「固定」这一个开关,而固定会连区间内的调整一起掐掉。三态把
-    这个中间档说成一等状态。
+    ``FREE`` 的上下限限制确定性拟合；``RANGE_ONLY`` 的区间定义 MCMC 软先验，
+    确定性拟合仍使用默认物理边界。
 
     落在 setting 侧而不是 ``ParameterDefinition``:
     :func:`xrr_fitter.fit.checkpoint.checkpoint_identity` 对 ``parameter_definitions`` 逐字段
@@ -146,10 +145,10 @@ class ParameterFreedom(StrEnum):
     FIXED = "fixed"
     """固定:不参与拟合,等价旧 ``locked=True``。"""
     RANGE_ONLY = "range_only"
-    """仅范围:在 ``soft_range`` 先验内受限变动,不向区间外自由外推。
+    """先验范围:为 MCMC 添加 ``soft_range``，不限制确定性拟合。
 
     与 ``FREE`` 一样参与拟合(不是 locked),区别在服务层会为它保留/附加一条 ``soft_range``
-    先验——区间内平坦、区间外按高斯衰减,见 ``docs/algorithm.md``。
+    先验——区间内平坦、区间外按高斯衰减，仅进入 MCMC，见 ``docs/algorithm.md``。
     """
 
     @classmethod
