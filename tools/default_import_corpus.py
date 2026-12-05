@@ -51,18 +51,21 @@ def run_group(directory, cases, acquisition):
     load_before = os.getloadavg()
     started = time.perf_counter()
     stages = []
+    last_stages = {}
 
     def progress(event):
         key = (event.dataset_id, str(event.stage))
-        if not stages or tuple(stages[-1][1:3]) != key:
+        if last_stages.get(event.dataset_id) != key[1]:
+            last_stages[event.dataset_id] = key[1]
             stages.append((round(time.perf_counter() - started, 3), *key))
+            with (directory / "stages.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(stages[-1]) + "\n")
 
     result = api.fit_automatically(project, progress_callback=progress)
     duration = time.perf_counter() - started
-    api.save_project(result.updated_project, directory / "output.xrrproj.json")
     rows = [dataset_record(result.updated_project, case, acquisition) for case in cases]
     summary = api.summarize_automatic_results(result.updated_project)
-    return {
+    payload = {
         "rows": rows,
         "elapsed_s": duration,
         "load_before": load_before,
@@ -70,6 +73,9 @@ def run_group(directory, cases, acquisition):
         "stages": stages,
         "uniformity": [asdict(item) for item in summary.uniformity],
     }
+    (directory / "metrics.json").write_text(json.dumps(payload, ensure_ascii=False, default=str))
+    api.save_project(result.updated_project, directory / "output.xrrproj.json")
+    return payload
 
 
 def _groups(selected):
@@ -91,7 +97,7 @@ def write_table(output):
             thickness = ", ".join(
                 f"{m['value']:.2f}/{m['truth']:g}" for m in row["measurements"] if m["name"].endswith("thickness_a")
             )
-            truth = row.get("truth") or {}
+            truth = row.get("truth") or {"objective": row.get("negative_control", {}).get("complete_truth_objective")}
             failed = ", ".join(m["name"] for m in row["measurements"] if not m["passed"])
             failed = "; ".join(filter(None, (failed, *truth.get("errors", []))))
             lines.append(
@@ -115,15 +121,32 @@ def run_matrix(output, selected, holdout):
             target = output / acquisition.name / name
             record = {"group": name, "acquisition": asdict(acquisition), **identity}
             print(f"START {acquisition.name}/{name}", flush=True)
+            started = time.perf_counter()
+            record["load_before"] = os.getloadavg()
             try:
                 record.update(run_group(target, cases, acquisition))
             except Exception as error:
                 # The offline harness continues the matrix but always publishes a failed record.
+                record.update(elapsed_s=time.perf_counter() - started, load_after=os.getloadavg())
                 record.update({"exception": f"{type(error).__name__}: {error}", "traceback": traceback.format_exc()})
             with (output / "results.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
             write_table(output)
-            print(json.dumps(record, ensure_ascii=False, default=str), flush=True)
+            print(
+                json.dumps(
+                    {
+                        "group": name,
+                        "acquisition": acquisition.name,
+                        "elapsed_s": record["elapsed_s"],
+                        "exception": record.get("exception"),
+                        "results": [
+                            (row["case"], row["status"], row["acceptance_passed"]) for row in record.get("rows", [])
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
 
 
 def main():
