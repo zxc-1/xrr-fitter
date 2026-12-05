@@ -39,3 +39,45 @@ def _lock_density(problem):
     )
     variables = tuple(item for item in problem.variables if item.name != "component.0.density_scale")
     return replace(problem, parameter_definitions=definitions, variables=variables)
+
+
+def test_interval_oracle_requires_both_weak_truth_information_and_reported_coverage():
+    from tests.support import default_import_metrics
+
+    profile = _roughness_support()
+    row = {"name": "backing.roughness_a", "value": 0.0, "truth": 3.0, "tolerance": 1.5, "passed": False}
+    covered = default_import_metrics.weak_interval_measurement(row, 2.0, (profile,))
+    assert covered["passed"]
+    assert covered["criterion"] == "reported_support_interval"
+    assert not default_import_metrics.weak_interval_measurement(row, 0.1, (profile,))["passed"]
+    assert not default_import_metrics.weak_interval_measurement(row, 2.0, ())["passed"]
+    outside = row | {"truth": 5.9}
+    assert not default_import_metrics.weak_interval_measurement(outside, 2.0, (profile,))["passed"]
+
+
+def _roughness_support():
+    from xrr_fitter.model.analysis import ParameterProfile
+
+    return ParameterProfile(
+        "backing.roughness_a",
+        np.array([0.0, 3.0, 6.0]),
+        np.array([0.1, 0.101, 0.2]),
+        False,
+        True,
+        delta_total=0.002,
+        objective_threshold=0.102,
+    )
+
+
+def test_negative_control_oracle_compares_the_complete_truth_on_the_same_observations(tmp_path):
+    from tests.support.default_import_metrics import negative_control_comparison
+    from tests.support.default_import_recovery import NEGATIVE_CASES
+
+    case = NEGATIVE_CASES[0]
+    project = default_count_project(tmp_path, (case,))
+    problem = reported_problem(project, project.datasets[0])
+    comparison = negative_control_comparison(problem, case, Acquisition(), 3.0)
+    assert comparison["complete_truth_errors"] == []
+    assert comparison["complete_truth_objective"] < 0.5
+    assert comparison["separation_passed"]
+    assert not negative_control_comparison(problem, case, Acquisition(), 0.1)["separation_passed"]

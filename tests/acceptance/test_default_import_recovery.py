@@ -18,10 +18,9 @@ from tests.support.default_import_recovery import (
 
 import xrr_fitter.api as api
 
-pytestmark = pytest.mark.slow
-
 
 @pytest.mark.parametrize("case", DEVELOPMENT_CASES, ids=lambda case: case.identifier)
+@pytest.mark.slow
 def test_default_count_import_recovers_parameters_and_passes(tmp_path, case):
     imported = default_count_project(tmp_path, (case,))
     result = api.fit_automatically(imported)
@@ -30,14 +29,17 @@ def test_default_count_import_recovers_parameters_and_passes(tmp_path, case):
 
 
 @pytest.mark.parametrize("case", NEGATIVE_CASES, ids=lambda case: case.identifier)
+@pytest.mark.slow
 def test_missing_declared_layer_cannot_pass(tmp_path, case):
     imported = default_count_project(tmp_path, (case,))
     result = api.fit_automatically(imported)
     record = dataset_record(result.updated_project, case, Acquisition())
     assert record["status"] != "passed", record
+    assert record["negative_control"]["separation_passed"], record
     assert record["statistics_member"] is False
 
 
+@pytest.mark.slow
 def test_default_batch_refines_jointly_and_reports_uniformity(tmp_path):
     imported = default_count_project(tmp_path, BATCH_CASES)
     result = api.fit_automatically(imported)
@@ -66,6 +68,7 @@ def _assert_clean_residuals(result):
     assert result.uncertainty.systematic_residual is False
 
 
+@pytest.mark.slow
 def test_default_filename_import_recovers_absorbing_bilayer(tmp_path) -> None:
     project = default_bilayer_project(tmp_path)
     initial = project.datasets[0]
@@ -85,6 +88,7 @@ def test_default_filename_import_recovers_absorbing_bilayer(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(("material", "thickness"), (("SiO2", 800.0), ("Mo", 180.0)))
+@pytest.mark.slow
 def test_default_import_preserves_observed_thickness_basins(tmp_path, material, thickness) -> None:
     project = default_film_project(tmp_path, material, thickness)
     assert project.datasets[0].structure.components[0].thickness_a == 100.0

@@ -60,10 +60,16 @@ NEGATIVE_CASES = (
     replace(DEVELOPMENT_CASES[7], identifier="NC1", tokens="Au", negative_of="C1"),
     replace(DEVELOPMENT_CASES[2], identifier="NC2", tokens="Mo", negative_of="B1"),
 )
-BATCH_CASES = tuple(
-    ImportCase(f"W{index}pt", "Zr", (("Zr", thickness, 6.52, 0.95, 5.0),), seed=100 + index)
-    for index, thickness in enumerate((140.0, 148.0, 155.0, 162.0), 1)
-)
+
+
+def _batch_cases():
+    return tuple(
+        ImportCase(f"W{index}pt", "Zr", (("Zr", thickness, 6.52, 0.95, 5.0),), seed=100 + index)
+        for index, thickness in enumerate((140.0, 148.0, 155.0, 162.0), 1)
+    )
+
+
+BATCH_CASES = _batch_cases()
 
 
 def holdout_acquisitions() -> tuple[Acquisition, ...]:
