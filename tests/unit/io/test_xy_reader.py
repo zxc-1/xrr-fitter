@@ -608,3 +608,25 @@ def test_the_scan_survives_a_file_the_reader_cannot_parse(tmp_path: Path) -> Non
 
     assert evidence.convention == "theta"
     assert evidence.declared is True
+
+
+@pytest.mark.parametrize("direct_beam", (False, True))
+def test_near_zero_acquisition_warns_about_direct_beam_without_silent_masking(direct_beam):
+    angles = np.linspace(0.0, 6.0, 601)
+    intensity = np.minimum(angles / 0.6, 1.0) * np.exp(-angles) + 1e-7
+    if direct_beam:
+        intensity += 1.5 * np.exp(-0.5 * (angles / 0.02) ** 2)
+    content = xy_bytes(angles, intensity)
+    data = read_xy_bytes(content, source_path=Path("zero-start.xy"), beam=MONO)
+    notice = tuple(value for value in data.warnings if value.startswith("near_zero_incident_angle:"))
+    assert len(notice) == 1
+    assert "直射束" in notice[0] and "掩码" in notice[0]
+    np.testing.assert_array_equal(data.fit_mask, angles > 0.0)
+    np.testing.assert_array_equal(data.intensity_raw, intensity)
+    assert data.source_sha256 == sha256(content).hexdigest()
+
+
+def test_resolved_positive_start_does_not_claim_near_zero_acquisition():
+    angles = np.linspace(0.1, 6.0, 601)
+    data = read_xy_bytes(xy_bytes(angles, np.exp(-angles)), source_path=Path("positive.xy"), beam=MONO)
+    assert not any(value.startswith("near_zero_incident_angle:") for value in data.warnings)

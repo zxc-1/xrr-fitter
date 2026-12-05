@@ -53,6 +53,7 @@ PREVIEW_ANGLE_TWO_THETA = "2θ"
 PREVIEW_ANGLE_THETA = "θ"
 PREVIEW_UNKNOWN = "—"
 PREVIEW_READY = "✓ 就绪"
+PREVIEW_DIRECT_BEAM = "ℹ 检查直射束"
 # 解析成功但有效点不足 30（或 qz 不单调）——文件是好的，只是拟合用不了。既不能报「就绪」
 # 骗人，也不该跟无数据列的坏文件同色，所以第三档信息色单独一行。
 PREVIEW_THIN = "ℹ 点数不足"
@@ -607,6 +608,9 @@ class ImportDialog(QDialog):
         # 归一过了，仍写 ``2θ`` 会把唯一能看出轴选错的地方也遮掉。
         label = PREVIEW_ANGLE_THETA if convention == "theta" else PREVIEW_ANGLE_TWO_THETA
         if data.fit_ready:
+            notices = tuple(value for value in data.warnings if value.startswith("near_zero_incident_angle:"))
+            if notices:
+                return rows, label, PREVIEW_DIRECT_BEAM, "；".join(notices)
             return rows, label, PREVIEW_READY, str(path)
         detail = "；".join(data.warnings) or f"有效点不足，无法参与拟合：{path}"
         return rows, label, PREVIEW_THIN, detail
@@ -616,6 +620,7 @@ class ImportDialog(QDialog):
         tokens = theme.palette_tokens(self.palette())
         colours = {
             PREVIEW_READY: tokens.ok,
+            PREVIEW_DIRECT_BEAM: tokens.info,
             PREVIEW_THIN: tokens.info,
             PREVIEW_FAILED: tokens.error,
             PREVIEW_MEASUREMENT: tokens.error,

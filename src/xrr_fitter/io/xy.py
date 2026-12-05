@@ -346,6 +346,20 @@ def _noise_floor(
     return max(1e-12, floor), []
 
 
+def _incident_angle_warnings(two_theta: np.ndarray, offset: float) -> list[str]:
+    theta = two_theta / 2.0 + offset
+    angles = np.unique(theta[np.isfinite(theta)])
+    if angles.size < 2:
+        return []
+    half_spacing = 0.5 * float(np.median(np.diff(angles)))
+    if np.min(np.abs(angles)) > half_spacing:
+        return []
+    return [
+        "near_zero_incident_angle: 数据含入射角零点附近观测，请检查直射束尖峰；"
+        "如存在尖峰，建议对受影响的低角数据设置掩码。此提示不自动修改拟合掩码。"
+    ]
+
+
 def _derived_state(
     merged: _MergedRows,
     wavelength_a: float,
@@ -366,6 +380,7 @@ def _derived_state(
         normalization,
     )
     warnings.extend(floor_warnings)
+    warnings.extend(_incident_angle_warnings(merged.two_theta, angle_offset_deg))
     with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
         normalized = merged.intensity / normalization
     validation = (

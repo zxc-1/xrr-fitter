@@ -420,3 +420,17 @@ def test_import_dialog_rejects_reversed_resolution_calibration(qtbot, tmp_path):
     dialog.accept()
     assert dialog.result() != QDialog.DialogCode.Accepted
     assert "relative_sigma" in dialog.validation_text()
+
+
+def test_import_preview_surfaces_near_zero_direct_beam_notice(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    source = tmp_path / "zero-start.xy"
+    source.write_text("\n".join(f"{index * 0.01} {1000 / (1 + index)}" for index in range(60)))
+    dialog = ImportDialog((source,))
+    qtbot.addWidget(dialog)
+    dialog.select_beam_kind("monochromatic")
+    status = dialog.preview_table.item(0, 4)
+    assert "直射束" in status.text()
+    assert "掩码" in status.toolTip()
+    assert dialog.import_button().isEnabled()
