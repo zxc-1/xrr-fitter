@@ -828,6 +828,9 @@ def test_theta_convention_survives_the_reread_that_validates_the_source(
     区间就落在错的轴上。
     """
     source = _write_curve(tmp_path / "theta.xy")
+    # This test compares two explicit conventions on an unnamed source axis.
+    # xy_bytes declares 2theta, which would contradict the theta request.
+    source.write_bytes(source.read_bytes().split(b"\n", 1)[1])
     project = add_dataset(
         new_project(),
         source,

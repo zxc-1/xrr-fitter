@@ -7,7 +7,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from xrr_fitter.io.xy import _merged_intensity, read_xy, resolution_to_sigma_q, scan_angle_convention, xy_bytes
+import xrr_fitter.api as api
+from xrr_fitter.io.xy import (
+    _merged_intensity,
+    read_xy,
+    read_xy_bytes,
+    resolution_to_sigma_q,
+    scan_angle_convention,
+    xy_bytes,
+)
 from xrr_fitter.model.data import BeamSpec, DataColumnMapping, with_fit_mask
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures/source/header_and_duplicates.xy"
@@ -293,6 +301,108 @@ def test_unmapped_extra_columns_are_not_guessed(tmp_path: Path) -> None:
     assert data.intensity_sigma_raw is None
     assert data.resolution_raw is None
     assert data.sigma_q_a_inv is None
+
+
+@pytest.mark.parametrize("delimiter", (" ", "\t", ","))
+def test_named_three_column_header_selects_scattering_angle_and_intensity(tmp_path: Path, delimiter: str) -> None:
+    path = tmp_path / "three-columns.xy"
+    angles = np.linspace(0.1, 4.0, 40)
+    counts = np.geomspace(10000, 1, angles.size)
+    rows = [delimiter.join(("Omega", "2Theta", "Intensity"))]
+    rows.extend(
+        delimiter.join((f"{angle / 2:.17g}", f"{angle:.17g}", f"{count:.17g}"))
+        for angle, count in zip(angles, counts, strict=True)
+    )
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    data = api.import_data(path, MONO)
+
+    assert data.column_mapping == DataColumnMapping(two_theta=1, intensity=2)
+    np.testing.assert_allclose(data.two_theta_deg, angles)
+    np.testing.assert_allclose(data.intensity_raw, counts)
+
+
+@pytest.mark.parametrize(
+    ("header", "convention"),
+    (
+        ("Counts 2θ[deg]", "two_theta"),
+        ("CPS\t2THETA_DEG", "two_theta"),
+        ('"Intensity (counts/s)","2Theta (degrees)"', "two_theta"),
+        ("Intensity[cps] two theta (deg)", "two_theta"),
+        ("Intensity/counts Theta/deg", "theta"),
+        ("counts OMEGA (°)", "theta"),
+    ),
+)
+def test_named_header_units_and_order_determine_mapping(tmp_path: Path, header: str, convention: str) -> None:
+    path = tmp_path / "named-units.xy"
+    path.write_text(header + "\n1000 0.2\n500 0.4\n", encoding="utf-8")
+
+    data = api.import_data(path, MONO, angle_convention=convention)
+
+    assert data.column_mapping == DataColumnMapping(two_theta=1, intensity=0)
+    np.testing.assert_allclose(data.intensity_raw, [1000, 500])
+    np.testing.assert_allclose(data.two_theta_deg, [0.4, 0.8] if convention == "theta" else [0.2, 0.4])
+
+
+@pytest.mark.parametrize("axis", ("Theta", "Omega"))
+def test_named_incident_axis_rejects_an_inconsistent_angle_convention(tmp_path: Path, axis: str) -> None:
+    path = tmp_path / "incident-axis.xy"
+    path.write_text(f"{axis} Intensity\n0.1 1000\n0.2 500\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="angle_convention|column mapping"):
+        api.import_data(path, MONO)
+
+
+@pytest.mark.parametrize(
+    ("header", "rows"),
+    (
+        ("2Theta Counts CPS", "0.1 1000 100\n0.2 500 50"),
+        ("2Theta 2θ Intensity", "0.1 0.1 1000\n0.2 0.2 500"),
+        ("2Theta UnknownSignal", "0.1 1000\n0.2 500"),
+        ("UnknownAngle Counts", "0.1 1000\n0.2 500"),
+        ("2Theta (rad) Intensity", "0.1 1000\n0.2 500"),
+        ("2Theta Extra Intensity", "0.1 1000\n0.2 500"),
+        ("2Theta Intensity\nIntensity 2Theta", "0.1 1000\n0.2 500"),
+    ),
+)
+def test_ambiguous_or_incomplete_named_columns_require_explicit_mapping(tmp_path: Path, header: str, rows: str) -> None:
+    path = tmp_path / "ambiguous-columns.xy"
+    path.write_text(header + "\n" + rows + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="column"):
+        api.import_data(path, MONO)
+
+
+def test_explicit_mapping_remains_authoritative_and_replays_saved_columns(tmp_path: Path) -> None:
+    path = tmp_path / "explicit-columns.xy"
+    content = b"Omega 2Theta Counts CPS\n0.1 0.2 1000 100\n0.2 0.4 500 50\n"
+    path.write_bytes(content)
+    mapping = DataColumnMapping(two_theta=0, intensity=3)
+
+    data = api.import_data(path, MONO, column_mapping=mapping, angle_convention="theta")
+    replayed = read_xy_bytes(
+        content, source_path=path, beam=MONO, column_mapping=data.column_mapping, angle_convention=data.angle_convention
+    )
+
+    assert data.column_mapping is mapping
+    np.testing.assert_allclose(data.two_theta_deg, [0.2, 0.4])
+    np.testing.assert_allclose(data.intensity_raw, [100, 50])
+    np.testing.assert_array_equal(replayed.two_theta_deg, data.two_theta_deg)
+    np.testing.assert_array_equal(replayed.intensity_raw, data.intensity_raw)
+
+
+def test_column_detection_ignores_metadata_and_footer(tmp_path: Path) -> None:
+    path = tmp_path / "header-boundaries.xy"
+    path.write_text(
+        "# scan_axis: Omega\n# 2Theta Intensity; wavelength=1.5406 A\n0.2 1000\n0.4 500\nCounts 2Theta\n",
+        encoding="utf-8",
+    )
+
+    data = api.import_data(path, MONO)
+
+    assert data.column_mapping == DataColumnMapping()
+    np.testing.assert_allclose(data.two_theta_deg, [0.2, 0.4])
+    np.testing.assert_allclose(data.intensity_raw, [1000, 500])
 
 
 def test_import_rejects_incident_angles_above_ninety_degrees(tmp_path: Path) -> None:

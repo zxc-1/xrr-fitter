@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from xrr_fitter.io.columns import infer_column_mapping
 from xrr_fitter.io.wavelength import declared_wavelength, validate_declared_wavelength
 from xrr_fitter.model.data import (
     ANGLE_CONVENTIONS,
@@ -418,17 +419,26 @@ def _validated_request(
     import_angle_offset_deg: float,
     column_mapping: DataColumnMapping | None,
     angle_convention: AngleConvention = "two_theta",
-) -> DataColumnMapping:
+) -> DataColumnMapping | None:
     if not isinstance(beam, BeamSpec):
         raise TypeError("beam must be a BeamSpec")
     if not isfinite(import_angle_offset_deg):
         raise ValueError("import_angle_offset_deg must be finite")
     if angle_convention not in ANGLE_CONVENTIONS:
         raise ValueError(f"unknown angle_convention: {angle_convention}")
-    mapping = column_mapping or DataColumnMapping()
-    if not isinstance(mapping, DataColumnMapping):
+    if column_mapping is not None and not isinstance(column_mapping, DataColumnMapping):
         raise TypeError("column_mapping must be a DataColumnMapping or None")
-    return mapping
+    return column_mapping
+
+
+def _source_mapping(
+    raw_rows: tuple[str, ...],
+    parsed: tuple[list[float] | None, ...],
+    convention: AngleConvention,
+) -> DataColumnMapping:
+    headers = _header_rows(raw_rows)
+    width = None if len(headers) == len(parsed) else len(parsed[len(headers)] or ())
+    return infer_column_mapping(headers, convention, width)
 
 
 def _prepare_xy(
@@ -436,13 +446,14 @@ def _prepare_xy(
     source_bytes: bytes,
     beam: BeamSpec,
     import_angle_offset_deg: float,
-    mapping: DataColumnMapping,
+    mapping: DataColumnMapping | None,
     noise_model: str,
     angle_convention: AngleConvention = "two_theta",
 ) -> PreparedData:
     validate_noise_model(noise_model)
     raw_rows = tuple(source_bytes.decode("utf-8-sig").splitlines())
     parsed = tuple(_numeric_columns(row) for row in raw_rows)
+    mapping = mapping or _source_mapping(raw_rows, parsed, angle_convention)
     parseable, numeric = _row_flags(parsed, mapping)
     start, end = _data_window(parseable, numeric, source_path)
     validate_declared_wavelength(raw_rows[:start], beam)
