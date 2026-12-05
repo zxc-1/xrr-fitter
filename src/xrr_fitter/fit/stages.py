@@ -208,8 +208,7 @@ def _published_candidate(
     evaluation receives one additional work count because publication itself
     performs a complete model evaluation.
     """
-    stage_evaluation = evaluate_vector(stage_problem, stage_unit)
-    values = {value.name: value.value for value in stage_evaluation.parameters}
+    values = values_by_name(stage_problem, stage_unit)
     full_unit = encode_physical_vector(problem, values)
     full_evaluation = evaluate_vector(problem, full_unit)
     return candidate_from_evaluation(
