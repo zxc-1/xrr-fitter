@@ -45,7 +45,16 @@ def _joint_candidate_rows(
 
 
 def _joint_objectives(rows: tuple[tuple[object, ...], ...]) -> tuple[float, ...]:
-    return tuple(float(candidates[0].ranking_objective) for candidates in rows)
+    return tuple(_aligned_objective(candidates) for candidates in rows)
+
+
+def _aligned_objective(candidates):
+    if not all(candidate.valid for candidate in candidates):
+        return float("inf")
+    ranking = candidates[0].ranking_objective
+    if ranking is None:
+        raise ValueError("valid joint candidate requires a ranking objective")
+    return float(ranking)
 
 
 def _joint_validity(rows: tuple[tuple[object, ...], ...]) -> tuple[bool, ...]:

@@ -167,8 +167,20 @@ def _allows_null(path: tuple[str | int, ...]) -> bool:
     field = path[-1]
     if isinstance(field, str) and field in OPTIONAL_FIELDS:
         return True
-    return _diagnostic_solver_status_null(path) or any(
-        isinstance(part, str) and part in NULLABLE_ARRAY_FIELDS for part in path
+    return (
+        _diagnostic_solver_status_null(path)
+        or _covariance_entry_null(path)
+        or any(isinstance(part, str) and part in NULLABLE_ARRAY_FIELDS for part in path)
+    )
+
+
+def _covariance_entry_null(path):
+    # CovarianceEvidence validates that only explicitly unidentified rows and
+    # columns are missing. Keep the generic "matrix" key strict elsewhere.
+    return (
+        len(path) >= 4
+        and path[-4:-2] == ("covariance_evidence", "matrix")
+        and all(type(index) is int and index >= 0 for index in path[-2:])
     )
 
 

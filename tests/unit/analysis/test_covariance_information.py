@@ -131,3 +131,67 @@ def test_joint_derivative_failure_preserves_executed_residual_evidence(monkeypat
     assert report.covariance is None
     assert "nonfinite joint constraint Jacobian" in report.covariance_evidence.unavailable_reason
     assert all(item.executed for item in report.member_residuals)
+
+
+def test_unidentified_instrument_axis_preserves_measured_layer_covariance_and_roundtrip():
+    from xrr_fitter.analysis.covariance import covariance_summary
+    from xrr_fitter.model.analysis import UncertaintyReport
+
+    names = ("component.0.thickness_a", "instrument.footprint_spill_angle_deg")
+    information = np.diag([9.0, 0.0])
+    evidence = covariance_from_matrices(
+        names, information, np.zeros((2, 2)), information, np.eye(2), method="gaussian_known_sigma"
+    )
+    assert evidence.matrix is not None
+    assert evidence.matrix[0, 0] == pytest.approx(1.0 / 9.0)
+    assert np.all(np.isnan(evidence.matrix[1]))
+    assert evidence.unidentifiable_names == (names[1],)
+    correlation, sigma = covariance_summary(evidence)
+    report = UncertaintyReport(
+        names, correlation, (), (), 0.0, (), (), False, (), False, parameter_sigma=sigma, covariance_evidence=evidence
+    )
+    restored = _uncertainty_from_dict(_uncertainty_to_dict(report))
+    np.testing.assert_equal(restored.covariance, evidence.matrix)
+    assert np.isnan(restored.parameter_sigma[1])
+
+
+def test_instrument_layer_degeneracy_cannot_be_removed_as_an_independent_nuisance():
+    names = ("component.0.density_scale", "instrument.scale")
+    evidence = covariance_from_matrices(
+        names, np.ones((2, 2)), np.zeros((2, 2)), np.ones((2, 2)), np.eye(2), method="gaussian_known_sigma"
+    )
+    assert evidence.matrix is None
+    assert evidence.unidentifiable_names == names
+
+
+def test_joint_nuisance_rank_uses_parameter_owners_not_the_sharing_label():
+    from xrr_fitter.analysis.covariance import joint_covariance
+    from xrr_fitter.model.instrument import InstrumentSpec
+    from xrr_fitter.model.parameters import SharingRule
+
+    base = scale_problem("gaussian")
+    free = ("instrument.scale", "instrument.footprint_spill_angle_deg")
+    settings = tuple(
+        ParameterSetting(
+            d.name,
+            0.01 if d.name == free[1] else d.initial,
+            d.lower,
+            0.5 if d.name == free[1] else d.upper,
+            freedom=ParameterFreedom.from_locked(d.name not in free),
+        )
+        for d in base.parameter_definitions
+    )
+    local = compile_fit_problem(base.data, base.structure, InstrumentSpec(), base.config, settings)
+    ids = ("left", "right")
+    rules = tuple(
+        SharingRule(label, tuple(ParameterReference(i, name) for i in ids))
+        for label, name in zip(("gain", "beam-coverage"), free, strict=True)
+    )
+    joint = compile_joint_problem(ids, (local, local), rules)
+    unit = encode_physical_vector(local, {"instrument.scale": 0.5})
+    names = tuple(item.name for item in joint.global_variables)
+    report = joint_covariance(names, (), joint.problems, joint_inference_layout(joint, unit), ())
+
+    assert report.matrix is not None
+    assert report.unidentifiable_names == ("beam-coverage",)
+    assert np.isfinite(report.matrix[names.index("gain"), names.index("gain")])

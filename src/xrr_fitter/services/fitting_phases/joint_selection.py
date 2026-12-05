@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from math import isfinite
 from statistics import median
 
 from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus
-from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
 from xrr_fitter.model.fitting import FitCheckpoint, FitSearchResult
 from xrr_fitter.model.parameters import ParameterDefinition, ParameterFreedom, ParameterSetting, SharingRule
 from xrr_fitter.model.progress import search_terminated_early
@@ -24,30 +22,12 @@ from .common import (
 from .sharing import _automatic_material_occurrences
 
 
-def _prefit_report_reason(report) -> str | None:
-    if _residual_report_unavailable(report):
+def _prefit_isolation_reason(prefit: AutomaticPreparedResult, assess_quality: Callable) -> str | None:
+    if _residual_report_unavailable(prefit.fit_result.uncertainty):
         return "prefit residual diagnostics unavailable"
-    if report.diagnostics:
-        return f"prefit effective diagnostic: {report.diagnostics[0].code}"
-    if report.systematic_residual or report.residual_autocorrelation:
-        return "prefit systematic residual"
-    return None
-
-
-def _prefit_isolation_reason(
-    prefit: AutomaticPreparedResult,
-) -> str | None:
-    best = prefit.fit_result.best_candidate
-    if best is None:
-        return "prefit has no valid candidate"
-    if not best.valid or not isfinite(best.objective):
-        return "prefit candidate is invalid"
-    physical = tuple(item for item in best.diagnostics if item.code not in RESIDUAL_ADVISORY_CODES)
-    if physical:
-        return f"prefit physical diagnostic: {physical[0].code}"
-    reason = _prefit_report_reason(prefit.fit_result.uncertainty)
-    if reason is not None:
-        return reason
+    decision = assess_quality(prefit.prepared.problem, prefit.fit_result)
+    if not decision.passed:
+        return "prefit quality failed: " + "; ".join(decision.reasons)
     if not prefit.passed:
         return f"prefit quality failed: {prefit.reason}"
     return None
@@ -72,8 +52,9 @@ def _mark_objective_outliers(
 
 def _automatic_isolation_reasons(
     prefits: tuple[AutomaticPreparedResult, ...],
+    assess_quality: Callable,
 ) -> tuple[str | None, ...]:
-    reasons = [_prefit_isolation_reason(prefit) for prefit in prefits]
+    reasons = [_prefit_isolation_reason(prefit, assess_quality) for prefit in prefits]
     _mark_objective_outliers(prefits, reasons)
     return tuple(reasons)
 
@@ -202,7 +183,10 @@ def _joint_member_quality_result(result: FitResult, dataset_id: str) -> FitResul
 def _local_quality_results(prepared, searches, joint_results, analysis_request, run_analysis, cancelled, progress):
     results = []
     for item, search, joint_result in zip(prepared, searches, joint_results, strict=True):
-        if item.problem.config.noise_model == "poisson":
+        best = joint_result.best_candidate
+        if best is None or not best.valid or joint_result.uncertainty is None:
+            results.append(joint_result)
+        elif item.problem.config.noise_model == "poisson":
             results.append(_joint_member_quality_result(joint_result, item.dataset_id))
         else:
             results.append(
@@ -450,9 +434,11 @@ def _insufficient_joint_results(
         isolation_reasons,
         strict=True,
     ):
-        role = AutomaticRole.ISOLATED_RETRY if isolation_reason is not None else AutomaticRole.JOINT
+        role = AutomaticRole.ISOLATED_RETRY if isolation_reason is not None else AutomaticRole.SINGLE
         updated = _automatic_role_prepared(item, role, isolation_reason)
-        values.append(AutomaticPreparedResult(updated, prefit.fit_result, False, reason))
+        passed = prefit.passed and isolation_reason is None
+        result = replace(prefit.fit_result, warnings=(*prefit.fit_result.warnings, reason))
+        values.append(AutomaticPreparedResult(updated, result, passed, None if passed else reason))
     return tuple(values)
 
 

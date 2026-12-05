@@ -16,6 +16,25 @@ from xrr_fitter.model.fitting import (
 from xrr_fitter.model.instrument import PhysicsDiagnostic
 
 
+def converged_numerical_witness(vectors, costs, valid, stop_reasons, winner: int) -> bool:
+    """Require a separately converged point equal at floating-point resolution.
+
+    sqrt(eps) is the precision of a stationary location inferred from quadratic
+    objective differences. Statistical basin equivalence is deliberately broader
+    and cannot establish optimizer convergence.
+    """
+    resolution = float(np.sqrt(np.finfo(float).eps))
+    tolerance = max(np.finfo(float).eps, resolution * abs(costs[winner]))
+    for index, reason in enumerate(stop_reasons):
+        if index == winner or not valid[index] or "termination condition is satisfied." not in reason:
+            continue
+        if abs(costs[index] - costs[winner]) <= tolerance and np.allclose(
+            vectors[index], vectors[winner], rtol=0.0, atol=resolution
+        ):
+            return True
+    return False
+
+
 def _validated_vectors(vectors: object) -> np.ndarray:
     values = np.asarray(vectors, dtype=float)
     if values.ndim != 2 or values.shape[0] < 1 or np.any(~np.isfinite(values)):

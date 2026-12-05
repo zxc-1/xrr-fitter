@@ -157,15 +157,25 @@ class ProfileBasinDecision:
 def _parameter_sigma(
     value: np.ndarray | None,
     dimension: int,
+    unavailable: tuple[int, ...] = (),
 ) -> np.ndarray | None:
     if value is None:
         return None
     sigma = _readonly(value, float, "parameter_sigma", 1)
     if sigma.shape != (dimension,):
         raise ValueError("parameter_sigma length must match correlation names")
-    if not np.all(np.isfinite(sigma)) or np.any(sigma < 0.0):
+    available = np.ones(dimension, dtype=bool)
+    available[list(unavailable)] = False
+    if not np.all(np.isfinite(sigma[available])) or np.any(sigma[available] < 0.0):
         raise ValueError("parameter_sigma must be finite and nonnegative")
+    if not np.all(np.isnan(sigma[~available])):
+        raise ValueError("unidentifiable parameter sigma must be explicitly unavailable")
     return sigma
+
+
+def _unavailable_sigma_indices(names, evidence):
+    unknown = () if evidence is None else evidence.unidentifiable_names
+    return tuple(index for index, name in enumerate(names) if name in unknown)
 
 
 def _parameter_members(value: object, dimension: int) -> tuple[tuple[ParameterReference, ...], ...] | None:
@@ -235,7 +245,8 @@ class UncertaintyReport:
         _validate_optional_sld_bands(self.sld_bands)
         object.__setattr__(self, "diagnostics", diagnostics)
         object.__setattr__(self, "prior_conflicts", tuple(self.prior_conflicts))
-        sigma = _parameter_sigma(self.parameter_sigma, len(names))
+        unavailable = _unavailable_sigma_indices(names, self.covariance_evidence)
+        sigma = _parameter_sigma(self.parameter_sigma, len(names), unavailable)
         if sigma is not None:
             object.__setattr__(self, "parameter_sigma", sigma)
         object.__setattr__(self, "parameter_members", _parameter_members(self.parameter_members, len(names)))
@@ -288,10 +299,10 @@ class UncertaintyReport:
     def _validate_covariance_summary(self, covariance: np.ndarray) -> None:
         sigma = self.parameter_sigma
         expected = np.sqrt(np.diag(covariance))
-        if sigma is None or not np.allclose(sigma, expected, rtol=1e-10, atol=0.0):
+        if sigma is None or not np.allclose(sigma, expected, rtol=1e-10, atol=0.0, equal_nan=True):
             raise ValueError("parameter sigma must agree with covariance evidence")
         correlation = covariance / sigma[:, None] / sigma[None, :]
-        if not np.allclose(self.correlation_matrix, correlation, rtol=1e-10, atol=1e-14):
+        if not np.allclose(self.correlation_matrix, correlation, rtol=1e-10, atol=1e-14, equal_nan=True):
             raise ValueError("correlation matrix must agree with covariance evidence")
 
     def _validate_residual_summary(self, residuals: tuple[ResidualEvidence, ...]) -> None:

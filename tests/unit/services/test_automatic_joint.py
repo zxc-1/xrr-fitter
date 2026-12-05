@@ -488,6 +488,8 @@ def test_joint_projection_uses_dataset_local_quality_for_release_and_status() ->
 
     decisions = iter(
         (
+            _passing_quality(),
+            _passing_quality(),
             SimpleNamespace(
                 passed=True,
                 search_upgrade=False,
@@ -687,7 +689,7 @@ def test_isolated_retry_propagates_cancellation(
         )
 
 
-def test_insufficient_qualified_points_keep_prefits_for_review_without_joint() -> None:
+def test_insufficient_joint_members_preserve_qualified_independent_statistics() -> None:
     prepared = (
         _prepared("qualified", 0),
         _prepared("quality-failure", 1),
@@ -706,7 +708,8 @@ def test_insufficient_qualified_points_keep_prefits_for_review_without_joint() -
         prefits,
     )
 
-    assert all(not item.passed for item in results)
-    assert {item.reason for item in results} == {"insufficient qualified points for joint refinement"}
+    assert results[0].passed and not results[1].passed
+    assert "insufficient qualified points for joint refinement" in results[0].fit_result.warnings
+    assert results[0].prepared.updated_dataset.automation.role is AutomaticRole.SINGLE
     assert results[1].prepared.updated_dataset.automation.role is (AutomaticRole.ISOLATED_RETRY)
     assert "systematic residual" in (results[1].prepared.updated_dataset.automation.reason)

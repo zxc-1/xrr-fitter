@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from xrr_fitter.analysis.automatic import assess_automatic_quality
@@ -42,10 +43,23 @@ def _result(
         residual_autocorrelation=autocorrelation,
         diagnostics=diagnostics,
         prior_conflicts=prior_conflicts,
+        covariance_evidence=None,
+        profiles=(),
     )
-    candidate = SimpleNamespace(valid=True, objective=0.01, stop_reason=stop_reason)
+    candidate = SimpleNamespace(
+        valid=True,
+        objective=0.01,
+        ranking_objective=None,
+        stop_reason=stop_reason,
+        diagnostics=(),
+        parameters=(),
+        unit_vector=np.array([0.5]),
+        candidate_id="E-0",
+    )
     return SimpleNamespace(
         best_candidate=candidate,
+        candidates=(candidate,),
+        stage_summaries=(SimpleNamespace(stage="E", candidate_ids=("E-0", "E-1")),),
         uncertainty=uncertainty,
         classification_evidence=evidence,
     )
@@ -78,6 +92,24 @@ def test_budget_exhaustion_requests_search_recovery_and_quality_review(stop_reas
     assert decision.search_upgrade is True
     assert decision.reasons == ("optimizer evaluation budget exhausted",)
     assert decision.profile_names == ()
+
+
+@pytest.mark.parametrize(
+    "distance, objective, passed", ((1e-10, 0.01 + 1e-12, True), (1e-3, 0.01, False), (0.0, 0.02, False))
+)
+def test_budget_limit_is_advisory_only_with_a_converged_numerical_witness(distance, objective, passed):
+    result = _result(stop_reason="max_nfev")
+    other = SimpleNamespace(**vars(result.best_candidate))
+    other.candidate_id = "E-1"
+    other.stop_reason = "`gtol` termination condition is satisfied."
+    other.unit_vector = np.array([0.5 + distance])
+    other.objective = objective
+    result.candidates = (*result.candidates, other)
+
+    decision = assess_automatic_quality(_problem(("component.0.thickness_a",)), result)
+
+    assert decision.passed is passed
+    assert decision.search_upgrade is not passed
 
 
 def test_prior_conflicts_are_informational_for_automatic_quality() -> None:

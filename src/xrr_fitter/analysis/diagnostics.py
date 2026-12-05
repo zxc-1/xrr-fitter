@@ -72,16 +72,20 @@ def _normalized_centered_residuals(values: np.ndarray) -> tuple[np.ndarray, floa
     return centered, denominator
 
 
-def _has_significant_autocorrelation(centered: np.ndarray, denominator: float) -> bool:
-    significant = 0
-    threshold = 3.0 / np.sqrt(centered.size)
+def residual_autocorrelation_scores(centered: np.ndarray) -> tuple[float, ...]:
+    scores = []
     for lag in range(1, min(20, centered.size // 5) + 1):
-        autocorrelation = float(centered[:-lag] @ centered[lag:]) / denominator
-        if abs(autocorrelation) > threshold:
-            significant += 1
-            if significant >= 2:
-                return True
-    return False
+        pairs = centered[:-lag] * centered[lag:]
+        # Independent heteroscedastic errors have Var(sum r_i r_(i+k))
+        # equal to sum Var(r_i) Var(r_(i+k)). The pair-square estimate
+        # prevents a noisy tail from being treated as N equal-variance rows.
+        spread = float(np.linalg.norm(pairs))
+        scores.append(0.0 if spread == 0.0 else abs(float(np.sum(pairs))) / spread)
+    return tuple(scores)
+
+
+def _has_significant_autocorrelation(centered: np.ndarray, denominator: float) -> bool:
+    return sum(score > 3.0 for score in residual_autocorrelation_scores(centered)) >= 2
 
 
 def residual_autocorrelation_flag(residuals: np.ndarray) -> bool:

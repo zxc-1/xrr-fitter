@@ -226,10 +226,10 @@ def test_prefit_isolation_uses_effective_evidence_not_a_stale_raw_advisory():
     result = _result(problem, search, profile_names=())
     advisory = result.uncertainty.member_residuals[0].advisories[0]
     candidate = replace(result.best_candidate, diagnostics=(*result.best_candidate.diagnostics, advisory))
-    result = replace(result, candidates=(candidate,))
+    result = replace(result, candidates=(candidate,), classification_evidence=())
     prepared = PreparedDatasetFit("curve", 0, dataset_project("curve"), problem)
     prefit = AutomaticPreparedResult(prepared, result, True, None)
-    assert joint_selection._prefit_isolation_reason(prefit) is None
+    assert joint_selection._prefit_isolation_reason(prefit, assess_automatic_quality) is None
 
 
 def test_unknown_joint_member_diagnostics_require_refinement_review():
@@ -258,10 +258,10 @@ def test_prefit_without_usable_diagnostics_cannot_enter_shared_fit(missing_repor
         result = replace(result, uncertainty=None)
     prepared = PreparedDatasetFit("curve", 0, dataset_project("curve"), problem)
     prefit = AutomaticPreparedResult(prepared, result, True, None)
-    assert "unavailable" in (joint_selection._prefit_isolation_reason(prefit) or "")
+    assert "unavailable" in (joint_selection._prefit_isolation_reason(prefit, assess_automatic_quality) or "")
 
 
-def test_prefit_keeps_genuine_physics_diagnostics_even_when_residuals_are_clean():
+def test_prefit_nevot_croce_notice_does_not_isolate_an_accurate_layer():
     from tests.unit.services.test_diagnostic_calibration_flow import _result, _scale_search
 
     from xrr_fitter.model.instrument import PhysicsDiagnostic
@@ -270,10 +270,12 @@ def test_prefit_keeps_genuine_physics_diagnostics_even_when_residuals_are_clean(
     result = _result(problem, search, profile_names=())
     diagnostic = PhysicsDiagnostic("nevot_croce_applicability_exceeded", "roughness exceeds validity")
     candidate = replace(result.best_candidate, diagnostics=(diagnostic,))
-    result = replace(result, candidates=(candidate,))
+    result = replace(result, candidates=(candidate,), classification_evidence=())
     prepared = PreparedDatasetFit("curve", 0, dataset_project("curve"), problem)
-    reason = joint_selection._prefit_isolation_reason(AutomaticPreparedResult(prepared, result, True, None))
-    assert "nevot_croce_applicability_exceeded" in reason
+    reason = joint_selection._prefit_isolation_reason(
+        AutomaticPreparedResult(prepared, result, True, None), assess_automatic_quality
+    )
+    assert reason is None
 
 
 def test_joint_consumer_validates_layout_owner_and_seal_before_covariance():

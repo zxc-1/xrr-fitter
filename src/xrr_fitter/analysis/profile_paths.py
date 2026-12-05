@@ -14,6 +14,36 @@ from xrr_fitter.model.analysis import ParameterProfile
 Scalar = Callable[[np.ndarray], float]
 
 
+def profile_support_interval(profile: ParameterProfile) -> tuple[float, float] | None:
+    """Report only the connected support component containing the profile minimum."""
+    order = np.argsort(profile.values, kind="stable")
+    x, first = np.unique(profile.values[order], return_index=True)
+    y = np.minimum.reduceat(profile.objectives[order], first)
+    if not np.any(np.isfinite(y)) or profile.objective_delta is None:
+        return None
+    y = np.where(np.isfinite(y), y, np.inf)
+    best = int(np.argmin(y))
+    threshold = profile.objective_threshold
+    if threshold is None:
+        threshold = float(y[best] + profile.objective_delta)
+    if y[best] > threshold:
+        return None
+    outside = np.flatnonzero(y > threshold)
+    left = int(np.max(outside[outside < best], initial=-1) + 1)
+    right = int(np.min(outside[outside > best], initial=x.size) - 1)
+    lower = x[left] if left == 0 else _support_crossing(x, y, left, left - 1, threshold)
+    upper = x[right] if right == x.size - 1 else _support_crossing(x, y, right, right + 1, threshold)
+    return float(lower), float(upper)
+
+
+def _support_crossing(x, y, inside, outside, threshold):
+    if not np.isfinite(y[outside]):
+        return x[inside]
+    minimum = float(np.min(y))
+    a, b, target = np.sqrt(np.maximum(0.0, np.array([y[inside], y[outside], threshold]) - minimum))
+    return x[inside] + (target - a) / (b - a) * (x[outside] - x[inside])
+
+
 def profile_covers_value(
     profile: ParameterProfile,
     value: float,

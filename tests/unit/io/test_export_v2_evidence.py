@@ -306,3 +306,37 @@ def test_workbook_inference_summary_is_not_truncated_by_a_large_covariance() -> 
     metadata = json.loads(cell)
     assert metadata["covariance_evidence"]["rank"] == 64
     assert metadata["covariance_evidence"]["names"] == list(names)
+
+
+def _partial_context():
+    context = evidence_context(available=True)
+    names = context.selected_uncertainty.correlation_names
+    covariance = CovarianceEvidence(
+        names, np.array([[0.0625, np.nan], [np.nan, np.nan]]), "gaussian_known_sigma", 1, (names[1],)
+    )
+    report = replace(
+        context.selected_uncertainty,
+        covariance_evidence=covariance,
+        parameter_sigma=np.array([0.25, np.nan]),
+        correlation_matrix=np.array([[1.0, np.nan], [np.nan, np.nan]]),
+    )
+    dataset = replace(context.dataset, last_valid_result=replace(context.result, uncertainty=report))
+    return replace(context, project=replace(context.project, datasets=(dataset,)), dataset=dataset)
+
+
+def test_partial_covariance_exports_measured_sigma_and_explicit_unknown():
+    context = _partial_context()
+    rows = list(csv.DictReader(io.StringIO(parameters_csv_bytes(context).decode())))
+    assert rows[0]["sigma"] == "0.25"
+    assert rows[1]["sigma"] == ""
+    assert rows[1]["sigma_unavailable_reason"] == "parameter unidentifiable in covariance subspace"
+    sheet = _workbook_frame(context, "Parameters")
+    assert sheet["sigma"].tolist() == [0.25, ""]
+    assert sheet["sigma_unavailable_reason"].tolist() == ["", rows[1]["sigma_unavailable_reason"]]
+
+
+@pytest.mark.parametrize("kind", ("json", "workbook", "orso"))
+def test_partial_covariance_metadata_is_strictly_serializable(kind):
+    metadata = _metadata(_partial_context(), kind)
+    json.dumps(metadata, allow_nan=False)
+    assert metadata["covariance_evidence"]["unidentifiable_names"] == ["instrument.background"]

@@ -48,6 +48,10 @@ def _should_continue_joint_search(results, decisions) -> bool:
     return not _joint_search_terminated(results) and any(decision.search_upgrade for decision in decisions)
 
 
+def _joint_winner_unavailable(results) -> bool:
+    return any(result.best_candidate is None or not result.best_candidate.valid for result in results)
+
+
 def _qualified_joint_refinement(
     prepared: tuple[PreparedDatasetFit, ...],
     prefits: tuple[AutomaticPreparedResult, ...],
@@ -108,7 +112,7 @@ def _qualified_joint_refinement(
     if len(joint_results) != len(joint_prepared):
         raise ValueError("automatic joint result batch size mismatch")
     material_rules = _material_only_rules(initial_rules)
-    if _joint_search_terminated(joint_results):
+    if _joint_search_terminated(joint_results) or _joint_winner_unavailable(joint_results):
         return joint_prepared, joint_results, decisions, material_rules
     if _joint_result_conflicts(
         joint_prepared,
@@ -259,7 +263,7 @@ def fit_automatic_joint_group(
         prefits,
         fit_group_id,
     )
-    isolation_reasons = _automatic_isolation_reasons(prefit_values)
+    isolation_reasons = _automatic_isolation_reasons(prefit_values, assess_automatic_quality)
     qualified_indices = tuple(index for index, reason in enumerate(isolation_reasons) if reason is None)
     if len(qualified_indices) < 2:
         return _insufficient_joint_results(

@@ -10,6 +10,29 @@ from xrr_fitter.evaluation import constraint_slack_system
 from xrr_fitter.model.fitting import FitEvaluationContext
 from xrr_fitter.model.parameters import ParameterDefinition
 
+ZERO_NUISANCE_NAMES = frozenset(
+    {
+        "instrument.background",
+        "instrument.relative_sigma",
+        "instrument.absolute_sigma_a_inv",
+        "instrument.sigma_theta_deg",
+        "instrument.footprint_spill_angle_deg",
+    }
+)
+
+
+def advisory_boundary_hits(problem, values, hits):
+    """Physical-zero nuisance limits are distinct from an exhausted upper range."""
+    eligible = ZERO_NUISANCE_NAMES.intersection(hits)
+    if not eligible:
+        return ()
+    fraction = problem.config.confidence.boundary_fraction
+    return tuple(
+        item.name
+        for item in problem.parameter_definitions
+        if item.name in eligible and item.lower == 0.0 < item.upper and values[item.name] <= fraction * item.upper
+    )
+
 
 def unit_boundary_hits(names: tuple[str, ...], unit: np.ndarray, fraction: float) -> tuple[str, ...]:
     return tuple(name for name, value in zip(names, unit, strict=True) if value <= fraction or value >= 1.0 - fraction)
@@ -33,11 +56,18 @@ def _resolved_background(unit: float, upper: float, floor: float, fraction: floa
 
 def _has_resolved_lower_scale(problem: FitEvaluationContext, definition: ParameterDefinition) -> bool:
     return (
-        problem.config.noise_model == "robust_log"
-        and definition.name == "instrument.background"
+        definition.name == "instrument.background"
         and definition.transform == "linear"
         and definition.lower == 0.0 < definition.upper
     )
+
+
+def _background_noise_floor(problem):
+    if problem.config.noise_model == "poisson":
+        return 1.0 / problem.data.normalization
+    if problem.config.noise_model == "gaussian":
+        return float(np.median(problem.data.intensity_sigma_normalized[problem.data.fit_mask]))
+    return problem.data.r_floor
 
 
 def _near_boundary(problem: FitEvaluationContext, index: int, unit: float, fraction: float) -> bool:
@@ -49,7 +79,7 @@ def _near_boundary(problem: FitEvaluationContext, index: int, unit: float, fract
     if _has_resolved_lower_scale(problem, definition):
         # The constant offset spans orders of magnitude above zero. Resolve its
         # lower boundary using the same additive floor as the robust-log residual.
-        return not _resolved_background(unit, definition.upper, problem.data.r_floor, fraction)
+        return not _resolved_background(unit, definition.upper, _background_noise_floor(problem), fraction)
     return True
 
 

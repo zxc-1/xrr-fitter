@@ -105,14 +105,15 @@ def test_resolved_robust_log_background_reports_covariance() -> None:
 def test_robust_log_background_reports_true_boundary(value, lower) -> None:
     report = _single_report(_background_problem(value, lower=lower))
     assert report.boundary_hits == (BACKGROUND,)
-    assert report.covariance_evidence.unavailable_reason == "boundary_solution"
+    reason = "no_identifiable_parameters" if lower == 0.0 and value < UPPER else "boundary_solution"
+    assert report.covariance_evidence.unavailable_reason == reason
 
 
 @pytest.mark.parametrize("mode", ("gaussian", "poisson"))
-def test_count_and_linear_noise_keep_linear_background_boundary(mode) -> None:
+def test_count_and_linear_noise_resolve_background_above_their_noise_floor(mode) -> None:
     report = _single_report(_background_problem(RESOLVED, mode=mode))
-    assert report.boundary_hits == (BACKGROUND,)
-    assert report.covariance_evidence.unavailable_reason == "boundary_solution"
+    assert report.boundary_hits == ()
+    assert report.covariance is not None
 
 
 def _joint_report(problem, unit):
@@ -136,7 +137,7 @@ def _joint_report(problem, unit):
     [
         ("robust_log", 1e-9, ()),
         ("robust_log", 1e-4, ("common-offset",)),
-        ("gaussian", 1e-9, ("common-offset",)),
+        ("gaussian", 1e-9, ()),
     ],
     ids=("resolved-in-both", "unresolved-in-one", "mixed-noise"),
 )
@@ -149,8 +150,10 @@ def test_shared_background_uses_all_owning_datasets(right_mode, right_floor, exp
     problem = compile_joint_problem(("left", "right"), members, (SharingRule("common-offset", (left, right)),))
     report = _joint_report(problem, np.array([RESOLVED / UPPER]))
     assert report.boundary_hits == expected_hits
-    assert (report.covariance_evidence.unavailable_reason == "boundary_solution") == bool(expected_hits)
-    assert (report.covariance is None) == bool(expected_hits)
+    # The shared background is measured by the first member even if the second
+    # member cannot resolve it against its own floor.
+    assert report.covariance_evidence.unavailable_reason is None
+    assert report.covariance is not None
 
 
 def test_joint_local_background_uses_its_own_noise_model() -> None:

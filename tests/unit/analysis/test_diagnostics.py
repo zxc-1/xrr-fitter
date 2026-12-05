@@ -103,6 +103,15 @@ def test_residual_acf_flags_two_significant_lags_but_not_white_noise() -> None:
     assert not module.residual_autocorrelation_flag(rng.normal(size=800))
 
 
+def test_independent_heteroscedastic_residuals_do_not_acquire_serial_correlation():
+    rng = np.random.default_rng(1281)
+    scales = np.geomspace(1e-5, 1.0, 600)
+    flagged = sum(_api().residual_autocorrelation_flag(rng.normal(size=600) * scales) for _ in range(200))
+    # A two-lag, three-sigma rule must not reject ordinary independent noise
+    # merely because most variance lies in a short low-count tail.
+    assert flagged <= 10
+
+
 def test_residual_acf_treats_repeated_finite_extremes_as_constant() -> None:
     module = _api()
 

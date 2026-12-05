@@ -17,9 +17,10 @@ from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.analysis import ConfidenceClass, FitResult
 from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus, DatasetAutomation
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting, SharingRule
+from xrr_fitter.model.provenance import fit_search_provenance_sha256
 from xrr_fitter.model.search import evaluation_budget_exhausted
 from xrr_fitter.services import fitting
-from xrr_fitter.services.fitting_phases import joint_execution
+from xrr_fitter.services.fitting_phases import joint_execution, joint_selection
 from xrr_fitter.services.fitting_phases.common import AutomaticPreparedResult, PreparedDatasetFit
 
 DATASET_IDS = ("left", "right")
@@ -66,6 +67,37 @@ def test_converged_joint_winner_can_be_trusted_with_same_small_budget():
     assert left.confidence is right.confidence is ConfidenceClass.TRUSTED
 
 
+def test_joint_budget_limit_with_converged_numerical_witness_is_an_advisory():
+    problem = _budget_case()
+    initial = encode_physical_vector(problem.problems[0], {"instrument.scale": 0.5})
+    searches = tuple(
+        _winner_stop(search, "max_nfev")
+        for search in run_joint_fit(JointFitRequest(problem, initial_unit_vector=initial))
+    )
+
+    results = fitting._analyze_joint_searches(problem, searches, ((), ()))
+
+    assert all(result.confidence is ConfidenceClass.TRUSTED for result in results)
+    assert all("optimizer_budget_exhausted_stable" in result.classification_evidence for result in results)
+
+
+def _winner_stop(search, reason):
+    winner = search.best_candidate
+    final = _stage_e(search)
+    candidates = tuple(
+        replace(item, stop_reason=reason) if item.candidate_id == winner.candidate_id else item
+        for item in search.candidates
+    )
+    stops = tuple(
+        reason if name == winner.candidate_id else stop
+        for name, stop in zip(final.candidate_ids, final.stop_reasons, strict=True)
+    )
+    summaries = tuple(
+        replace(item, stop_reasons=stops) if item.stage == "E" else item for item in search.stage_summaries
+    )
+    return replace(search, candidates=candidates, stage_summaries=summaries)
+
+
 def test_joint_analysis_rejects_misaligned_member_stop_evidence():
     problem = _budget_case()
     left, right = run_joint_fit(JointFitRequest(problem))
@@ -75,6 +107,76 @@ def test_joint_analysis_rejects_misaligned_member_stop_evidence():
 
     with pytest.raises(ValueError, match="Stage-E stop reasons are not aligned"):
         fitting._analyze_joint_searches(problem, (left, broken), ((), ()))
+
+
+def _rejected_final_candidate(search):
+    name = _stage_e(search).candidate_ids[-1]
+    candidates = tuple(
+        replace(item, valid=False, ranking_objective=None, stop_reason="local_objective_increased")
+        if item.candidate_id == name
+        else item
+        for item in search.candidates
+    )
+    final = _stage_e(search)
+    stops = (*final.stop_reasons[:-1], "local_objective_increased")
+    summaries = tuple(
+        replace(item, stop_reasons=stops) if item.stage == "E" else item for item in search.stage_summaries
+    )
+    best = next(i for i, item in enumerate(candidates) if item.candidate_id == final.candidate_ids[0])
+    return replace(search, candidates=candidates, stage_summaries=summaries, best_index=best)
+
+
+def test_joint_analysis_retains_expected_invalid_attempt_without_losing_valid_winner():
+    problem = _budget_case()
+    searches = tuple(_rejected_final_candidate(search) for search in run_joint_fit(JointFitRequest(problem)))
+    results = fitting._analyze_joint_searches(problem, searches, ((), ()))
+    for result in results:
+        assert result.best_candidate.valid
+        rejected = next(item for item in result.candidates if item.candidate_id == "E-3")
+        assert not rejected.valid
+        assert rejected.ranking_objective is None
+        assert rejected.stop_reason == "local_objective_increased"
+
+
+def test_joint_quality_preserves_analysis_evidence_when_all_final_attempts_are_invalid():
+    problem = _budget_case()
+    searches = tuple(
+        _reject_all_final_attempts(local, search)
+        for local, search in zip(problem.problems, run_joint_fit(JointFitRequest(problem)), strict=True)
+    )
+    results = fitting._analyze_joint_searches(problem, searches, ((), ()))
+    prepared = tuple(
+        _prepared_prefit(local, dataset_id, index).prepared
+        for index, (local, dataset_id) in enumerate(zip(problem.problems, DATASET_IDS, strict=True))
+    )
+
+    quality_results = joint_selection._local_quality_results(
+        prepared, searches, results, AnalysisRequest, run_analysis, None, None
+    )
+
+    assert quality_results == results
+    for item, result in zip(prepared, results, strict=True):
+        assert result.uncertainty.candidate_id is None
+        assert result.confidence is ConfidenceClass.UNTRUSTED
+        assert not assess_automatic_quality(item.problem, result).passed
+
+
+def _reject_all_final_attempts(problem, search):
+    final = _stage_e(search)
+    candidates = tuple(
+        replace(item, valid=False, ranking_objective=None, stop_reason="local_objective_increased")
+        if item.candidate_id in final.candidate_ids
+        else item
+        for item in search.candidates
+    )
+    summaries = tuple(
+        replace(item, stop_reasons=("local_objective_increased",) * len(final.candidate_ids))
+        if item.stage == "E"
+        else item
+        for item in search.stage_summaries
+    )
+    rejected = replace(search, candidates=candidates, stage_summaries=summaries, best_index=None)
+    return replace(rejected, provenance_sha256=fit_search_provenance_sha256(problem, rejected))
 
 
 def _prepared_prefit(problem, dataset_id, index):
@@ -146,6 +248,43 @@ def test_automatic_joint_spends_one_continuation_and_accounts_for_it(monkeypatch
     _assert_continuation_accounted(initial_batches[0][0], results[0])
     assert _stage_e(results[0]) == _stage_e(results[1])
     assert all(not decision.passed and decision.search_upgrade for decision in decisions)
+
+
+def test_automatic_joint_with_no_final_winner_returns_explicit_failed_quality(monkeypatch):
+    problem = _budget_case()
+    prefits = tuple(
+        _prepared_prefit(local, dataset_id, index)
+        for index, (local, dataset_id) in enumerate(zip(problem.problems, DATASET_IDS, strict=True))
+    )
+
+    def search(request, **kwargs):
+        return tuple(
+            _reject_all_final_attempts(local, result)
+            for local, result in zip(request.problem.problems, run_joint_fit(request, **kwargs), strict=True)
+        )
+
+    monkeypatch.setattr(joint_execution, "automatic_sharing_rules", lambda *_args, **_kwargs: (SHARING,))
+    _, results, decisions, _ = joint_execution._qualified_joint_refinement(
+        tuple(prefit.prepared for prefit in prefits),
+        prefits,
+        "test",
+        progress=None,
+        cancelled=None,
+        checkpoint=None,
+        compile_fit_problem=compile_fit_problem,
+        compile_joint_problem=compile_joint_problem,
+        consensus_joint_vector=consensus_joint_vector,
+        joint_fit_request=JointFitRequest,
+        run_joint_fit=search,
+        analysis_request=AnalysisRequest,
+        continue_joint_search=continue_joint_search,
+        run_analysis=run_analysis,
+        assess_automatic_quality=assess_automatic_quality,
+        analyze_joint_searches=fitting._analyze_joint_searches,
+    )
+
+    assert all(result.best_candidate is None for result in results)
+    assert all(decision.reasons == ("no valid candidate",) for decision in decisions)
 
 
 def _assert_continuation_accounted(initial, result):

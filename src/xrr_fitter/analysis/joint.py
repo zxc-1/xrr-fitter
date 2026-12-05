@@ -12,6 +12,7 @@ from xrr_fitter.analysis.boundaries import derived_joint_boundary_hits, joint_bo
 from xrr_fitter.analysis.classification import (
     classify_candidate_evidence_with_reasons,
     cluster_unit_vectors,
+    converged_numerical_witness,
 )
 from xrr_fitter.analysis.covariance import covariance_method, covariance_summary, joint_covariance
 from xrr_fitter.analysis.diagnostics import aggregate_residual_flag, build_residual_evidence
@@ -237,7 +238,7 @@ def analyze_joint_ensemble(
         diagnostics,
     )
     report = _uncertainty_report(ensemble, thresholds, point_evidence)
-    stop_evidence = _optimizer_stop_evidence(ensemble.identifiers, report.candidate_id, stop_reasons)
+    stop_evidence = _optimizer_stop_evidence(ensemble, report.candidate_id, stop_reasons)
     if ensemble.count == 0:
         return report, ConfidenceClass.UNTRUSTED, ("no_active_candidates",)
     report = _with_bootstrap(report, ensemble.vectors, ensemble.identifiers, bootstrap, bootstrap_owner)
@@ -262,19 +263,23 @@ def analyze_joint_ensemble(
         equivalent_cost_fraction=thresholds.equivalent_cost_fraction,
         equivalent_cost_floor=thresholds.equivalent_cost_floor,
     )
-    if stop_evidence:
+    if stop_evidence == ("optimizer_budget_exhausted",):
         return report, ConfidenceClass.UNTRUSTED, (*evidence, *stop_evidence)
-    return report, confidence, evidence
+    return report, confidence, (*evidence, *stop_evidence)
 
 
-def _optimizer_stop_evidence(candidate_ids, winner, stop_reasons) -> tuple[str, ...]:
+def _optimizer_stop_evidence(ensemble, winner, stop_reasons) -> tuple[str, ...]:
     if stop_reasons is None:
         return ()
-    if len(stop_reasons) != len(candidate_ids):
+    if len(stop_reasons) != len(ensemble.identifiers):
         raise ValueError("joint stop reasons must match the candidate axis")
-    if winner is not None and evaluation_budget_exhausted(stop_reasons[candidate_ids.index(winner)]):
-        return ("optimizer_budget_exhausted",)
-    return ()
+    if winner is None:
+        return ()
+    index = ensemble.identifiers.index(winner)
+    if not evaluation_budget_exhausted(stop_reasons[index]):
+        return ()
+    stable = converged_numerical_witness(ensemble.vectors, ensemble.costs, ensemble.validity, stop_reasons, index)
+    return ("optimizer_budget_exhausted_stable" if stable else "optimizer_budget_exhausted",)
 
 
 def _joint_residual_evidence(
