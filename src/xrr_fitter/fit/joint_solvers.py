@@ -89,7 +89,7 @@ def solve_joint(
     )
     result_unit = np.array(solved.x, dtype=float, copy=True)
     result_unit, evaluation, stop_reason = evaluated_solver_point(
-        solved, result_unit, partial(evaluate_joint_vector, problem)
+        solved, result_unit, partial(evaluate_joint_vector, problem), cancelled
     )
     tolerance = max(1e-12, 1e-8 * initial_evaluation.objective)
     objective_increased = bool(

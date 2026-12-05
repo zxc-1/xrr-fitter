@@ -103,18 +103,20 @@ def least_squares_stop_reason(result: OptimizeResult, *, objective_increased: bo
     return "local_objective_increased" if objective_increased else str(result.message)
 
 
-def evaluated_solver_point(result: OptimizeResult, unit: np.ndarray, evaluate: Callable):
+def evaluated_solver_point(result: OptimizeResult, unit: np.ndarray, evaluate: Callable, cancelled=None):
     """Undo TRF's strict-interior displacement only at converged active bounds.
 
     The exact bound must be feasible and improve the evaluated objective. Budget
     termination never receives this convergence-based correction.
     """
     evaluation = evaluate(unit)
+    _poll(cancelled)
     reason = least_squares_stop_reason(result)
     if result.status <= 0 or not np.any(result.active_mask):
         return unit, evaluation, reason
     projected = np.where(result.active_mask < 0, 0.0, np.where(result.active_mask > 0, 1.0, unit))
     corrected = evaluate(projected)
+    _poll(cancelled)
     if corrected.valid and (not evaluation.valid or corrected.objective < evaluation.objective):
         return projected, corrected, reason + ":active_bound_projection"
     return unit, evaluation, reason
@@ -179,7 +181,7 @@ def solve_local(
     )
     result_unit = _validated_unit(problem, optimized.x, "solver result")
     result_unit, evaluation, stop_reason = evaluated_solver_point(
-        optimized, result_unit, partial(evaluate_vector, problem)
+        optimized, result_unit, partial(evaluate_vector, problem), cancelled
     )
     tolerance = max(1e-12, 1e-8 * start_evaluation.objective)
     if start_evaluation.valid and (

@@ -131,7 +131,14 @@ def test_only_poisson_containing_local_objectives_disable_relative_cost_stop(
 
     def inspected_solver(_fun, start, **kwargs):
         captured.update(kwargs)
-        return SimpleNamespace(x=start, success=True, status=1, message="inspected solver options", nfev=1)
+        return SimpleNamespace(
+            x=start,
+            success=True,
+            status=1,
+            message="inspected solver options",
+            nfev=1,
+            active_mask=np.zeros_like(start),
+        )
 
     monkeypatch.setattr(local_search if kind == "single" else joint_solvers, "least_squares", inspected_solver)
     _solve(problem, kind, initial)

@@ -174,7 +174,8 @@ def test_cancel_during_last_local_solve_cannot_publish_a_completed_budget_round(
 
 @pytest.mark.parametrize(
     ("cancel_after", "completed_stages"),
-    [(2, ()), (3, ("B",)), (4, ("B", "C")), (8, ("B", "C", "D"))],
+    # One distinct locked start in B, then C/D and the four Stage-E seeds.
+    [(1, ()), (2, ("B",)), (3, ("B", "C")), (7, ("B", "C", "D"))],
 )
 def test_locked_stage_cancellation_keeps_only_previously_completed_checkpoints(
     monkeypatch, cancel_after, completed_stages

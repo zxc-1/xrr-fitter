@@ -146,7 +146,7 @@ def test_joint_solver_uses_the_shared_system_callbacks(monkeypatch) -> None:
     solved = module.solve_joint(problem, initial_joint_vector(problem), 5, None)
     assert len(calls) == solved.nfev
     assert solved.converged
-    assert solved.stop_reason == "`gtol` termination condition is satisfied."
+    assert solved.stop_reason == "`gtol` termination condition is satisfied.:active_bound_projection"
     assert all(
         value.model_normalized.size == member.data.fit_mask.size
         for member, value in zip(problem.problems, solved.evaluation.local_evaluations, strict=True)
