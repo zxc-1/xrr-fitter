@@ -22,13 +22,13 @@ def _joint_checkpoints(
     return tuple(value for value in values if value is not None)
 
 
-def _joint_final_ids(searches: tuple[object, ...]) -> tuple[str, ...]:
+def _joint_final_summary(searches: tuple[object, ...]):
     summaries = tuple(
         next(summary for summary in reversed(search.stage_summaries) if summary.stage == "E") for search in searches
     )
     if any(summary != summaries[0] for summary in summaries[1:]):
         raise ValueError("joint Stage-E history is not aligned")
-    return summaries[0].candidate_ids
+    return summaries[0]
 
 
 def _joint_candidate_maps(searches: tuple[object, ...]) -> tuple[dict[str, object], ...]:
@@ -50,6 +50,13 @@ def _joint_objectives(rows: tuple[tuple[object, ...], ...]) -> tuple[float, ...]
 
 def _joint_validity(rows: tuple[tuple[object, ...], ...]) -> tuple[bool, ...]:
     return tuple(all(candidate.valid for candidate in candidates) for candidates in rows)
+
+
+def _joint_stop_reasons(summary, rows: tuple[tuple[object, ...], ...]) -> tuple[str, ...]:
+    for reason, candidates in zip(summary.stop_reasons, rows, strict=True):
+        if any(candidate.stop_reason != reason for candidate in candidates):
+            raise ValueError("joint Stage-E stop reasons are not aligned")
+    return summary.stop_reasons
 
 
 def _joint_diagnostics(
@@ -142,7 +149,8 @@ def _analyze_joint_searches(
     incomplete = _incomplete_joint_results(searches)
     if incomplete is not None:
         return incomplete
-    candidate_ids = _joint_final_ids(searches)
+    final = _joint_final_summary(searches)
+    candidate_ids = final.candidate_ids
     candidate_maps = _joint_candidate_maps(searches)
     vectors = joint_candidate_vectors(
         problem,
@@ -158,6 +166,7 @@ def _analyze_joint_searches(
         objectives=_joint_objectives(aligned),
         valid=_joint_validity(aligned),
         diagnostics=_joint_diagnostics(aligned),
+        stop_reasons=_joint_stop_reasons(final, aligned),
         thresholds=problem.problems[0].config.confidence,
         point_evidence=lambda vector: joint_point_evidence(problem, vector),
         bootstrap=bootstrap,

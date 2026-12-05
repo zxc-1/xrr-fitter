@@ -6,12 +6,13 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from xrr_fitter.model.fitting import (
+    FitCandidate,
     FitEvaluationContext,
     FitSearchResult,
     FitStageSummary,
-    candidate_selection_objective,
 )
-from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
+from xrr_fitter.model.parameters import ParameterDefinition, ParameterFreedom, ParameterSetting
+from xrr_fitter.model.search import SearchEvidence
 
 from .base import _scale_prior
 from .common import CancellationProbe, PreparedDatasetFit
@@ -22,37 +23,9 @@ def _automatic_absorption_problem(
     names: tuple[str, ...],
     values: dict[str, float],
     *,
-    compile_fit_problem: Callable,
+    with_parameter_freedom: Callable,
 ) -> FitEvaluationContext:
-    released = frozenset(names)
-    settings = tuple(
-        (
-            ParameterSetting(
-                definition.name,
-                values.get(definition.name, definition.initial),
-                definition.lower,
-                definition.upper,
-                freedom=ParameterFreedom.from_locked(definition.locked if definition.constrained else False),
-            )
-            if definition.name in released or definition.constrained
-            else ParameterSetting(
-                definition.name,
-                values.get(definition.name, definition.initial),
-                values.get(definition.name, definition.initial),
-                values.get(definition.name, definition.initial),
-                freedom=ParameterFreedom.FIXED,
-            )
-        )
-        for definition in problem.parameter_definitions
-    )
-    return compile_fit_problem(
-        problem.data,
-        problem.structure,
-        problem.instrument,
-        problem.config,
-        settings,
-        problem.constraint_rules,
-    )
+    return with_parameter_freedom(problem, names, values, locked=False)
 
 
 def _fixed_absorption_problem(
@@ -60,27 +33,9 @@ def _fixed_absorption_problem(
     names: tuple[str, ...],
     values: dict[str, float],
     *,
-    compile_fit_problem: Callable,
+    with_parameter_freedom: Callable,
 ) -> FitEvaluationContext:
-    fixed = frozenset(names)
-    settings = tuple(
-        ParameterSetting(
-            definition.name,
-            values[definition.name] if definition.name in fixed else definition.initial,
-            definition.lower,
-            definition.upper,
-            freedom=ParameterFreedom.from_locked(definition.name in fixed or definition.locked),
-        )
-        for definition in problem.parameter_definitions
-    )
-    return compile_fit_problem(
-        problem.data,
-        problem.structure,
-        problem.instrument,
-        problem.config,
-        settings,
-        problem.constraint_rules,
-    )
+    return with_parameter_freedom(problem, names, values, locked=True)
 
 
 def _fixed_absorption_settings(
@@ -122,14 +77,12 @@ def _fixed_absorption_settings(
 
 def _candidate_for_problem(
     problem: FitEvaluationContext,
-    candidate,
-    unit,
+    candidate: FitCandidate,
     *,
     evaluate_vector: Callable,
     candidate_from_evaluation: Callable,
-    stop_reason: str | None = None,
-    nfev: int | None = None,
-):
+) -> FitCandidate:
+    unit = candidate.unit_vector
     evaluation = evaluate_vector(problem, unit)
     replacement = candidate_from_evaluation(
         problem,
@@ -137,9 +90,10 @@ def _candidate_for_problem(
         evaluation,
         candidate_id=candidate.candidate_id,
         seed_index=candidate.seed_index,
-        stop_reason=candidate.stop_reason if stop_reason is None else stop_reason,
-        nfev=candidate.nfev if nfev is None else nfev,
+        stop_reason="early_eliminated" if candidate.stop_reason == "early_eliminated" else "absorption_reevaluated",
+        nfev=candidate.nfev,
     )
+    replacement = replace(replacement, search_evidence=candidate.search_evidence)
     if candidate.ranking_objective is None:
         return replacement
     prior_cost = candidate.ranking_objective - candidate.objective
@@ -156,68 +110,94 @@ def _last_stage_e_index(summaries: tuple[FitStageSummary, ...]) -> int | None:
     )
 
 
-def _replacement_stage_e_summary(
-    summary: FitStageSummary,
-    candidates: tuple[object, ...],
-    *,
-    best_candidate_index: Callable,
-) -> FitStageSummary:
-    by_id = {candidate.candidate_id: candidate for candidate in candidates}
-    scoped = tuple(by_id[candidate_id] for candidate_id in summary.candidate_ids)
-    selectable = best_candidate_index(candidates, eligible_ids=summary.candidate_ids)
-    best_objective = float("inf") if selectable is None else candidate_selection_objective(candidates[selectable])
-    return FitStageSummary(
-        summary.stage,
-        summary.candidate_ids,
-        best_objective,
-        sum(candidate.nfev for candidate in scoped),
-        tuple(candidate.stop_reason for candidate in scoped),
-    )
-
-
-def _updated_stage_e_summaries(
+def _with_absorption_result(
+    problem: FitEvaluationContext,
     search: FitSearchResult,
-    candidates: tuple[object, ...],
+    candidates: tuple[FitCandidate, ...],
+    best_index: int,
     *,
-    best_candidate_index: Callable,
-) -> tuple[FitStageSummary, ...]:
+    fit_search_provenance_sha256: Callable,
+    summarize_search_stage: Callable,
+) -> FitSearchResult:
+    by_id = {candidate.candidate_id: candidate for candidate in candidates}
+    summaries = tuple(
+        summary if summary.stage == "A" else summarize_search_stage(summary, by_id)
+        for summary in search.stage_summaries
+    )
+    result = replace(
+        search,
+        parameter_definitions=problem.parameter_definitions,
+        candidates=candidates,
+        best_index=best_index,
+        stage_summaries=summaries,
+    )
+    return replace(result, provenance_sha256=fit_search_provenance_sha256(problem, result))
+
+
+def _absorption_evidence(
+    evidence: SearchEvidence, owner: str, seed: int, phase: str, round_index: int
+) -> SearchEvidence:
+    allocations = tuple(
+        replace(
+            allocation,
+            lineage_id=owner,
+            candidate_id=f"{owner}-absorption-{phase}-{round_index}-{allocation.candidate_id}",
+            round_index=round_index,
+        )
+        for allocation in evidence.budget_allocations
+    )
+    return replace(evidence, candidate_origin=owner, seed=seed, budget_allocations=allocations)
+
+
+def _record_absorption_refit(
+    search: FitSearchResult, owner: FitCandidate, trial: FitSearchResult, phase: str, master_seed: int
+) -> FitCandidate:
+    previous = owner.search_evidence
+    rounds = (allocation.round_index for evidence in previous for allocation in evidence.budget_allocations)
+    round_index = max(rounds, default=-1) + 1
+    seed = previous[-1].seed if previous else master_seed
     stage_index = _last_stage_e_index(search.stage_summaries)
-    if stage_index is None:
-        return search.stage_summaries
-    original = search.stage_summaries[stage_index]
-    replacement = _replacement_stage_e_summary(
-        original,
-        candidates,
-        best_candidate_index=best_candidate_index,
+    if not previous and stage_index is not None:
+        final_count = len(search.stage_summaries[stage_index].candidate_ids)
+        final_seeds = search.child_seeds[-final_count:]
+        if 0 <= owner.seed_index < len(final_seeds):
+            seed = final_seeds[owner.seed_index]
+    summary = trial.stage_summaries[-1]
+    evidence = tuple(
+        _absorption_evidence(item, owner.candidate_id, seed, phase, round_index) for item in summary.search_evidence
     )
-    return tuple(
-        replacement if index == stage_index else summary for index, summary in enumerate(search.stage_summaries)
-    )
+    return replace(owner, nfev=owner.nfev + summary.total_nfev, search_evidence=(*previous, *evidence))
 
 
-def _absorption_trial_starts(
-    active: tuple[str, ...],
-    baseline_values: dict[str, float],
-    definitions: dict[str, object],
-) -> tuple[dict[str, float], ...]:
-    return tuple({name: baseline_values[name]} for name in active) + tuple(
-        {name: min(2e-6, definitions[name].upper)} for name in active
-    )
+def _active_absorption_definitions(
+    prepared: PreparedDatasetFit,
+    names: tuple[str, ...],
+) -> dict[str, ParameterDefinition]:
+    explicit_locks = {setting.name for setting in prepared.updated_dataset.parameter_settings if setting.locked}
+    requested = set(names) - explicit_locks
+    return {
+        definition.name: definition
+        for definition in prepared.problem.parameter_definitions
+        if definition.name in requested
+        and definition.locked
+        and not definition.constrained
+        and definition.lower < definition.upper
+    }
 
 
 def _absorption_inputs(
-    problem: FitEvaluationContext,
+    prepared: PreparedDatasetFit,
     baseline,
     names: tuple[str, ...],
-) -> tuple[dict[str, float], dict[str, object], tuple[str, ...]] | None:
+) -> tuple[dict[str, float], tuple[str, ...]] | None:
     if baseline is None or not names:
         return None
     baseline_values = {value.name: value.value for value in baseline.parameters}
-    definitions = {definition.name: definition for definition in problem.parameter_definitions}
+    definitions = _active_absorption_definitions(prepared, names)
     active = tuple(name for name in names if name in definitions)
     if not active:
         return None
-    return baseline_values, definitions, active
+    return baseline_values, active
 
 
 def _absorption_gain_is_meaningful(problem, baseline, winner) -> bool:
@@ -229,73 +209,126 @@ def _absorption_gain_is_meaningful(problem, baseline, winner) -> bool:
     return baseline.objective - winner.objective > required
 
 
+def _verify_fixed_absorption(
+    problem: FitEvaluationContext,
+    search: FitSearchResult,
+    leader: FitCandidate,
+    *,
+    refit_from_physical_values: Callable,
+    cancelled: CancellationProbe | None,
+) -> FitCandidate:
+    result = refit_from_physical_values(
+        problem,
+        ({value.name: value.value for value in leader.parameters},),
+        max_nfev=problem.config.budget.local_min_nfev,
+        cancelled=cancelled,
+    )
+    recorded = _record_absorption_refit(search, leader, result, "fixed", problem.config.master_seed)
+    solved = result.candidates[0]
+    if not solved.valid or solved.objective > leader.objective:
+        raw_stop = recorded.search_evidence[-1].stop_reason
+        return replace(recorded, stop_reason=f"local_objective_increased:{raw_stop}")
+    ranking = leader.ranking_objective
+    if ranking is not None:
+        ranking += solved.objective - leader.objective
+    return replace(
+        solved,
+        candidate_id=leader.candidate_id,
+        seed_index=leader.seed_index,
+        ranking_objective=ranking,
+        nfev=recorded.nfev,
+        search_evidence=recorded.search_evidence,
+    )
+
+
 def _accepted_absorption_result(
     problem: FitEvaluationContext,
     search: FitSearchResult,
-    baseline,
+    recorded_baseline: FitCandidate,
     active: tuple[str, ...],
-    winner,
+    winner: FitCandidate,
     *,
-    compile_fit_problem: Callable,
+    cancelled: CancellationProbe | None,
+    refit_from_physical_values: Callable,
+    with_parameter_freedom: Callable,
     candidate_from_physical_values: Callable,
     evaluate_vector: Callable,
     candidate_from_evaluation: Callable,
     best_candidate_index: Callable,
     fit_search_provenance_sha256: Callable,
+    summarize_search_stage: Callable,
 ) -> tuple[FitEvaluationContext, FitSearchResult, dict[str, float]] | None:
     winner_values = {value.name: value.value for value in winner.parameters}
     accepted_problem = _fixed_absorption_problem(
         problem,
         active,
         winner_values,
-        compile_fit_problem=compile_fit_problem,
+        with_parameter_freedom=with_parameter_freedom,
     )
     replacement = candidate_from_physical_values(
         accepted_problem,
         winner_values,
-        baseline,
-        stop_reason=winner.stop_reason,
-        nfev=baseline.nfev + winner.nfev,
+        recorded_baseline,
+        stop_reason="absorption_reevaluated",
     )
+    replacement = replace(replacement, search_evidence=recorded_baseline.search_evidence)
     if not replacement.valid:
         return None
     candidates = tuple(
         replacement
-        if candidate.candidate_id == baseline.candidate_id
+        if candidate.candidate_id == recorded_baseline.candidate_id
         else _candidate_for_problem(
             accepted_problem,
             candidate,
-            candidate.unit_vector,
             evaluate_vector=evaluate_vector,
             candidate_from_evaluation=candidate_from_evaluation,
         )
         for candidate in search.candidates
     )
-    eligible_ids = next(
-        (summary.candidate_ids for summary in reversed(search.stage_summaries) if summary.stage in {"E", "stage-e"}),
-        None,
-    )
+    stage_index = _last_stage_e_index(search.stage_summaries)
+    eligible_ids = search.stage_summaries[stage_index].candidate_ids if stage_index is not None else None
     best_index = best_candidate_index(candidates, eligible_ids=eligible_ids)
-    result = FitSearchResult(
-        parameter_definitions=accepted_problem.parameter_definitions,
-        candidates=candidates,
-        best_index=best_index,
-        warnings=search.warnings,
-        child_seeds=search.child_seeds,
-        stage_summaries=_updated_stage_e_summaries(
-            search,
-            candidates,
-            best_candidate_index=best_candidate_index,
-        ),
-        region_labels=search.region_labels,
-        region_weights=search.region_weights,
-        skipped_stages=search.skipped_stages,
+    if best_index is None or not _absorption_gain_is_meaningful(problem, recorded_baseline, candidates[best_index]):
+        return None
+    # Verification can only improve the leading point, so no unverified
+    # candidate can overtake it after the fixed-model solve.
+    leader = candidates[best_index]
+    verified = _verify_fixed_absorption(
+        accepted_problem,
+        search,
+        leader,
+        refit_from_physical_values=refit_from_physical_values,
+        cancelled=cancelled,
     )
-    result = replace(
-        result,
-        provenance_sha256=fit_search_provenance_sha256(accepted_problem, result),
+    result = _with_absorption_result(
+        accepted_problem,
+        search,
+        (*candidates[:best_index], verified, *candidates[best_index + 1 :]),
+        best_index,
+        fit_search_provenance_sha256=fit_search_provenance_sha256,
+        summarize_search_stage=summarize_search_stage,
     )
     return accepted_problem, result, winner_values
+
+
+def _rejected_absorption_result(
+    problem: FitEvaluationContext,
+    search: FitSearchResult,
+    recorded_baseline: FitCandidate,
+    *,
+    fit_search_provenance_sha256: Callable,
+    summarize_search_stage: Callable,
+) -> FitSearchResult:
+    index = search.best_index
+    candidates = (*search.candidates[:index], recorded_baseline, *search.candidates[index + 1 :])
+    return _with_absorption_result(
+        problem,
+        search,
+        candidates,
+        index,
+        fit_search_provenance_sha256=fit_search_provenance_sha256,
+        summarize_search_stage=summarize_search_stage,
+    )
 
 
 def _automatic_absorption_search(
@@ -304,52 +337,65 @@ def _automatic_absorption_search(
     names: tuple[str, ...],
     *,
     cancelled: CancellationProbe | None,
-    compile_fit_problem: Callable,
+    with_parameter_freedom: Callable,
+    absorption_trial_starts: Callable,
     refit_from_physical_values: Callable,
     candidate_from_physical_values: Callable,
     evaluate_vector: Callable,
     candidate_from_evaluation: Callable,
     best_candidate_index: Callable,
     fit_search_provenance_sha256: Callable,
+    summarize_search_stage: Callable,
 ) -> tuple[PreparedDatasetFit, FitSearchResult]:
     problem = prepared.problem
     baseline = search.best_candidate
-    inputs = _absorption_inputs(problem, baseline, names)
+    inputs = _absorption_inputs(prepared, baseline, names)
     if inputs is None:
         return prepared, search
-    baseline_values, definitions, active = inputs
+    baseline_values, active = inputs
     trial_problem = _automatic_absorption_problem(
         problem,
         active,
         baseline_values,
-        compile_fit_problem=compile_fit_problem,
+        with_parameter_freedom=with_parameter_freedom,
     )
+    starts, warnings = absorption_trial_starts(trial_problem, baseline_values, active)
+    if warnings:
+        search = replace(search, warnings=(*search.warnings, *warnings))
     trial = refit_from_physical_values(
         trial_problem,
-        _absorption_trial_starts(active, baseline_values, definitions),
+        starts,
         max_nfev=problem.config.budget.local_min_nfev,
         cancelled=cancelled,
     )
+    recorded = _record_absorption_refit(search, baseline, trial, "trial", problem.config.master_seed)
     winner = trial.best_candidate
-    if winner is None or not winner.valid:
-        return prepared, search
-    if not _absorption_gain_is_meaningful(problem, baseline, winner):
-        return prepared, search
-    accepted = _accepted_absorption_result(
-        problem,
-        search,
-        baseline,
-        active,
-        winner,
-        compile_fit_problem=compile_fit_problem,
-        candidate_from_physical_values=candidate_from_physical_values,
-        evaluate_vector=evaluate_vector,
-        candidate_from_evaluation=candidate_from_evaluation,
-        best_candidate_index=best_candidate_index,
-        fit_search_provenance_sha256=fit_search_provenance_sha256,
-    )
+    accepted = None
+    if winner is not None and _absorption_gain_is_meaningful(problem, baseline, winner):
+        accepted = _accepted_absorption_result(
+            problem,
+            search,
+            recorded,
+            active,
+            winner,
+            cancelled=cancelled,
+            refit_from_physical_values=refit_from_physical_values,
+            with_parameter_freedom=with_parameter_freedom,
+            candidate_from_physical_values=candidate_from_physical_values,
+            evaluate_vector=evaluate_vector,
+            candidate_from_evaluation=candidate_from_evaluation,
+            best_candidate_index=best_candidate_index,
+            fit_search_provenance_sha256=fit_search_provenance_sha256,
+            summarize_search_stage=summarize_search_stage,
+        )
     if accepted is None:
-        return prepared, search
+        return prepared, _rejected_absorption_result(
+            problem,
+            search,
+            recorded,
+            fit_search_provenance_sha256=fit_search_provenance_sha256,
+            summarize_search_stage=summarize_search_stage,
+        )
     accepted_problem, result, winner_values = accepted
     updated_dataset = replace(
         prepared.updated_dataset,
@@ -367,4 +413,5 @@ def _automatic_absorption_search(
         prepared,
         updated_dataset=updated_dataset,
         problem=accepted_problem,
+        accepted_absorption_names=active,
     ), result

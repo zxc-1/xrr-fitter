@@ -59,5 +59,6 @@ def test_automatic_isolation_does_not_retry_a_skipped_prefit() -> None:
 def test_skipped_joint_results_do_not_supply_material_values_to_other_datasets() -> None:
     prepared = (_prepared("left", 0), _prepared("right", 1))
     rules = automatic_sharing_rules(prepared, FIT_GROUP_ID, share_roughness=False)
-    results = tuple(_skipped_result(_fit_result(item, 1.0)) for item in prepared)
-    assert _accepted_material_values(prepared, results, rules) == {}
+    prefits = tuple(_prefit(item, 1.0) for item in prepared)
+    results = tuple(replace(prefit, fit_result=_skipped_result(prefit.fit_result)) for prefit in prefits)
+    assert _accepted_material_values(results, rules) == {}

@@ -33,6 +33,7 @@ def _result(
     diagnostics=(),
     evidence=(),
     prior_conflicts=(),
+    stop_reason="converged",
 ):
     uncertainty = SimpleNamespace(
         boundary_hits=boundaries,
@@ -42,7 +43,7 @@ def _result(
         diagnostics=diagnostics,
         prior_conflicts=prior_conflicts,
     )
-    candidate = SimpleNamespace(valid=True, objective=0.01, stop_reason="converged")
+    candidate = SimpleNamespace(valid=True, objective=0.01, stop_reason=stop_reason)
     return SimpleNamespace(
         best_candidate=candidate,
         uncertainty=uncertainty,
@@ -56,6 +57,27 @@ def test_clean_fast_evidence_passes_without_profiles() -> None:
     assert decision.passed is True
     assert decision.profile_names == ()
     assert decision.search_upgrade is False
+
+
+@pytest.mark.parametrize(
+    "stop_reason",
+    (
+        "max_nfev",
+        "local_objective_increased:max_nfev",
+        "profile_basin_rescue:component.0.thickness_a:seed-0:max_nfev",
+        "The maximum number of function evaluations is exceeded.",
+    ),
+)
+def test_budget_exhaustion_requests_search_recovery_and_quality_review(stop_reason: str) -> None:
+    decision = assess_automatic_quality(
+        _problem(("component.0.thickness_a",)),
+        _result(stop_reason=stop_reason),
+    )
+
+    assert decision.passed is False
+    assert decision.search_upgrade is True
+    assert decision.reasons == ("optimizer evaluation budget exhausted",)
+    assert decision.profile_names == ()
 
 
 def test_prior_conflicts_are_informational_for_automatic_quality() -> None:

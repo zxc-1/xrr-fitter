@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 from xrr_fitter.model.analysis import ConfidenceClass, FitResult
-from xrr_fitter.model.fitting import FitCheckpoint, FitSearchResult
+from xrr_fitter.model.fitting import FitCheckpoint, FitEvaluationContext, FitSearchResult
 from xrr_fitter.model.provenance import residual_owner_sha256
+from xrr_fitter.model.search import evaluation_budget_exhausted
 from xrr_fitter.services.parallel import OrderedTaskRunner
 
 from .common import (
@@ -116,10 +118,14 @@ def _automatic_profile_recovery(
     task_runner: Callable,
     recover_profile_basin: Callable,
     continue_profile_basin: Callable,
+    continue_local_search: Callable,
 ) -> FitSearchResult:
     candidate = search.best_candidate
     if candidate is None or search.terminated_early:
         return search
+    if evaluation_budget_exhausted(candidate.stop_reason):
+        search = continue_local_search(prepared.problem, search, cancelled=cancelled)
+        candidate = search.best_candidate
     decision = recover_profile_basin(
         prepared.problem,
         candidate,
@@ -152,6 +158,7 @@ def fit_automatic_prepared_dataset(
     assess_automatic_quality: Callable,
     automatic_profile_recovery: Callable,
     automatic_absorption_search: Callable,
+    completed_search_checkpoint: Callable[[FitEvaluationContext, FitSearchResult], FitCheckpoint],
     task_runner_factory: Callable = OrderedTaskRunner,
 ) -> AutomaticPreparedResult:
     """Run the bounded automatic search, quality gates, and final report."""
@@ -173,6 +180,7 @@ def fit_automatic_prepared_dataset(
         failure = _automatic_failure_result(prepared, search)
         if failure is not None:
             return failure
+        original_search = search
         fast_result = _automatic_fast_analysis(
             prepared,
             search,
@@ -224,6 +232,11 @@ def fit_automatic_prepared_dataset(
                     previous_result=fast_result,
                 )
                 decision = assess_automatic_quality(prepared.problem, fast_result)
+        if search is not original_search and search.stage_summaries[-1].stage == "E":
+            recovered_checkpoint = completed_search_checkpoint(prepared.problem, search)
+            prepared = replace(
+                prepared, updated_dataset=replace(prepared.updated_dataset, checkpoint=recovered_checkpoint)
+            )
         final_result = run_analysis(
             analysis_request(
                 prepared.dataset_id,

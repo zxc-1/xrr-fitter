@@ -31,6 +31,7 @@ from xrr_fitter.services.materials import automatic_structure
 FIT_GROUP_ID = "fit-group-17"
 LAYERS = ("Zr", "Zr", "CrSiC", "CrSiC")
 DIRECT_INDICES = (2, 3)
+IMAGINARY_NAMES = ("component.2.sld_imag_a2", "component.3.sld_imag_a2")
 
 
 def _prepared(
@@ -184,7 +185,7 @@ def _passing_local_analysis(*_args, **_kwargs):
 
 
 def _passing_quality(*_args):
-    return SimpleNamespace(passed=True, reasons=())
+    return SimpleNamespace(passed=True, reasons=(), search_upgrade=False)
 
 
 def _unexpected_capability(*_args, **_kwargs):
@@ -248,6 +249,7 @@ def _fit_joint_group(
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
         run_joint_fit=run_joint_fit,
+        continue_joint_search=_unexpected_capability,
         analysis_request=_analysis_request,
         run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
@@ -360,7 +362,10 @@ def test_absorption_sharing_requires_release_evidence_for_every_occurrence() -> 
 
 
 def test_absorption_sharing_unlocks_evidence_released_coordinates_for_joint_fit() -> None:
-    prepared = (_prepared("left", 0), _prepared("right", 1))
+    prepared = tuple(
+        replace(_prepared(dataset_id, index), accepted_absorption_names=IMAGINARY_NAMES)
+        for index, dataset_id in enumerate(("left", "right"))
+    )
 
     rules = sharing.automatic_sharing_rules(
         prepared,
@@ -389,6 +394,15 @@ def test_absorption_sharing_unlocks_evidence_released_coordinates_for_joint_fit(
         ParameterReference("right", "component.3.sld_imag_a2"),
     )
     assert joint.global_variables
+
+
+def test_fixed_absorption_settings_do_not_authorize_sharing() -> None:
+    left = replace(_prepared("left", 0), accepted_absorption_names=IMAGINARY_NAMES)
+    prepared = (left, _prepared("right", 1))
+
+    rules = sharing.automatic_sharing_rules(prepared, FIT_GROUP_ID, share_roughness=False)
+
+    assert all("sld_imag_a2" not in rule.sharing_key for rule in rules)
 
 
 def test_joint_conflict_releases_roughness_once_and_restarts_from_projection() -> None:
@@ -479,21 +493,25 @@ def test_joint_projection_uses_dataset_local_quality_for_release_and_status() ->
         (
             SimpleNamespace(
                 passed=True,
+                search_upgrade=False,
                 reasons=(),
                 systematic_residual=False,
             ),
             SimpleNamespace(
                 passed=False,
+                search_upgrade=False,
                 reasons=("systematic residual",),
                 systematic_residual=True,
             ),
             SimpleNamespace(
                 passed=True,
+                search_upgrade=False,
                 reasons=(),
                 systematic_residual=False,
             ),
             SimpleNamespace(
                 passed=False,
+                search_upgrade=False,
                 reasons=("systematic residual",),
                 systematic_residual=True,
             ),

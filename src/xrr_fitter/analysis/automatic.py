@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from xrr_fitter.model.search import evaluation_budget_exhausted
+
 SEARCH_UPGRADE_EVIDENCE = frozenset(
     {
         "distinct_equivalent_clusters",
@@ -85,8 +87,8 @@ def _absorption_names(
     )
 
 
-def _search_upgrade(best: object, evidence: tuple[str, ...]) -> bool:
-    return any(code in SEARCH_UPGRADE_EVIDENCE for code in evidence) or best.stop_reason == "max_nfev"
+def _search_upgrade(evidence: tuple[str, ...], budget_exhausted: bool) -> bool:
+    return budget_exhausted or any(code in SEARCH_UPGRADE_EVIDENCE for code in evidence)
 
 
 def assess_automatic_quality(
@@ -121,9 +123,12 @@ def assess_automatic_quality(
         report,
         evidence,
     )
+    budget_exhausted = evaluation_budget_exhausted(best.stop_reason)
+    if budget_exhausted:
+        reasons.append("optimizer evaluation budget exhausted")
     return AutomaticQualityDecision(
         not reasons,
-        _search_upgrade(best, evidence),
+        _search_upgrade(evidence, budget_exhausted),
         absorption,
         profiles,
         tuple(reasons),

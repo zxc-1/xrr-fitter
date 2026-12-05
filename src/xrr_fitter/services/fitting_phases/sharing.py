@@ -37,7 +37,7 @@ def _collect_material_sharing(
     imag_sld: dict[str, list[tuple[ParameterReference | None, bool]]],
 ) -> None:
     free_names = {coordinate.name for coordinate in prepared.problem.variables}
-    explicit = {setting.name for setting in prepared.updated_dataset.parameter_settings}
+    shareable_absorption = free_names.union(prepared.accepted_absorption_names)
     for path, material in _automatic_material_occurrences(prepared):
         if material.sld_override_a2 is None:
             name = f"{path}.density_scale"
@@ -51,7 +51,7 @@ def _collect_material_sharing(
         imag_sld.setdefault(material.name, []).append(
             (
                 ParameterReference(prepared.dataset_id, imag_name),
-                imag_name in explicit,
+                imag_name in shareable_absorption,
             )
         )
 
@@ -98,6 +98,18 @@ def _absorption_sharing_rules(
     return tuple(rules)
 
 
+def _compatible_automatic_rules(
+    prepared: tuple[PreparedDatasetFit, ...], rules: tuple[SharingRule, ...]
+) -> tuple[SharingRule, ...]:
+    bounds = {
+        ParameterReference(item.dataset_id, definition.name): (definition.lower, definition.upper)
+        for item in prepared
+        for definition in item.problem.parameter_definitions
+    }
+    # Keep independent coordinates when the automatic tie would alter either hard interval.
+    return tuple(rule for rule in rules if len({bounds[member] for member in rule.members}) == 1)
+
+
 def automatic_sharing_rules(
     prepared: tuple[PreparedDatasetFit, ...],
     fit_group_id: str,
@@ -120,9 +132,10 @@ def automatic_sharing_rules(
         if share_roughness:
             _collect_roughness_sharing(item, roughness)
 
-    return (
+    rules = (
         *_group_sharing_rules(fit_group_id, "density_scale", density),
         *_group_sharing_rules(fit_group_id, "sld_real_a2", real_sld),
         *_absorption_sharing_rules(fit_group_id, imag_sld),
         *_group_sharing_rules(fit_group_id, "roughness_a", roughness),
     )
+    return _compatible_automatic_rules(values, rules)

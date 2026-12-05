@@ -10,8 +10,8 @@ from statistics import median
 from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus
 from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
-from xrr_fitter.model.fitting import FitCheckpoint
-from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting, SharingRule
+from xrr_fitter.model.fitting import FitCheckpoint, FitSearchResult
+from xrr_fitter.model.parameters import ParameterDefinition, ParameterFreedom, ParameterSetting, SharingRule
 from xrr_fitter.model.progress import search_terminated_early
 
 from .base import _scale_prior
@@ -151,17 +151,14 @@ def _unlocked_joint_prepared(
         best = prefit.fit_result.best_candidate
         if best is None or not best.valid:
             raise ValueError(f"joint prefit candidate is invalid: {item.dataset_id}")
-        physical = {parameter.name: parameter.value for parameter in best.parameters}
-        definitions = {definition.name: definition for definition in item.problem.parameter_definitions}
+        shared = frozenset(names_by_dataset.get(item.dataset_id, ()))
+        accepted_shared = shared.intersection(item.accepted_absorption_names)
+        # A joint consensus supplies the numerical start separately. The only
+        # declaration update is releasing fixed absorption into its shared fit.
         replacements = {
-            name: ParameterSetting(
-                name,
-                physical[name],
-                definitions[name].lower,
-                definitions[name].upper,
-                freedom=ParameterFreedom.FREE,
-            )
-            for name in names_by_dataset.get(item.dataset_id, ())
+            setting.name: replace(setting, freedom=ParameterFreedom.FREE)
+            for setting in item.updated_dataset.parameter_settings
+            if setting.name in accepted_shared and setting.locked
         }
         values.append(
             _recompiled_automatic_prepared(
@@ -256,6 +253,7 @@ def _run_automatic_joint_refinement(
     analyze_joint_searches: Callable,
 ) -> tuple[
     object,
+    tuple[FitSearchResult, ...],
     tuple[FitResult, ...],
     tuple[FitResult, ...],
     tuple[object, ...],
@@ -272,6 +270,35 @@ def _run_automatic_joint_refinement(
         progress=progress,
         checkpoint=checkpoint,
     )
+    return (
+        problem,
+        searches,
+        *_assess_automatic_joint_refinement(
+            prepared,
+            problem,
+            searches,
+            cancelled=cancelled,
+            progress=progress,
+            analysis_request=analysis_request,
+            run_analysis=run_analysis,
+            assess_automatic_quality=assess_automatic_quality,
+            analyze_joint_searches=analyze_joint_searches,
+        ),
+    )
+
+
+def _assess_automatic_joint_refinement(
+    prepared,
+    problem,
+    searches,
+    *,
+    cancelled,
+    progress,
+    analysis_request,
+    run_analysis,
+    assess_automatic_quality,
+    analyze_joint_searches,
+):
     joint_results = analyze_joint_searches(
         problem,
         searches,
@@ -291,7 +318,7 @@ def _run_automatic_joint_refinement(
     decisions = tuple(
         assess_automatic_quality(item.problem, result) for item, result in zip(prepared, local_results, strict=True)
     )
-    return problem, joint_results, local_results, decisions
+    return joint_results, local_results, decisions
 
 
 def _joint_result_conflicts(
@@ -346,26 +373,59 @@ def _material_name_by_path(
 
 
 def _accepted_material_values(
-    prepared: tuple[PreparedDatasetFit, ...],
-    results: tuple[FitResult, ...],
+    results: tuple[AutomaticPreparedResult, ...],
     material_rules: tuple[SharingRule, ...],
 ) -> dict[tuple[str, str], float]:
-    results_by_id = {item.dataset_id: result for item, result in zip(prepared, results, strict=True)}
-    paths_by_id = {item.dataset_id: _material_name_by_path(item) for item in prepared}
+    donors = {result.prepared.dataset_id: result for result in results if _qualified_material_donor(result)}
     values = {}
     for rule in material_rules:
+        if any(member.dataset_id not in donors for member in rule.members):
+            continue
         member = rule.members[0]
-        result = results_by_id[member.dataset_id]
-        if search_terminated_early(result.skipped_stages):
-            continue
-        best = result.best_candidate
-        if best is None or not best.valid:
-            continue
-        parameter = next(value for value in best.parameters if value.name == member.parameter_name)
+        donor = donors[member.dataset_id]
+        parameter = next(
+            value for value in donor.fit_result.best_candidate.parameters if value.name == member.parameter_name
+        )
         path, family = member.parameter_name.rsplit(".", 1)
-        material_name = paths_by_id[member.dataset_id][path]
+        material_name = _material_name_by_path(donor.prepared)[path]
         values[(material_name, family)] = parameter.value
     return values
+
+
+def _qualified_material_donor(donor: AutomaticPreparedResult) -> bool:
+    result = donor.fit_result
+    best = result.best_candidate
+    return donor.passed and best is not None and best.valid and not search_terminated_early(result.skipped_stages)
+
+
+def _compatible_material_lock(
+    definition: ParameterDefinition, setting: ParameterSetting | None, value: float
+) -> ParameterSetting | None:
+    if definition.constrained or not definition.lower <= value <= definition.upper:
+        return None
+    if setting is None:
+        return ParameterSetting(definition.name, value, definition.lower, definition.upper, ParameterFreedom.FIXED)
+    if setting.freedom is not ParameterFreedom.FREE or not setting.lower <= value <= setting.upper:
+        return None
+    return replace(setting, initial=value, freedom=ParameterFreedom.FIXED)
+
+
+def _isolated_material_locks(
+    prepared: PreparedDatasetFit, material_values: dict[tuple[str, str], float]
+) -> dict[str, ParameterSetting]:
+    definitions = {definition.name: definition for definition in prepared.problem.parameter_definitions}
+    declared = {setting.name: setting for setting in prepared.updated_dataset.parameter_settings}
+    replacements = {}
+    for path, material in _automatic_material_occurrences(prepared):
+        for family in ("density_scale", "sld_real_a2", "sld_imag_a2"):
+            value = material_values.get((material.name, family))
+            name = f"{path}.{family}"
+            if value is None or name not in definitions:
+                continue
+            lock = _compatible_material_lock(definitions[name], declared.get(name), value)
+            if lock is not None:
+                replacements[name] = lock
+    return replacements
 
 
 def _locked_material_prepared(
@@ -380,22 +440,9 @@ def _locked_material_prepared(
         AutomaticRole.ISOLATED_RETRY,
         reason,
     )
-    definitions = {definition.name: definition for definition in isolated.problem.parameter_definitions}
-    replacements = {}
-    for path, material in _automatic_material_occurrences(isolated):
-        for family in ("density_scale", "sld_real_a2", "sld_imag_a2"):
-            key = (material.name, family)
-            name = f"{path}.{family}"
-            if key not in material_values or name not in definitions:
-                continue
-            definition = definitions[name]
-            replacements[name] = ParameterSetting(
-                name,
-                material_values[key],
-                definition.lower,
-                definition.upper,
-                freedom=ParameterFreedom.FIXED,
-            )
+    replacements = _isolated_material_locks(isolated, material_values)
+    if not replacements:
+        return replace(isolated, updated_dataset=replace(isolated.updated_dataset, checkpoint=None))
     return _recompiled_automatic_prepared(
         isolated,
         _merged_settings(isolated, replacements),

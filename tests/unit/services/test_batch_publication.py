@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from tests.support.model_cases import dataset_project, final_fit_result
 
+from xrr_fitter.model.fitting import FitCheckpoint, FitStageSummary
 from xrr_fitter.model.parameters import ParameterDefinition, ParameterFreedom, ParameterSetting
 
 
@@ -52,11 +53,48 @@ def test_publication_has_one_owner_used_by_batch():
     assert batch._replay_checkpoints is publication._replay_checkpoints
 
 
-@pytest.mark.parametrize("locked,freedom", [(False, ParameterFreedom.FREE), (True, ParameterFreedom.FIXED)])
-def test_winner_settings_persist_parameter_freedom(locked, freedom):
-    definition = ParameterDefinition("scale", "Scale", "", "scale", 0.75, 0.5, 1.5, "linear", locked)
+def test_publication_keeps_intentional_prepared_lock_and_clears_old_checkpoint():
+    definition = ParameterDefinition("scale", "Scale", "", "scale", 0.75, 0.5, 1.5, "linear", False)
     fitted = replace(final_fit_result(), parameter_definitions=(definition,))
+    original = replace(
+        dataset_project("sample"),
+        parameter_settings=(ParameterSetting("scale", 0.75, 0.5, 1.5, ParameterFreedom.RANGE_ONLY),),
+    )
+    checkpoint = FitCheckpoint("a" * 64, "b" * 64, "c" * 64, "E", fitted.candidates, (101,))
+    current = replace(original, checkpoint=checkpoint)
+    locked = ParameterSetting("component.0.density_scale", 1.0, 0.5, 1.1, ParameterFreedom.FIXED)
+    prepared = replace(original, parameter_settings=(*original.parameter_settings, locked))
+    result = SimpleNamespace(
+        prepared=SimpleNamespace(updated_dataset=prepared), fit_result=fitted, passed=True, reason=None
+    )
 
-    settings = _publication()._winner_settings((), fitted)
+    updated, _ = _publication()._automatic_result_dataset(
+        current, SimpleNamespace(updated_dataset=original), result, refining=False
+    )
 
-    assert settings == (ParameterSetting("scale", 1.0, 0.5, 1.5, freedom=freedom),)
+    assert updated.parameter_settings == prepared.parameter_settings
+    assert updated.checkpoint is None
+    assert updated.last_valid_result is fitted
+
+
+@pytest.mark.parametrize(
+    "checkpoint_changes",
+    [
+        {"joint_layout_fingerprint": "d" * 64},
+        {"stage_summaries": (FitStageSummary("E", ("candidate-0",), 2.0, 6, ("converged",)),)},
+    ],
+    ids=["joint-layout", "stale-search-history"],
+)
+def test_publication_drops_incompatible_resume_checkpoint(checkpoint_changes):
+    fitted = final_fit_result()
+    checkpoint = FitCheckpoint("a" * 64, "b" * 64, "c" * 64, "E", fitted.candidates, (101,), **checkpoint_changes)
+    original = dataset_project("sample")
+    prepared = SimpleNamespace(updated_dataset=original)
+    result = SimpleNamespace(prepared=prepared, fit_result=fitted, passed=True, reason=None)
+
+    updated, _ = _publication()._automatic_result_dataset(
+        replace(original, checkpoint=checkpoint), prepared, result, refining=False
+    )
+
+    assert updated.checkpoint is None
+    assert updated.last_valid_result is fitted

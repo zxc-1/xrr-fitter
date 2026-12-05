@@ -29,8 +29,11 @@ from xrr_fitter.analysis.report import AnalysisRequest, uncertainty_seed
 from xrr_fitter.analysis.report import run_analysis as _run_analysis
 from xrr_fitter.analysis.residual_calibration import calibrate_residuals, qualify_poisson_bootstrap
 from xrr_fitter.fit.automatic import (
+    absorption_trial_starts,
     candidate_from_physical_values,
+    continue_local_search,
     refit_from_physical_values,
+    summarize_search_stage,
 )
 from xrr_fitter.fit.candidates import best_candidate_index, candidate_from_evaluation
 from xrr_fitter.fit.diagnostic_refit import refit_diagnostic_joint, refit_diagnostic_single
@@ -39,6 +42,7 @@ from xrr_fitter.fit.joint_candidates import (
     consensus_joint_vector,
     joint_candidate_vectors,
 )
+from xrr_fitter.fit.joint_continuation import continue_joint_search
 from xrr_fitter.fit.joint_evaluation import evaluate_joint_vector, joint_inference_layout
 from xrr_fitter.fit.joint_pipeline import JointFitRequest, run_joint_fit
 from xrr_fitter.fit.joint_problem import compile_joint_problem
@@ -57,10 +61,11 @@ from xrr_fitter.fit.parameters import (
 )
 from xrr_fitter.fit.pipeline import (
     FitSearchRequest,
+    completed_search_checkpoint,
     continue_profile_basin,
     run_fit_search,
 )
-from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
+from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem, with_parameter_freedom
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -476,6 +481,7 @@ def _automatic_profile_recovery(
         task_runner=task_runner,
         recover_profile_basin=recover_profile_basin,
         continue_profile_basin=continue_profile_basin,
+        continue_local_search=continue_local_search,
     )
 
 
@@ -491,13 +497,15 @@ def _automatic_absorption_search(
         search,
         names,
         cancelled=cancelled,
-        compile_fit_problem=compile_fit_problem,
+        with_parameter_freedom=with_parameter_freedom,
+        absorption_trial_starts=absorption_trial_starts,
         refit_from_physical_values=refit_from_physical_values,
         candidate_from_physical_values=candidate_from_physical_values,
         evaluate_vector=evaluate_vector,
         candidate_from_evaluation=candidate_from_evaluation,
         best_candidate_index=best_candidate_index,
         fit_search_provenance_sha256=fit_search_provenance_sha256,
+        summarize_search_stage=summarize_search_stage,
     )
 
 
@@ -523,6 +531,7 @@ def fit_automatic_prepared_dataset(
         assess_automatic_quality=assess_automatic_quality,
         automatic_profile_recovery=_automatic_profile_recovery,
         automatic_absorption_search=_automatic_absorption_search,
+        completed_search_checkpoint=completed_search_checkpoint,
     )
 
 
@@ -575,6 +584,7 @@ def _joint_point_evidence(problem, vector, *, cancelled=None, progress=None, tas
         vector,
         evaluation.local_evaluations,
         lambda: joint_inference_layout(problem, vector),
+        scatter_maps=problem.scatter_maps,
         residual_evidence=residuals,
         layout_fingerprint=problem.layout_fingerprint,
     )
@@ -611,7 +621,7 @@ def _joint_bootstrap(
         progress=progress,
         task_runner=task_runner,
     )
-    _covariance, residuals = point(problem, vector)
+    residuals = point(problem, vector).residuals
 
     def publish(completed, total):
         if progress is not None:
@@ -705,6 +715,7 @@ def fit_automatic_joint_group(
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
         run_joint_fit=partial(_run_skippable_search, run_joint_fit),
+        continue_joint_search=continue_joint_search,
         analysis_request=AnalysisRequest,
         run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,

@@ -190,7 +190,7 @@ def test_profile_replacement_and_checkpoint_preserve_prior_skip(skipped_c) -> No
     replaced = pipeline._replace_profile_stage(problem, search, finals, finals)
     assert replaced is not None
     assert replaced.skipped_stages == ("C",)
-    checkpoint = pipeline._profile_checkpoint(problem, replaced)
+    checkpoint = pipeline.completed_search_checkpoint(problem, replaced)
     assert checkpoint.skipped_stages == ("C",)
     validate_resume_checkpoint(problem, checkpoint, reserved_child_seeds=search.child_seeds)
 

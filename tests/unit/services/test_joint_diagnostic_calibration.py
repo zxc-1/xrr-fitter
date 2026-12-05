@@ -168,10 +168,10 @@ def test_operation_cache_is_exact_owner_scoped_not_a_global_fit_cache():
     )
     new_problem = compile_joint_problem(problem.dataset_ids, changed, problem.sharing_rules)
     different = fitting._joint_point_evidence(new_problem, unit, cache=cache)
-    assert different[1][0].unavailable_reason == "diagnostic_budget_insufficient"
-    assert different[1][0].owner_sha256 != first[1][0].owner_sha256
+    assert different.residuals[0].unavailable_reason == "diagnostic_budget_insufficient"
+    assert different.residuals[0].owner_sha256 != first.residuals[0].owner_sha256
     moved = fitting._joint_point_evidence(problem, unit + 0.001, cache=cache)
-    assert moved[1][0].unavailable_reason == "diagnostic_refit_mismatch"
+    assert moved.residuals[0].unavailable_reason == "diagnostic_refit_mismatch"
     assert len(cache) == 3
 
 
@@ -195,7 +195,7 @@ def test_cancelling_last_joint_null_fit_cannot_publish_a_report(monkeypatch):
 def test_automatic_shared_poisson_uses_joint_evidence_without_local_analysis():
     problem, searches = _joint_searches()
     prepared = _prepared(problem)
-    _problem, results, local_results, decisions = joint_selection._run_automatic_joint_refinement(
+    _problem, _searches, results, local_results, decisions = joint_selection._run_automatic_joint_refinement(
         prepared,
         problem.sharing_rules,
         {dataset_id: search.best_candidate for dataset_id, search in zip(problem.dataset_ids, searches, strict=True)},
@@ -279,7 +279,7 @@ def test_prefit_keeps_genuine_physics_diagnostics_even_when_residuals_are_clean(
 def test_joint_consumer_validates_layout_owner_and_seal_before_covariance():
     problem, searches = _joint_searches()
     unit = searches[0].best_candidate.unit_vector
-    _covariance, members = fitting._joint_point_evidence(problem, unit)
+    members = fitting._joint_point_evidence(problem, unit).residuals
     evaluation = fitting.evaluate_joint_vector(problem, unit)
     arguments = (
         tuple(variable.name for variable in problem.global_variables),
@@ -290,11 +290,17 @@ def test_joint_consumer_validates_layout_owner_and_seal_before_covariance():
         _forbidden,
     )
     with pytest.raises(ValueError, match="owner"):
-        fitting.analyze_joint_point(*arguments, residual_evidence=members, layout_fingerprint="different-layout")
+        fitting.analyze_joint_point(
+            *arguments,
+            scatter_maps=problem.scatter_maps,
+            residual_evidence=members,
+            layout_fingerprint="different-layout",
+        )
     damaged = replace(members[0], calibration=replace(members[0].calibration, provenance_sha256="b" * 64))
     with pytest.raises(ValueError, match="provenance"):
         fitting.analyze_joint_point(
             *arguments,
+            scatter_maps=problem.scatter_maps,
             residual_evidence=(damaged, members[1]),
             layout_fingerprint=problem.layout_fingerprint,
         )

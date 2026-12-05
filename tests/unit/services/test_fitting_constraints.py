@@ -15,7 +15,7 @@ from tests.unit.services.test_fitting import (
 
 from xrr_fitter.evaluation import encode_physical_vector
 from xrr_fitter.fit.objective import evaluate_vector
-from xrr_fitter.fit.problem import compile_fit_problem
+from xrr_fitter.fit.problem import compile_fit_problem, with_parameter_freedom
 from xrr_fitter.model.automation import AutomaticStatus, MeasurementPreset
 from xrr_fitter.model.data import BeamSpec
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -134,7 +134,7 @@ def test_automatic_absorption_problem_preserves_expression_constraints() -> None
         problem,
         ("component.0.sld_imag_a2",),
         values,
-        compile_fit_problem=compile_fit_problem,
+        with_parameter_freedom=with_parameter_freedom,
     )
 
     assert trial.constraint_rules == (rule,)
@@ -180,13 +180,13 @@ def test_absorption_recompilation_preserves_locked_constraint_target() -> None:
         problem,
         ("component.0.sld_imag_a2",),
         values,
-        compile_fit_problem=compile_fit_problem,
+        with_parameter_freedom=with_parameter_freedom,
     )
     accepted = _fixed_absorption_problem(
         problem,
         ("component.0.sld_imag_a2",),
         values,
-        compile_fit_problem=compile_fit_problem,
+        with_parameter_freedom=with_parameter_freedom,
     )
 
     for compiled in (trial, accepted):

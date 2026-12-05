@@ -377,7 +377,7 @@ def test_source_and_preparation_failures_are_isolated_and_all_results_publish(
     assert by_id["fit"].automation.status is AutomaticStatus.PASSED
 
 
-def test_completed_prefit_persists_winner_settings_and_checkpoint(monkeypatch) -> None:
+def test_completed_prefit_keeps_declared_settings_and_matching_checkpoint(monkeypatch) -> None:
     definition = ParameterDefinition(
         "scale",
         "Scale",
@@ -434,12 +434,17 @@ def test_completed_prefit_persists_winner_settings_and_checkpoint(monkeypatch) -
     )
 
     updated = result.updated_project.datasets[0]
-    assert updated.parameter_settings == (ParameterSetting("scale", 1.0, 0.5, 1.5),)
+    assert updated.parameter_settings == dataset.parameter_settings
     validate_parameter_setting_declarations(
         fitted.parameter_definitions,
         updated.parameter_settings,
     )
-    assert updated.checkpoint is None
+    assert updated.checkpoint is not None
+    assert updated.checkpoint.stage == saved_checkpoint.stage
+    assert updated.checkpoint.child_seeds == saved_checkpoint.child_seeds
+    assert tuple(item.candidate_id for item in updated.checkpoint.candidates) == tuple(
+        item.candidate_id for item in fitted.candidates
+    )
     assert updated.last_valid_result is fitted
 
 

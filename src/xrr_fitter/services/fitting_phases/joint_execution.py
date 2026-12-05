@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 
 from xrr_fitter.model.analysis import ConfidenceClass, FitResult
 from xrr_fitter.model.fitting import (
@@ -23,6 +24,7 @@ from .common import (
 from .joint_analysis import _joint_checkpoints
 from .joint_selection import (
     _accepted_material_values,
+    _assess_automatic_joint_refinement,
     _automatic_isolation_reasons,
     _automatic_joint_result,
     _best_candidates_by_dataset,
@@ -42,6 +44,10 @@ def _joint_search_terminated(results: tuple[FitResult, ...]) -> bool:
     return any(search_terminated_early(result.skipped_stages) for result in results)
 
 
+def _should_continue_joint_search(results, decisions) -> bool:
+    return not _joint_search_terminated(results) and any(decision.search_upgrade for decision in decisions)
+
+
 def _qualified_joint_refinement(
     prepared: tuple[PreparedDatasetFit, ...],
     prefits: tuple[AutomaticPreparedResult, ...],
@@ -55,6 +61,7 @@ def _qualified_joint_refinement(
     consensus_joint_vector: Callable,
     joint_fit_request: Callable,
     run_joint_fit: Callable,
+    continue_joint_search: Callable,
     analysis_request: Callable,
     run_analysis: Callable,
     assess_automatic_quality: Callable,
@@ -77,21 +84,26 @@ def _qualified_joint_refinement(
         compile_fit_problem=compile_fit_problem,
     )
     prefit_results = tuple(prefit.fit_result for prefit in prefits)
-    _problem, joint_results, local_results, decisions = _run_automatic_joint_refinement(
-        joint_prepared,
-        initial_rules,
-        _best_candidates_by_dataset(joint_prepared, prefit_results),
+    analysis_options = dict(
         progress=progress,
         cancelled=cancelled,
+        analysis_request=analysis_request,
+        run_analysis=run_analysis,
+        assess_automatic_quality=assess_automatic_quality,
+        analyze_joint_searches=analyze_joint_searches,
+    )
+    refine = partial(
+        _run_automatic_joint_refinement,
+        joint_prepared,
         checkpoint=checkpoint,
         compile_joint_problem=compile_joint_problem,
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=joint_fit_request,
         run_joint_fit=run_joint_fit,
-        analysis_request=analysis_request,
-        run_analysis=run_analysis,
-        assess_automatic_quality=assess_automatic_quality,
-        analyze_joint_searches=analyze_joint_searches,
+        **analysis_options,
+    )
+    problem, searches, joint_results, local_results, decisions = refine(
+        initial_rules, _best_candidates_by_dataset(joint_prepared, prefit_results)
     )
     if len(joint_results) != len(joint_prepared):
         raise ValueError("automatic joint result batch size mismatch")
@@ -104,22 +116,15 @@ def _qualified_joint_refinement(
         joint_results,
         local_results,
     ):
-        _problem, joint_results, _local_results, decisions = _run_automatic_joint_refinement(
-            joint_prepared,
-            material_rules,
-            _best_candidates_by_dataset(joint_prepared, joint_results),
-            progress=progress,
-            cancelled=cancelled,
-            checkpoint=checkpoint,
-            compile_joint_problem=compile_joint_problem,
-            consensus_joint_vector=consensus_joint_vector,
-            joint_fit_request=joint_fit_request,
-            run_joint_fit=run_joint_fit,
-            analysis_request=analysis_request,
-            run_analysis=run_analysis,
-            assess_automatic_quality=assess_automatic_quality,
-            analyze_joint_searches=analyze_joint_searches,
+        problem, searches, joint_results, _local_results, decisions = refine(
+            material_rules, _best_candidates_by_dataset(joint_prepared, joint_results)
         )
+    if _should_continue_joint_search(joint_results, decisions):
+        continued = continue_joint_search(problem, searches, cancelled=cancelled)
+        if continued is not searches:
+            joint_results, _local_results, decisions = _assess_automatic_joint_refinement(
+                joint_prepared, problem, continued, **analysis_options
+            )
     return joint_prepared, joint_results, decisions, material_rules
 
 
@@ -240,6 +245,7 @@ def fit_automatic_joint_group(
     consensus_joint_vector: Callable,
     joint_fit_request: Callable,
     run_joint_fit: Callable,
+    continue_joint_search: Callable,
     analysis_request: Callable,
     run_analysis: Callable,
     assess_automatic_quality: Callable,
@@ -281,6 +287,7 @@ def fit_automatic_joint_group(
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=joint_fit_request,
         run_joint_fit=run_joint_fit,
+        continue_joint_search=continue_joint_search,
         analysis_request=analysis_request,
         run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
@@ -297,8 +304,7 @@ def fit_automatic_joint_group(
         )
     }
     material_values = _accepted_material_values(
-        joint_prepared,
-        joint_results,
+        tuple(accepted.values()),
         material_rules,
     )
     return _retry_isolated_results(

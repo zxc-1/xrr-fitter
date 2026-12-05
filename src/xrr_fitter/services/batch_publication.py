@@ -13,7 +13,6 @@ from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus
 from xrr_fitter.model.fitting import FitCheckpoint
 from xrr_fitter.model.operations import DatasetFitResult
-from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
 from xrr_fitter.model.project import DatasetProject, ScalePriorState, XrrProject
 from xrr_fitter.services.fitting_phases.common import AutomaticPreparedResult, PreparedDatasetFit
 
@@ -149,31 +148,17 @@ def _automatic_fit_parts(result: AutomaticPreparedResult) -> tuple[PreparedDatas
     return prepared, fit_result, passed, reason
 
 
-def _winner_settings(
-    current: tuple[ParameterSetting, ...],
+def _automatic_checkpoint(
+    checkpoint: FitCheckpoint | None,
     fit_result: FitResult,
-) -> tuple[ParameterSetting, ...]:
-    """Freeze the winning physical vector into persisted parameter settings.
-
-    Incomplete candidate vectors leave the caller's declarations unchanged.
-    """
-
-    best = fit_result.best_candidate
-    if best is None or not fit_result.parameter_definitions:
-        return current
-    values = {parameter.name: parameter.value for parameter in best.parameters}
-    if any(definition.name not in values for definition in fit_result.parameter_definitions):
-        return current
-    return tuple(
-        ParameterSetting(
-            definition.name,
-            values[definition.name],
-            definition.lower,
-            definition.upper,
-            freedom=ParameterFreedom.from_locked(definition.locked),
-        )
-        for definition in fit_result.parameter_definitions
-    )
+) -> FitCheckpoint | None:
+    """Retain a matching independent checkpoint for a later automatic prefit."""
+    if checkpoint is None or checkpoint.joint_layout_fingerprint:
+        return None
+    search_history = tuple(summary for summary in fit_result.stage_summaries if summary.stage != "uncertainty")
+    if checkpoint.stage_summaries != search_history or checkpoint.skipped_stages != fit_result.skipped_stages:
+        return None
+    return _checkpoint_with_result_diagnostics(checkpoint, fit_result)
 
 
 def _automatic_status(
@@ -224,32 +209,25 @@ def _automatic_result_dataset(
 ) -> tuple[DatasetProject, DatasetFitResult]:
     """Build one automatic dataset result without publishing a partial project.
 
-    Parameter changes invalidate stale checkpoints; invalid winners clear the
-    publishable result while preserving the prepared declaration state.
+    The prepared dataset owns the declarations, including any deliberate locks.
+    The winning physical vector belongs to the fit result and checkpoint.
     """
 
     prepared, fit_result, passed, reason = _automatic_fit_parts(result)
     prepared_dataset = prepared.updated_dataset
-    winner_settings = _winner_settings(
-        prepared_dataset.parameter_settings,
-        fit_result,
-    )
     changed_settings = (
         previous_prepared is not None
         and prepared_dataset.parameter_settings != previous_prepared.updated_dataset.parameter_settings
     )
     status = _automatic_status(fit_result, passed, refining)
-    settings_changed = winner_settings != prepared_dataset.parameter_settings
     if status is AutomaticStatus.FAILED:
         checkpoint = None
         last_valid_result = None
-        persisted_settings = prepared_dataset.parameter_settings
     else:
-        checkpoint = (
-            None if settings_changed else prepared_dataset.checkpoint if changed_settings else current.checkpoint
-        )
+        checkpoint = _automatic_checkpoint(prepared_dataset.checkpoint, fit_result)
+        if checkpoint is None and not changed_settings:
+            checkpoint = _automatic_checkpoint(current.checkpoint, fit_result)
         last_valid_result = fit_result
-        persisted_settings = winner_settings
     automation = replace(
         prepared_dataset.automation,
         status=status,
@@ -267,9 +245,8 @@ def _automatic_result_dataset(
     dataset = replace(
         prepared_dataset,
         automation=automation,
-        parameter_settings=persisted_settings,
         last_valid_result=last_valid_result,
-        checkpoint=_checkpoint_with_result_diagnostics(checkpoint, fit_result),
+        checkpoint=checkpoint,
     )
     return dataset, DatasetFitResult(dataset.dataset_id, fit_result)
 
