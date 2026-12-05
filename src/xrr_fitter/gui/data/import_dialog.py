@@ -585,7 +585,7 @@ class ImportDialog(QDialog):
             noise_model=self._noise_model,
         )
 
-    def _scan_path(self, path: Path, beam: api.BeamSpec) -> tuple[int, str, str, str]:
+    def _scan_path(self, path: Path, beam: api.BeamSpec) -> tuple[int, str, str, str, api.DataColumnMapping | None]:
         """Row count, angle convention, status and detail for one candidate file.
 
         A source that cannot be parsed is reported rather than raised: the batch
@@ -602,7 +602,7 @@ class ImportDialog(QDialog):
         except Exception as exc:
             LOG.debug("preview scan failed for %s: %s", path, exc)
             status = PREVIEW_MEASUREMENT if str(exc).startswith("wavelength") else PREVIEW_FAILED
-            return 0, PREVIEW_UNKNOWN, status, f"{type(exc).__name__}: {exc}"
+            return 0, PREVIEW_UNKNOWN, status, f"{type(exc).__name__}: {exc}", None
         rows = len(data.two_theta_deg)
         # 这一格报的是「刚才按哪个轴读的」，所以它跟着选择走：θ 那一档读进来的数已经 ×2
         # 归一过了，仍写 ``2θ`` 会把唯一能看出轴选错的地方也遮掉。
@@ -610,10 +610,10 @@ class ImportDialog(QDialog):
         if data.fit_ready:
             notices = tuple(value for value in data.warnings if value.startswith("near_zero_incident_angle:"))
             if notices:
-                return rows, label, PREVIEW_DIRECT_BEAM, "；".join(notices)
-            return rows, label, PREVIEW_READY, str(path)
+                return rows, label, PREVIEW_DIRECT_BEAM, "；".join(notices), data.column_mapping
+            return rows, label, PREVIEW_READY, str(path), data.column_mapping
         detail = "；".join(data.warnings) or f"有效点不足，无法参与拟合：{path}"
-        return rows, label, PREVIEW_THIN, detail
+        return rows, label, PREVIEW_THIN, detail, data.column_mapping
 
     def _refresh_preview_table(self) -> None:
         """Re-scan every selected file so the table matches the current beam."""
@@ -629,13 +629,13 @@ class ImportDialog(QDialog):
         self.preview_table.setRowCount(len(self._paths))
         self._failed_count = 0
         for row, path in enumerate(self._paths):
-            rows, angle, status, detail = self._scan_path(path, beam)
+            rows, angle, status, detail, inferred_mapping = self._scan_path(path, beam)
             failed = status in (PREVIEW_FAILED, PREVIEW_MEASUREMENT)
             self._failed_count += int(failed)
             name = QTableWidgetItem(path.name)
             name.setToolTip(str(path))
             kind = QTableWidgetItem(angle)
-            mapping_text = PREVIEW_UNKNOWN if failed else preview_mapping_text(self._column_mapping)
+            mapping_text = PREVIEW_UNKNOWN if failed else preview_mapping_text(inferred_mapping)
             mapping = QTableWidgetItem(mapping_text)
             mapping.setToolTip(PREVIEW_MAPPING_TIP)
             count = QTableWidgetItem(str(rows))

@@ -434,3 +434,13 @@ def test_import_preview_surfaces_near_zero_direct_beam_notice(qtbot, tmp_path):
     assert "直射束" in status.text()
     assert "掩码" in status.toolTip()
     assert dialog.import_button().isEnabled()
+
+
+def test_import_preview_shows_the_inferred_named_columns(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    source = tmp_path / "named.xy"
+    source.write_text("Omega 2Theta Intensity\n" + "\n".join(f"{i * 0.05} {i * 0.1} {1000 / i}" for i in range(1, 65)))
+    dialog = ImportDialog((source,))
+    qtbot.addWidget(dialog)
+    assert dialog.preview_table.item(0, 2).text().startswith("2 → 3")
