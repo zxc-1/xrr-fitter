@@ -32,6 +32,11 @@ def layer_kz(qz_a_inv: np.ndarray, sld_a2: np.ndarray) -> np.ndarray:
     sld = np.asarray(sld_a2, dtype=np.complex128)
     if sld.ndim != 1 or sld.size == 0 or np.any(~np.isfinite(sld.real)) or np.any(~np.isfinite(sld.imag)):
         raise ValueError("SLD must be a nonempty finite vector")
+    return _layer_wavevectors(qz, sld)
+
+
+def _layer_wavevectors(qz: np.ndarray, sld: np.ndarray) -> np.ndarray:
+    """Calculate finite wavevectors from validated query and medium arrays."""
     relative = (sld - sld[0]).copy()
     relative.imag[relative.imag == 0.0] = BRANCH_EPSILON_A2
     with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
@@ -67,6 +72,11 @@ def fresnel_interfaces(kz: np.ndarray, roughness_a: np.ndarray) -> np.ndarray:
     """Return exact Nevot-Croce corrected Fresnel amplitudes."""
     wavevectors = _validated_wavevectors(kz)
     roughness = _validated_roughness(roughness_a, wavevectors.shape[1])
+    return _fresnel_amplitudes(wavevectors, roughness)
+
+
+def _fresnel_amplitudes(wavevectors: np.ndarray, roughness: np.ndarray) -> np.ndarray:
+    """Retain arithmetic failure checks without repeating input validation."""
     upper = wavevectors[:, :-1]
     lower = wavevectors[:, 1:]
     with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
@@ -81,8 +91,9 @@ def fresnel_interfaces(kz: np.ndarray, roughness_a: np.ndarray) -> np.ndarray:
 
 
 def _standard_reflectivity(qz: np.ndarray, stack: SlabStack) -> np.ndarray:
-    kz = layer_kz(qz, stack.sld_a2)
-    reflection = fresnel_interfaces(kz, stack.roughness_a)
+    # The entry point owns q validation and SlabStack owns its immutable arrays.
+    kz = _layer_wavevectors(qz.ravel(), stack.sld_a2)
+    reflection = _fresnel_amplitudes(kz, stack.roughness_a)
     amplitude = reflection[:, -1]
     for interface in range(reflection.shape[1] - 2, -1, -1):
         lower = interface + 1
