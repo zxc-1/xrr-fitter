@@ -7,6 +7,7 @@ from math import ceil, isfinite, nextafter
 
 import numpy as np
 
+from xrr_fitter.fit.angle_bounds import angle_offset_bounds
 from xrr_fitter.fit.background_bounds import background_upper
 from xrr_fitter.fit.derived_bounds import synchronize_derived_bounds as _synchronize_derived_bounds
 from xrr_fitter.fit.drift import drift_coefficients
@@ -420,6 +421,7 @@ def _instrument_definitions(
         footprint_initial if footprint_locked else min(90.0, max(footprint_initial, _footprint_upper_deg(data)))
     )
     q_resolution = instrument.resolution_domain == "q"
+    offset_lower, offset_upper = angle_offset_bounds(data)
     return (
         _definition(
             "instrument.angle_offset_deg",
@@ -427,8 +429,8 @@ def _instrument_definitions(
             "°",
             "instrument",
             data.import_angle_offset_deg,
-            -0.1,
-            0.1,
+            offset_lower,
+            offset_upper,
             "linear",
             False,
         ),

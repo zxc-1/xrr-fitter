@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from xrr_fitter.fit.angle_bounds import angle_offset_bounds
 from xrr_fitter.fit.background_bounds import background_upper
 from xrr_fitter.fit.reflectivity_features import (
     critical_angle_hypotheses_deg as _critical_angle_hypotheses_deg,
@@ -125,6 +126,7 @@ def _angle_offset_hypotheses(
 ) -> tuple[tuple[float, ...], float | None, tuple[str, ...]]:
     """Pair observed and theoretical edges into bounded angle offsets."""
     mask = data.fit_mask
+    lower, upper = angle_offset_bounds(data)
     observed_edges = critical_edge_candidates(data.two_theta_deg[mask] / 2.0, observed)
     theoretical_edges = _critical_angle_hypotheses_deg(
         structure,
@@ -135,7 +137,7 @@ def _angle_offset_hypotheses(
         offsets = tuple(
             sorted(
                 {
-                    float(np.clip(theoretical - edge, -0.1, 0.1))
+                    float(np.clip(theoretical - edge, lower, upper))
                     for edge in observed_edges
                     for theoretical in theoretical_edges
                 }
@@ -144,7 +146,7 @@ def _angle_offset_hypotheses(
         critical_angle = theoretical_edges[0]
         warnings = ()
     else:
-        offsets = (-0.02, 0.0, 0.02)
+        offsets = tuple(float(np.clip(value, lower, upper)) for value in (-0.02, 0.0, 0.02))
         critical_angle = None
         warnings = ("初始特征不足",)
     return tuple(sorted({*offsets, data.import_angle_offset_deg})), critical_angle, warnings
