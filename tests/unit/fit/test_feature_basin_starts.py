@@ -71,3 +71,24 @@ def test_multilayer_feature_launches_preserve_individual_and_sum_peak_assignment
         [row["component.2.thickness_a"] for row in decoded], baseline["component.2.thickness_a"], rtol=1e-14
     )
     assert len(starts) <= 9
+
+
+def test_refinement_restarts_the_native_interface_without_losing_the_resolved_film(tmp_path, monkeypatch):
+    from tests.support.default_import_recovery import DEVELOPMENT_CASES, default_count_project
+    from tests.unit.fit.test_stage_e_elite import _capture_local_starts
+
+    project = default_count_project(tmp_path, (DEVELOPMENT_CASES[0],))
+    problem, _setup_value = _setup(project)
+    values = {"component.0.thickness_a": 800.0, "component.1.thickness_a": 40.0, "backing.roughness_a": 8.0}
+    unit = encode_physical_vector(problem, values)
+    parent = candidate_from_evaluation(problem, unit, evaluate_vector(problem, unit), "D-0-0", 0, "ftol", 1)
+    launches = _capture_local_starts(monkeypatch, problem, (parent,), (unit, unit, unit))
+    restarts = [values_by_name(problem, start) for start in launches[0][-2:]]
+    defaults = {item.name: item.initial for item in problem.parameter_definitions}
+
+    assert any(
+        np.isclose(row["component.0.thickness_a"], 800.0)
+        and np.isclose(row["component.1.thickness_a"], defaults["component.1.thickness_a"])
+        and np.isclose(row["backing.roughness_a"], defaults["backing.roughness_a"])
+        for row in restarts
+    )

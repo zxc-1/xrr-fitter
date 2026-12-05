@@ -193,6 +193,21 @@ def test_unreliable_single_method_peaks_fall_back_to_wide_observable_grid() -> N
     assert np.max(np.diff(resolved)) <= 0.5 * observed_min * (1.0 + 1e-12)
 
 
+def test_unresolved_bilayer_grid_does_not_expand_into_quadratic_peak_combinations():
+    from xrr_fitter.fit.global_search import _ordinary_geometry_group
+
+    qz = np.linspace(0.015, 0.45, 256)
+    data = _prepared_data(qz, (1.0 + qz) / qz**4)
+    structure = StructureSpec(AIR, (LayerSpec("cap", SILICON, 70.0), LayerSpec("film", MOLYBDENUM, 200.0)), SILICON)
+    rng = np.random.default_rng(18)
+    initial = estimate_initial_candidates(data, structure, FIT_INSTRUMENT, rng)
+    assert "初始特征不足" in initial.warnings
+    geometries = _ordinary_geometry_group(list(enumerate(structure.components)), initial, rng)
+    # Grid samples without measured peaks are total-thickness hypotheses. All
+    # declared ratio families fit within this linear bound, independent of N.
+    assert len(geometries) <= 20 * len(initial.thickness_a)
+
+
 def test_extreme_q_range_keeps_fallback_thicknesses_inside_hard_bounds() -> None:
     qz = np.linspace(1e-80, 2e-80, 256)
     data = _prepared_data(

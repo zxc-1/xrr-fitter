@@ -144,7 +144,9 @@ def _ordinary_geometry_group(
         (f"component.{index}.thickness_a", float(component.thickness_a)) for index, component in ordinary
     )
     generated = _ratio_geometry_rows(films, totals, ratios, fixed)
-    individual = _individual_peak_geometries(films, totals, fixed)
+    # The fallback grid samples possible total thicknesses; its points are not
+    # measured interface-separation peaks and must not form a quadratic product.
+    individual = () if "初始特征不足" in initial.warnings else _individual_peak_geometries(films, totals, fixed)
     return tuple(dict.fromkeys((declared_geometry, *individual, *generated)))
 
 

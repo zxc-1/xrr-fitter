@@ -66,7 +66,7 @@ from xrr_fitter.fit.candidates import (
     select_coarse_candidates,
     select_full_search_candidates,
 )
-from xrr_fitter.fit.feature_starts import thickness_feature_starts
+from xrr_fitter.fit.feature_starts import native_interface_start, thickness_feature_starts
 from xrr_fitter.fit.global_search import (
     GlobalSearchResult,
     build_de_population,
@@ -1213,6 +1213,15 @@ def _run_stage_e_locals(
 #
 # Stage e seed
 #
+def _stage_e_restart_starts(problem, setup, winner, seed):
+    values = _candidate_values(winner)
+    starts = bounded_perturbations(encode_physical_vector(setup.full_problem, values), 2, seed=seed)
+    interface = native_interface_start(
+        setup.full_problem, values, {item.name: item.initial for item in problem.parameter_definitions}
+    )
+    return starts if interface is None else (starts[0], interface)
+
+
 def _stage_e_seed(
     problem: FitEvaluationContext,
     setup: _StageESetup,
@@ -1327,11 +1336,7 @@ def _stage_e_seed(
             dtype=np.uint64,
         )[0]
     )
-    restart_starts = bounded_perturbations(
-        encode_physical_vector(setup.full_problem, _candidate_values(fallback)),
-        2,
-        seed=restart_seed,
-    )
+    restart_starts = _stage_e_restart_starts(problem, setup, fallback, restart_seed)
     attempts.extend(
         _run_stage_e_locals(
             problem,

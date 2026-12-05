@@ -99,6 +99,25 @@ def _native_thickness_names(problem):
     }
 
 
+def native_interface_start(problem, baseline, defaults):
+    """Challenge a buried-interface basin after resolving the primary films.
+
+    Reset only independently declared native-layer geometry and the adjoining
+    substrate roughness. Keeping film and instrument values avoids losing the
+    already resolved high-contrast fringes to another global geometry launch.
+    """
+    thicknesses = _native_thickness_names(problem)
+    if not thicknesses:
+        return None
+    names = thicknesses | {name.replace("thickness_a", "roughness_a") for name in thicknesses}
+    names.add("backing.roughness_a")
+    free = {item.name for item in problem.variables}
+    reset = {name: defaults[name] for name in names & free}
+    if not reset or all(np.isclose(baseline[name], value, rtol=1e-12, atol=1e-14) for name, value in reset.items()):
+        return None
+    return _encode_feature(problem, baseline | reset)
+
+
 def thickness_feature_starts(problem: FitEvaluationContext, baseline: dict[str, float]) -> tuple[np.ndarray, ...]:
     """Retain at most nine data-resolved basins for coupled full refinement.
 
@@ -130,14 +149,7 @@ def _layer_peak_starts(problem, baseline, free):
     Finite Fourier resolution groups equivalent oxide shifts before the bounded
     launch set is filled. The native layer retains its independent declaration.
     """
-    films = [
-        (index, layer)
-        for index, layer in enumerate(problem.structure.components)
-        if f"component.{index}.thickness_a" in free
-    ]
-    fixed = tuple((name, baseline[name]) for name in _ordinary_thickness_names(problem) if name not in free)
-    peaks = _resolved_thickness_totals(problem)[::3]
-    geometries = _individual_peak_geometries(films, peaks, fixed)
+    geometries = _layer_peak_geometries(problem, baseline, free)
     qz, _observed = signal_feature_view(problem.data)
     half_bin = np.pi / float(np.ptp(qz))
     selected, starts = [], []
@@ -154,6 +166,17 @@ def _layer_peak_starts(problem, baseline, free):
         if len(starts) == 9:
             break
     return tuple(starts)
+
+
+def _layer_peak_geometries(problem, baseline, free):
+    films = [
+        (index, layer)
+        for index, layer in enumerate(problem.structure.components)
+        if f"component.{index}.thickness_a" in free
+    ]
+    fixed = tuple((name, baseline[name]) for name in _ordinary_thickness_names(problem) if name not in free)
+    peaks = _resolved_thickness_totals(problem)[::3]
+    return _individual_peak_geometries(films, peaks, fixed)
 
 
 def _within_thickness_bounds(problem, values):
