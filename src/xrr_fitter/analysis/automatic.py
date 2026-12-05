@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from xrr_fitter.analysis.bootstrap_samples import bootstrap_failure_blocks
 from xrr_fitter.analysis.boundaries import ZERO_NUISANCE_NAMES, advisory_boundary_hits
 from xrr_fitter.analysis.classification import converged_numerical_witness
 from xrr_fitter.analysis.roughness_quality import (
@@ -177,7 +178,7 @@ def _report_concerns(problem, best, report: object) -> tuple[list[str], set[str]
         (bool(correlations), "strong parameter correlation"),
         (report.systematic_residual or report.residual_autocorrelation, "systematic residual"),
         (_physical_concern(best, report), "physical diagnostic"),
-        (report.bootstrap_failure_rate > 0.20, "bootstrap failure rate exceeds 20%"),
+        (bootstrap_failure_blocks(report), "bootstrap failure rate exceeds 20%"),
     )
     reasons = [message for present, message in conditions if present]
     reasons.extend(_covariance_failures(report))

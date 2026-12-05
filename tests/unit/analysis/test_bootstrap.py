@@ -192,13 +192,19 @@ def test_problem_bootstrap_is_deterministic_and_reports_physical_parameters() ->
     np.testing.assert_array_equal(first.samples, second.samples)
     assert first.failure_rate == second.failure_rate == 0.25
     assert first.failure_reasons == second.failure_reasons
-    assert first.failure_reasons == (
-        (2, "optimizer_nonconvergence:The maximum number of function evaluations is exceeded."),
-    )
+    _assert_bootstrap_budget_evidence(first)
     assert first.intervals == ()
     assert first.confidence_level is None
     assert np.max(first.samples[:, 0]) > 1.0
     _assert_bootstrap_owner(candidate, first, second)
+
+
+def _assert_bootstrap_budget_evidence(first) -> None:
+    assert len(first.failure_reasons) == 1
+    failed_index, reason = first.failure_reasons[0]
+    assert failed_index == 2
+    assert reason.startswith("optimizer_budget_exhausted:The maximum number of function evaluations is exceeded.")
+    assert "optimality=" in reason and "accepted_step=" in reason
 
 
 def _assert_bootstrap_owner(candidate, first, second) -> None:

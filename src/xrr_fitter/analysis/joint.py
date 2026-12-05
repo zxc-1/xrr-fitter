@@ -8,6 +8,7 @@ from math import isfinite
 
 import numpy as np
 
+from xrr_fitter.analysis.bootstrap_samples import bootstrap_failure_blocks
 from xrr_fitter.analysis.boundaries import derived_joint_boundary_hits, joint_boundary_hits, unit_boundary_hits
 from xrr_fitter.analysis.classification import (
     classify_candidate_evidence_with_reasons,
@@ -245,7 +246,7 @@ def analyze_joint_ensemble(
     if ensemble.count == 0:
         return report, ConfidenceClass.UNTRUSTED, ("no_active_candidates",)
     report = _with_bootstrap(report, ensemble.vectors, ensemble.identifiers, bootstrap, bootstrap_owner)
-    if report.bootstrap_performed and report.bootstrap_failure_rate > 0.20:
+    if bootstrap_failure_blocks(report):
         return report, ConfidenceClass.UNTRUSTED, ("bootstrap_failure_rate", *stop_evidence)
     confidence, evidence = classify_candidate_evidence_with_reasons(
         ensemble.vectors,
@@ -254,6 +255,7 @@ def analyze_joint_ensemble(
         boundary_hits=report.boundary_hits,
         strong_correlations=report.strong_correlations,
         systematic_residual=report.systematic_residual,
+        residual_autocorrelation=report.residual_autocorrelation,
         covariance_available=report.covariance is not None,
         diagnostics=report.diagnostics,
         cluster_join_distance=thresholds.cluster_join_distance,

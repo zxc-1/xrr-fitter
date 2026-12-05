@@ -13,10 +13,12 @@ from xrr_fitter.io.codec_results import fit_result_from_dict, fit_result_to_dict
 from xrr_fitter.model.analysis import ConfidenceClass
 
 
-def _case(mode):
+def _case(mode, *, sample_count=200):
     problem, searches = joint_scale_searches(mode)
     members = tuple(
-        replace(local, config=replace(local.config, budget=replace(local.config.budget, bootstrap_samples=200)))
+        replace(
+            local, config=replace(local.config, budget=replace(local.config.budget, bootstrap_samples=sample_count))
+        )
         for local in problem.problems
     )
     return compile_joint_problem(problem.dataset_ids, members, problem.sharing_rules), searches
@@ -25,12 +27,19 @@ def _case(mode):
 def _refit_failures(monkeypatch, fitting, failure_count):
     original = fitting.refit_resampled_joint
     attempts = []
+    successful = []
 
     def refit(*args, **kwargs):
         attempts.append(len(attempts))
         if len(attempts) <= failure_count:
             return "optimizer_nonconvergence:max_nfev"
-        return original(*args, **kwargs)
+        # Exercise the real success contract once; these tests control the
+        # failure proportion, not the numerical distribution of 200 refits.
+        if not successful:
+            value = original(*args, **kwargs)
+            assert isinstance(value, np.ndarray), value
+            successful.append(value)
+        return successful[0].copy()
 
     monkeypatch.setattr(fitting, "refit_resampled_joint", refit)
     return attempts
@@ -96,3 +105,21 @@ def test_disabled_joint_bootstrap_does_not_invoke_the_refitter(monkeypatch):
     assert not attempts
     assert results[0].uncertainty.bootstrap_performed is False
     assert results[0].confidence is ConfidenceClass.TRUSTED
+
+
+@pytest.mark.parametrize("failure_count", (3, 8))
+def test_small_joint_bootstrap_only_records_unavailable_intervals(monkeypatch, failure_count):
+    fitting = import_module("xrr_fitter.services.fitting")
+    problem, searches = _case("gaussian", sample_count=8)
+    baseline = fitting._analyze_joint_searches(problem, searches, ((), ()))
+    attempts = _refit_failures(monkeypatch, fitting, failure_count)
+
+    results = fitting._analyze_joint_searches(problem, searches, ((), ()), bootstrap_enabled=True)
+
+    sampling = results[0].uncertainty.bootstrap_evidence
+    assert len(attempts) == sampling.attempted_count == 8
+    assert sampling.intervals == ()
+    assert len(sampling.failure_reasons) == failure_count
+    for before, after in zip(baseline, results, strict=True):
+        assert after.confidence is before.confidence
+        assert after.classification_evidence == before.classification_evidence

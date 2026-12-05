@@ -117,7 +117,7 @@ def test_reestimated_prior_uses_a_real_eligible_platform(monkeypatch) -> None:
     assert all(context.scale_prior_reason is None for context in contexts)
 
 
-def test_optimizer_nonconvergence_is_not_a_successful_bootstrap_fit(monkeypatch) -> None:
+def test_budget_exhaustion_is_not_a_successful_bootstrap_fit(monkeypatch) -> None:
     from types import SimpleNamespace
 
     module = import_module("xrr_fitter.analysis.bootstrap")
@@ -127,7 +127,7 @@ def test_optimizer_nonconvergence_is_not_a_successful_bootstrap_fit(monkeypatch)
         module,
         "least_squares",
         lambda *_args, **_kwargs: SimpleNamespace(
-            x=candidate.unit_vector, success=False, message="maximum evaluations exceeded"
+            x=candidate.unit_vector, success=False, status=0, optimality=1.0, message="maximum evaluations exceeded"
         ),
     )
     result = module.bootstrap_problem_local(
@@ -187,7 +187,7 @@ def test_rank_deficient_bootstrap_still_records_a_real_budget_failure():
     fitted = module._local_bootstrap_fit(problem, start)
 
     assert isinstance(fitted, str)
-    assert fitted.startswith("optimizer_nonconvergence:")
+    assert fitted.startswith("optimizer_budget_exhausted:")
 
 
 def test_bootstrap_rank_detection_preserves_small_but_independent_coordinates():
@@ -256,3 +256,58 @@ def test_cancellation_during_last_refit_does_not_publish_a_partial_result(monkey
             recompile=recompile_resampled_problem,
             cancelled=lambda: cancelled,
         )
+
+
+def _budget_result(*, optimality=1e-12, step=(1e-12, 1.0), objective=0.9, valid=True):
+    from types import SimpleNamespace
+
+    from scipy.optimize import OptimizeResult
+
+    initial = SimpleNamespace(objective=1.0)
+    optimized = OptimizeResult(
+        x=np.array([0.4]),
+        success=False,
+        status=0,
+        message="maximum evaluations exceeded",
+        optimality=optimality,
+        last_accepted_step=step,
+    )
+    fitted = SimpleNamespace(valid=valid, objective=objective, reason="domain_infeasible" if not valid else None)
+    return initial, optimized, fitted
+
+
+def test_budget_end_requires_measured_stationarity_and_an_accepted_small_step():
+    module = import_module("xrr_fitter.analysis.bootstrap")
+    initial, optimized, fitted = _budget_result()
+
+    accepted = module._converged_result(initial, optimized, fitted)
+
+    assert isinstance(accepted, np.ndarray), accepted
+    np.testing.assert_array_equal(accepted, optimized.x)
+
+
+@pytest.mark.parametrize("overrides", ({"optimality": 1e-3}, {"step": (1e-3, 1.0)}, {"step": None}, {"objective": 1.0}))
+def test_budget_end_is_distinct_from_divergence_and_needs_all_convergence_evidence(overrides):
+    module = import_module("xrr_fitter.analysis.bootstrap")
+    result = module._converged_result(*_budget_result(**overrides))
+
+    assert isinstance(result, str)
+    assert result.startswith("optimizer_budget_exhausted:")
+    assert "optimality=" in result and "accepted_step=" in result
+
+
+@pytest.mark.parametrize(
+    "overrides, reason",
+    (
+        ({"objective": 1.1}, "local_objective_increased"),
+        ({"objective": np.inf}, "invalid_fit:"),
+        ({"valid": False}, "invalid_fit:"),
+    ),
+)
+def test_budget_end_cannot_hide_increase_or_infeasibility(overrides, reason):
+    module = import_module("xrr_fitter.analysis.bootstrap")
+
+    result = module._converged_result(*_budget_result(**overrides))
+
+    assert isinstance(result, str)
+    assert result.startswith(reason)

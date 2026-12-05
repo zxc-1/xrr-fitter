@@ -236,6 +236,7 @@ def test_result_classifies_finite_subset_using_configured_cluster_distance():
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -261,7 +262,6 @@ def test_result_classifies_finite_subset_using_configured_cluster_distance():
             id="strong-correlation",
         ),
         pytest.param({"profiles_closed": False}, "profile_interval_open", id="profile-interval-open"),
-        pytest.param({"systematic_residual": True}, "systematic_residual", id="systematic-residual"),
         pytest.param(
             {
                 "diagnostics": (
@@ -353,6 +353,7 @@ def test_classify_result_with_evidence_forwards_explicit_profile_path_merge(
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -400,6 +401,7 @@ def test_classify_result_builds_default_profile_path_for_close_clusters(
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -443,6 +445,7 @@ def test_classify_result_with_evidence_uses_candidate_and_report_state() -> None
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -471,6 +474,7 @@ def test_classify_result_uses_persisted_global_ranking_costs(monkeypatch) -> Non
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -519,3 +523,92 @@ def test_truncated_low_q_curve_is_not_trusted() -> None:
     )
 
     assert confidence is not ConfidenceClass.TRUSTED
+
+
+@pytest.mark.parametrize(
+    "attempts, failures, expected",
+    ((8, 3, ConfidenceClass.TRUSTED), (8, 8, ConfidenceClass.TRUSTED), (200, 41, ConfidenceClass.UNTRUSTED)),
+)
+def test_bootstrap_failure_veto_requires_an_interval_capable_attempt_count(attempts, failures, expected):
+    from xrr_fitter.analysis.bootstrap_samples import bootstrap_local
+
+    sampling = bootstrap_local(
+        lambda _rng, index: "optimizer_budget_exhausted:max_nfev" if index < failures else np.array([0.1]),
+        ("film.thickness_a",),
+        sample_count=attempts,
+        child_seed=3,
+    )
+    report = SimpleNamespace(
+        bootstrap_failure_rate=sampling.failure_rate,
+        bootstrap_sample_count=sampling.attempted_count,
+        residual_autocorrelation=False,
+        boundary_hits=(),
+        strong_correlations=(),
+        profiles=(),
+        systematic_residual=False,
+        diagnostics=(),
+        covariance=np.eye(1),
+    )
+    candidates = tuple(
+        SimpleNamespace(unit_vector=np.array([0.1 + index * 1e-4]), objective=1.0, valid=True) for index in range(4)
+    )
+
+    confidence, evidence = classify_result_with_evidence(SimpleNamespace(config=None), candidates, report)
+
+    assert confidence is expected
+    assert ("bootstrap_failure_rate" in evidence) is (attempts >= 200)
+    assert sampling.intervals == ()
+    assert len(sampling.failure_reasons) == failures
+
+
+@pytest.mark.parametrize("code", ("gauss_hermite_unconverged", "ideal_reflectivity_above_one"))
+def test_unreliable_physical_prediction_cannot_be_trusted_or_correlated(code):
+    diagnostic = PhysicsDiagnostic(code, "physical prediction is not reliable", (2, 5))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=False, diagnostics=(diagnostic,)
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert f"physical_diagnostic:{code}" in reasons
+
+
+def test_reproducible_model_residual_is_not_misreported_as_parameter_correlation():
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=True
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert "systematic_residual" in reasons
+
+
+def test_unconfirmed_residual_pattern_does_not_override_calibrated_clean_evidence():
+    diagnostic = PhysicsDiagnostic("surface_thin_layer_residual", "raw pattern; calibrated test passed", (2, 5))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=False, diagnostics=(diagnostic,)
+    )
+
+    assert confidence is ConfidenceClass.TRUSTED
+    assert reasons == ()
+
+
+def test_autocorrelated_residuals_block_manual_confidence_even_without_a_mean_trend():
+    candidates = tuple(
+        SimpleNamespace(unit_vector=np.array([0.1 + index * 1e-4]), objective=1.0, valid=True) for index in range(4)
+    )
+    report = SimpleNamespace(
+        bootstrap_failure_rate=0.0,
+        boundary_hits=(),
+        strong_correlations=(),
+        profiles=(),
+        systematic_residual=False,
+        residual_autocorrelation=True,
+        diagnostics=(),
+        covariance=np.eye(1),
+    )
+
+    confidence, reasons = classify_result_with_evidence(SimpleNamespace(config=None), candidates, report)
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert "residual_autocorrelation" in reasons

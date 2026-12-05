@@ -7,7 +7,9 @@ from math import isfinite
 
 import numpy as np
 
+from xrr_fitter.analysis.bootstrap_samples import bootstrap_failure_blocks
 from xrr_fitter.model.analysis import ConfidenceClass
+from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
 from xrr_fitter.model.fitting import (
     ConfidenceThresholds,
     FitEvaluationContext,
@@ -216,7 +218,6 @@ def _correlated_reasons(
         (bool(boundary_hits), "boundary_hit"),
         (bool(strong_correlations), "strong_correlation"),
         (not profiles_closed, "profile_interval_open"),
-        (systematic_residual is True, "systematic_residual"),
         (systematic_residual is None, "residual_diagnostics_not_executed"),
         (not covariance_available, "covariance_unavailable"),
         (
@@ -225,6 +226,18 @@ def _correlated_reasons(
         ),
     )
     return tuple(reason for active, reason in conditions if active)
+
+
+def _blocking_model_reasons(systematic_residual, residual_autocorrelation, diagnostics) -> tuple[str, ...]:
+    """A failed forward model or resolved model mismatch is not correlation."""
+    residual_flags = (
+        ("systematic_residual", systematic_residual),
+        ("residual_autocorrelation", residual_autocorrelation),
+    )
+    reasons = tuple(name for name, present in residual_flags if present is True)
+    advisory = RESIDUAL_ADVISORY_CODES | {"nevot_croce_applicability_exceeded"}
+    physical = tuple(f"physical_diagnostic:{item.code}" for item in diagnostics if item.code not in advisory)
+    return tuple(dict.fromkeys((*reasons, *physical)))
 
 
 def classify_candidate_evidence_with_reasons(
@@ -240,6 +253,7 @@ def classify_candidate_evidence_with_reasons(
     fully_open_primary_profile: bool = False,
     systematic_residual: bool | None = None,
     covariance_available: bool = True,
+    residual_autocorrelation: bool | None = None,
     diagnostics: tuple[PhysicsDiagnostic, ...] = (),
     cluster_join_distance: float = 0.05,
     distinct_cluster_distance: float = 0.10,
@@ -251,6 +265,9 @@ def classify_candidate_evidence_with_reasons(
     values, objective, clusters, attempts = _validated_evidence(vectors, costs, clusters, valid, cluster_join_distance)
     if not clusters:
         return ConfidenceClass.UNTRUSTED, attempts
+    blocking = _blocking_model_reasons(systematic_residual, residual_autocorrelation, diagnostics)
+    if blocking:
+        return ConfidenceClass.UNTRUSTED, (*blocking, *attempts)
     representatives, _raw_best_position, _raw_best_cluster, best_objective, _raw_best_index = _cluster_representatives(
         clusters, objective
     )
@@ -329,7 +346,7 @@ def classify_result_with_evidence(
     *,
     profile_path_merge: Callable[[np.ndarray, np.ndarray, float], bool] | None = None,
 ) -> tuple[ConfidenceClass, tuple[str, ...]]:
-    if report.bootstrap_failure_rate > 0.20:
+    if bootstrap_failure_blocks(report):
         return ConfidenceClass.UNTRUSTED, ("bootstrap_failure_rate",)
     active = tuple(
         candidate for candidate in candidates if getattr(candidate, "stop_reason", None) != "early_eliminated"
@@ -362,6 +379,7 @@ def classify_result_with_evidence(
         profiles_closed=_profiles_closed(profiles),
         fully_open_primary_profile=_fully_open_primary(profiles),
         systematic_residual=report.systematic_residual,
+        residual_autocorrelation=report.residual_autocorrelation,
         covariance_available=report.covariance is not None,
         diagnostics=tuple(report.diagnostics),
         cluster_join_distance=thresholds.cluster_join_distance,

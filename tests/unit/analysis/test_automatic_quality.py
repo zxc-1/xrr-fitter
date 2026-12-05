@@ -100,6 +100,7 @@ def test_rejected_attempt_advisory_does_not_block_an_otherwise_valid_result():
 def test_failed_bootstrap_cannot_publish_passed_quality(failure_rate, passed):
     result = _result()
     result.uncertainty.bootstrap_failure_rate = failure_rate
+    result.uncertainty.bootstrap_sample_count = 200
 
     decision = assess_automatic_quality(_problem(("component.0.thickness_a",)), result)
 
@@ -272,3 +273,14 @@ def test_systematic_residual_with_direct_sld_remains_an_explicit_quality_failure
     assert not decision.passed
     assert decision.reasons == ("systematic residual",)
     assert decision.profile_names == ("component.0.sld_imag_a2", "component.1.thickness_a")
+
+
+def test_small_bootstrap_failure_rate_is_an_interval_advisory():
+    result = _result()
+    result.uncertainty.bootstrap_failure_rate = 0.5
+    result.uncertainty.bootstrap_sample_count = 8
+
+    decision = assess_automatic_quality(_problem(("component.0.thickness_a",)), result)
+
+    assert decision.passed
+    assert decision.reasons == ()
