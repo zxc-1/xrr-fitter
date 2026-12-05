@@ -116,15 +116,30 @@ def _validity_mask(valid: np.ndarray | None, candidate_count: int) -> np.ndarray
 def _validated_evidence(
     vectors: np.ndarray,
     costs: np.ndarray,
-    clusters: tuple[tuple[int, ...], ...],
+    clusters: tuple[tuple[int, ...], ...] | None,
     valid: np.ndarray | None,
-) -> tuple[np.ndarray, np.ndarray] | None:
+    join_distance: float,
+) -> tuple[np.ndarray, np.ndarray, tuple[tuple[int, ...], ...], tuple[str, ...]]:
     values, objective = _candidate_arrays(vectors, costs)
-    _validate_cluster_partition(clusters, values.shape[0])
+    if clusters is not None:
+        _validate_cluster_partition(clusters, values.shape[0])
     mask = _validity_mask(valid, values.shape[0])
-    if np.any(~np.isfinite(values)) or np.any(~np.isfinite(objective)) or not np.all(mask):
-        return None
-    return values, objective
+    finite = np.all(np.isfinite(values), axis=1) & np.isfinite(objective)
+    usable = mask & finite
+    reasons = _rejected_attempt_evidence(mask, finite)
+    if not np.all(usable) or clusters is None:
+        # Recluster the subset: a rejected point must not connect valid basins.
+        values, objective = values[usable], objective[usable]
+        clusters = cluster_unit_vectors(values, join_distance) if values.shape[0] else ()
+    return values, objective, clusters, reasons
+
+
+def _rejected_attempt_evidence(valid: np.ndarray, finite: np.ndarray) -> tuple[str, ...]:
+    rejected = int(np.count_nonzero(~(valid & finite)))
+    if not rejected:
+        return ()
+    reasons = ("invalid_candidate_evidence",) if not np.any(valid & finite) or np.any(valid & ~finite) else ()
+    return (*reasons, f"invalid_candidate_attempts:{rejected}")
 
 
 def _cluster_representatives(
@@ -215,7 +230,7 @@ def _correlated_reasons(
 def classify_candidate_evidence_with_reasons(
     vectors: np.ndarray,
     costs: np.ndarray,
-    clusters: tuple[tuple[int, ...], ...],
+    clusters: tuple[tuple[int, ...], ...] | None = None,
     *,
     profile_path_merge: Callable[[np.ndarray, np.ndarray, float], bool] | None = None,
     valid: np.ndarray | None = None,
@@ -226,16 +241,16 @@ def classify_candidate_evidence_with_reasons(
     systematic_residual: bool | None = None,
     covariance_available: bool = True,
     diagnostics: tuple[PhysicsDiagnostic, ...] = (),
+    cluster_join_distance: float = 0.05,
     distinct_cluster_distance: float = 0.10,
     equivalent_cost_fraction: float = 0.02,
     equivalent_cost_floor: float = 1e-5,
 ) -> tuple[ConfidenceClass, tuple[str, ...]]:
-    if not clusters:
+    if clusters == ():
         return ConfidenceClass.UNTRUSTED, ("missing_candidate_clusters",)
-    evidence = _validated_evidence(vectors, costs, clusters, valid)
-    if evidence is None:
-        return ConfidenceClass.UNTRUSTED, ("invalid_candidate_evidence",)
-    values, objective = evidence
+    values, objective, clusters, attempts = _validated_evidence(vectors, costs, clusters, valid, cluster_join_distance)
+    if not clusters:
+        return ConfidenceClass.UNTRUSTED, attempts
     representatives, _raw_best_position, _raw_best_cluster, best_objective, _raw_best_index = _cluster_representatives(
         clusters, objective
     )
@@ -261,11 +276,11 @@ def classify_candidate_evidence_with_reasons(
         profile_path_merge=None if len(best_cluster) < 2 else profile_path_merge,
     )
     if multiple is not None:
-        return ConfidenceClass.MULTIPLE, (multiple,)
+        return ConfidenceClass.MULTIPLE, (multiple, *attempts)
     if len(best_cluster) < 2:
-        return ConfidenceClass.UNTRUSTED, ("insufficient_cluster_support",)
+        return ConfidenceClass.UNTRUSTED, ("insufficient_cluster_support", *attempts)
     if fully_open_primary_profile:
-        return ConfidenceClass.MULTIPLE, ("primary_profile_open",)
+        return ConfidenceClass.MULTIPLE, ("primary_profile_open", *attempts)
     reasons = _correlated_reasons(
         best_cluster,
         tuple(boundary_hits),
@@ -276,7 +291,9 @@ def classify_candidate_evidence_with_reasons(
         covariance_available,
     )
     confidence = ConfidenceClass.CORRELATED if reasons else ConfidenceClass.TRUSTED
-    return confidence, reasons
+    if "invalid_candidate_evidence" in attempts:
+        confidence = ConfidenceClass.UNTRUSTED
+    return confidence, reasons + attempts
 
 
 def classify_candidate_evidence(*args, **kwargs) -> ConfidenceClass:
@@ -326,7 +343,6 @@ def classify_result_with_evidence(
     )
     valid = np.asarray([candidate.valid for candidate in active], dtype=bool)
     thresholds = _thresholds(problem)
-    clusters = cluster_unit_vectors(vectors, thresholds.cluster_join_distance)
     merge = profile_path_merge
     infeasible_reasons: list[str] = []
     if merge is None and hasattr(problem, "variables"):
@@ -339,7 +355,6 @@ def classify_result_with_evidence(
     confidence, evidence = classify_candidate_evidence_with_reasons(
         vectors,
         costs,
-        clusters,
         profile_path_merge=merge,
         valid=valid,
         boundary_hits=tuple(report.boundary_hits),
@@ -349,6 +364,7 @@ def classify_result_with_evidence(
         systematic_residual=report.systematic_residual,
         covariance_available=report.covariance is not None,
         diagnostics=tuple(report.diagnostics),
+        cluster_join_distance=thresholds.cluster_join_distance,
         distinct_cluster_distance=thresholds.distinct_cluster_distance,
         equivalent_cost_fraction=thresholds.equivalent_cost_fraction,
         equivalent_cost_floor=thresholds.equivalent_cost_floor,

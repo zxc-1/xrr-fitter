@@ -2,11 +2,123 @@
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from tests.unit.analysis.test_automatic_quality import _problem, _result
 
 from xrr_fitter.analysis.automatic import assess_automatic_quality
 from xrr_fitter.model.instrument import PhysicsDiagnostic
+from xrr_fitter.model.parameters import ParameterReference
+
+
+def _owned_result(names, members, **kwargs):
+    result = _result(**kwargs)
+    result.uncertainty.correlation_names = names
+    result.uncertainty.parameter_members = members
+    result.uncertainty.member_residuals = (SimpleNamespace(dataset_id="left"),)
+    return result
+
+
+def test_joint_roughness_profile_uses_member_names_without_relabeling_covariance(monkeypatch):
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    local = ("component.0.roughness_a", "component.1.roughness_a")
+    axes = ("right:backing.roughness_a", "shared-interface")
+    members = (
+        (ParameterReference("right", "backing.roughness_a"),),
+        (*tuple(ParameterReference("left", name) for name in local), ParameterReference("right", local[0])),
+    )
+    result = _owned_result(axes, members)
+    result.best_candidate.parameters = tuple(SimpleNamespace(name=name, value=0.3) for name in local)
+    covariance = CovarianceEvidence(axes, np.diag([9.0, 4.0]), "poisson_expected_information", 2)
+    result.uncertainty.covariance_evidence = covariance
+
+    problem = _problem(local)
+    problem.parameter_definitions = tuple(SimpleNamespace(name=name, lower=0.0, upper=20.0) for name in local)
+    monkeypatch.setattr(
+        "xrr_fitter.analysis.roughness_quality.roughness_dynamic_uppers", lambda *_: dict.fromkeys(local, 10.0)
+    )
+    decision = assess_automatic_quality(problem, result)
+
+    assert not decision.passed and decision.profile_names == local
+    assert result.uncertainty.covariance_evidence is covariance
+    assert covariance.names == axes
+
+
+@pytest.mark.parametrize("local_name, passed", (("instrument.background", True), ("component.0.roughness_a", False)))
+def test_joint_physical_boundary_uses_owner_role_not_global_label(local_name, passed):
+    result = _owned_result(("shared-axis",), ((ParameterReference("left", local_name),),), boundaries=("shared-axis",))
+    result.best_candidate.parameters = (SimpleNamespace(name=local_name, value=0.0),)
+    problem = _problem((local_name,))
+    problem.parameter_definitions = (SimpleNamespace(name=local_name, lower=0.0, upper=1.0),)
+    problem.config.confidence.boundary_fraction = 0.005
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.passed is passed
+    assert decision.profile_names == (() if passed else (local_name,))
+
+
+@pytest.mark.parametrize("first, passed", (("instrument.scale", True), ("component.0.density_scale", False)))
+def test_joint_correlation_uses_owner_role_and_requests_local_parameters(first, passed):
+    local = (first, "instrument.footprint_spill_angle_deg")
+    axes = ("first-shared", "second-shared")
+    members = tuple((ParameterReference("left", name),) for name in local)
+    result = _owned_result(axes, members, correlations=((*axes, 0.99),))
+
+    decision = assess_automatic_quality(_problem(local), result)
+
+    assert decision.passed is passed
+    assert decision.profile_names == (() if passed else local)
+
+
+def test_joint_budget_stability_cannot_be_inferred_from_one_member_projection():
+    name = "component.0.thickness_a"
+    result = _owned_result(
+        ("left:" + name,),
+        ((ParameterReference("left", name),),),
+        stop_reason="max_nfev",
+        evidence=("optimizer_budget_exhausted",),
+    )
+    other = SimpleNamespace(**vars(result.best_candidate))
+    other.candidate_id = "E-1"
+    other.stop_reason = "`gtol` termination condition is satisfied."
+    result.candidates = (*result.candidates, other)
+
+    decision = assess_automatic_quality(_problem((name,)), result)
+
+    assert not decision.passed and decision.search_upgrade
+
+
+@pytest.mark.parametrize("joint", (False, True))
+def test_structural_rank_deficiency_blocks_and_requests_owned_profile(joint):
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    local = "component.0.thickness_a"
+    axis = "shared-unmeasured-thickness" if joint else local
+    result = _owned_result((axis,), ((ParameterReference("left", local),),)) if joint else _result()
+    result.uncertainty.covariance_evidence = CovarianceEvidence(
+        (axis,), None, "robust_sandwich_iid", 0, (axis,), "rank_deficient"
+    )
+
+    decision = assess_automatic_quality(_problem((local,)), result)
+
+    assert not decision.passed
+    assert decision.profile_names == (local,)
+    assert decision.reasons == ("unidentifiable structural parameters: " + local,)
+    assert result.uncertainty.covariance_evidence.unidentifiable_names == (axis,)
+
+
+def test_independent_unidentified_nuisance_does_not_block_quality():
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    name = "instrument.footprint_spill_angle_deg"
+    result = _result()
+    result.uncertainty.covariance_evidence = CovarianceEvidence(
+        (name,), None, "robust_sandwich_iid", 0, (name,), "rank_deficient"
+    )
+
+    assert assess_automatic_quality(_problem((name,)), result).passed
 
 
 @pytest.mark.parametrize(
@@ -98,7 +210,7 @@ def test_measured_upper_limit_for_zero_roughness_is_retained_as_an_advisory():
     assert assess_automatic_quality(problem, result).passed
 
 
-def test_roughness_uncertainty_crossing_physical_zero_requests_an_upper_limit_profile():
+def test_roughness_uncertainty_crossing_physical_zero_requests_an_upper_limit_profile(monkeypatch):
     import numpy as np
 
     from xrr_fitter.model.inference import CovarianceEvidence
@@ -107,4 +219,161 @@ def test_roughness_uncertainty_crossing_physical_zero_requests_an_upper_limit_pr
     result = _result()
     result.best_candidate.parameters = (SimpleNamespace(name=name, value=0.3),)
     result.uncertainty.covariance_evidence = CovarianceEvidence((name,), np.array([[4.0]]), "robust_sandwich_iid", 1)
-    assert assess_automatic_quality(_problem((name,)), result).profile_names == (name,)
+    problem = _problem((name,))
+    problem.parameter_definitions = (SimpleNamespace(name=name, lower=0.0, upper=20.0),)
+    monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_dynamic_uppers", lambda *_: {name: 10.0})
+    assert assess_automatic_quality(problem, result).profile_names == (name,)
+
+
+def test_roughness_uncertainty_crossing_geometry_cap_requests_physical_profile():
+    from tests.support.model_cases import prepared_data, simple_structure
+
+    from xrr_fitter.evaluation import encode_physical_vector, evaluate_model, roughness_dynamic_uppers
+    from xrr_fitter.fit.candidates import candidate_from_evaluation
+    from xrr_fitter.fit.problem import compile_fit_problem
+    from xrr_fitter.model.fitting import FitConfig
+    from xrr_fitter.model.inference import CovarianceEvidence
+    from xrr_fitter.model.instrument import InstrumentSpec
+
+    name = "backing.roughness_a"
+    problem = compile_fit_problem(prepared_data(), simple_structure(), InstrumentSpec(), FitConfig.fast(1234))
+    unit = encode_physical_vector(problem, {})
+    upper = roughness_dynamic_uppers(problem, unit)[name]
+    value, sigma = 0.9 * upper, 0.1 * upper
+    unit = encode_physical_vector(problem, {name: value})
+    result = _result()
+    result.best_candidate = candidate_from_evaluation(
+        problem, unit, evaluate_model(problem, unit), candidate_id="E-0", seed_index=0, stop_reason="converged", nfev=1
+    )
+    result.uncertainty.covariance_evidence = CovarianceEvidence(
+        (name,), np.array([[sigma**2]]), "robust_sandwich_iid", 1
+    )
+
+    assert value - 1.96 * sigma > 0.0
+    assert value + 1.96 * sigma > upper
+    decision = assess_automatic_quality(problem, result)
+    assert not decision.passed
+    assert not decision.search_upgrade
+    assert name in decision.profile_names
+
+
+def _roughness_quality_case(monkeypatch, *, value=0.3, boundary=False):
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    name = "backing.roughness_a"
+    problem = _problem((name,))
+    problem.parameter_definitions = (SimpleNamespace(name=name, lower=0.0, upper=20.0),)
+    problem.config.confidence.boundary_fraction = 0.005
+    result = _result(boundaries=(name,) if boundary else ())
+    result.best_candidate.parameters = (SimpleNamespace(name=name, value=value),)
+    result.uncertainty.covariance_evidence = CovarianceEvidence((name,), np.array([[4.0]]), "robust_sandwich_iid", 1)
+    monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_dynamic_uppers", lambda *_: {name: 20.0})
+    return problem, result
+
+
+def _roughness_profile(values, costs, lower_closed=False, upper_closed=True):
+    from xrr_fitter.model.analysis import ParameterProfile
+
+    return ParameterProfile(
+        "backing.roughness_a",
+        np.array(values),
+        np.array(costs),
+        lower_closed,
+        upper_closed,
+        delta_total=1.2,
+        objective_point_count=600,
+        objective_threshold=0.102,
+    )
+
+
+@pytest.mark.parametrize(
+    "profile, passed",
+    (
+        pytest.param(None, False, id="missing-profile"),
+        pytest.param(_roughness_profile([0, 3, 6], [0.1, 0.101, 0.1015], upper_closed=False), False, id="both-open"),
+        pytest.param(_roughness_profile([0, 3, 6], [0.1, 0.101, np.inf], upper_closed=False), False, id="failed-upper"),
+        pytest.param(_roughness_profile([0, 3, 6], [0.1, 0.101, 0.1015]), False, id="no-measured-closure"),
+        pytest.param(_roughness_profile([0, 0.01, 0.02], [0.1, 0.101, 0.2]), False, id="published-value-outside"),
+        pytest.param(_roughness_profile([0.1, 3, 6], [0.1, 0.101, 0.2]), False, id="open-lower-not-zero"),
+        pytest.param(_roughness_profile([0, 0.2, 0.4, 0.6], [0.1, 0.101, np.inf, 0.2]), False, id="gap-before-closure"),
+        pytest.param(_roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]), True, id="measured-upper-zero-lower"),
+        pytest.param(_roughness_profile([0, 0.3, 6], [0.2, 0.1, 0.2], True), True, id="both-measured"),
+    ),
+)
+def test_required_roughness_profile_must_resolve_the_reported_value(monkeypatch, profile, passed):
+    problem, result = _roughness_quality_case(monkeypatch)
+    result.uncertainty.profiles = () if profile is None else (profile,)
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.passed is passed
+    assert not decision.search_upgrade
+    assert decision.profile_names == (() if passed else ("backing.roughness_a",))
+    assert decision.reasons == (() if passed else ("unresolved roughness profile: backing.roughness_a",))
+
+
+def test_missing_required_profile_stays_blocking_when_request_limit_is_zero(monkeypatch):
+    problem, result = _roughness_quality_case(monkeypatch)
+
+    decision = assess_automatic_quality(problem, result, profile_limit=0)
+
+    assert not decision.passed
+    assert decision.profile_names == ()
+    assert not decision.search_upgrade
+
+
+def test_zero_boundary_roughness_profile_must_cover_published_value(monkeypatch):
+    problem, result = _roughness_quality_case(monkeypatch, value=0.1, boundary=True)
+    result.uncertainty.covariance_evidence = None
+    result.uncertainty.profiles = (_roughness_profile([0, 0.01, 0.02], [0.1, 0.101, 0.2]),)
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert not decision.passed
+    assert "parameter boundary hit" in decision.reasons
+    assert decision.profile_names == ("backing.roughness_a",)
+
+
+def test_unresolved_reported_roughness_profile_blocks_without_covariance(monkeypatch):
+    problem, result = _roughness_quality_case(monkeypatch)
+    result.uncertainty.covariance_evidence = None
+    result.uncertainty.profiles = (_roughness_profile([0, 3, 6], [0.1, 0.101, np.inf], upper_closed=False),)
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert not decision.passed
+    assert decision.profile_names == ("backing.roughness_a",)
+
+
+def test_profile_marked_unavailable_cannot_resolve_required_roughness(monkeypatch):
+    from dataclasses import replace
+
+    problem, result = _roughness_quality_case(monkeypatch)
+    result.uncertainty.profiles = (
+        replace(_roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]), interval_kind="unavailable"),
+    )
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert not decision.passed
+
+
+def test_joint_profile_keeps_global_axis_and_resolves_only_its_local_owner(monkeypatch):
+    from dataclasses import replace
+
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    local = "backing.roughness_a"
+    axis = "shared-interface"
+    problem, _unused = _roughness_quality_case(monkeypatch)
+    result = _owned_result((axis,), ((ParameterReference("left", local), ParameterReference("right", local)),))
+    result.best_candidate.parameters = (SimpleNamespace(name=local, value=0.3),)
+    result.uncertainty.covariance_evidence = CovarianceEvidence((axis,), np.array([[4.0]]), "robust_sandwich_iid", 1)
+    profile = replace(_roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]), name=axis)
+    result.uncertainty.profiles = (profile,)
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.passed
+    assert decision.profile_names == ()
+    assert result.uncertainty.profiles[0].name == axis

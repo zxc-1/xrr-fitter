@@ -99,7 +99,9 @@ def test_automatic_publication_preserves_a_periodic_fit_when_profile_hits_constr
     assert control.automation.status is api.AutomaticStatus.PASSED
     assert control.last_valid_result.uncertainty.profiles == ()
 
-    confidence = replace(project.fit_config.confidence, strong_correlation=0.0)
+    # Finite covariance now resolves correlations. Explicit boundary review still
+    # exercises physical profile paths across the periodic geometry constraints.
+    confidence = replace(project.fit_config.confidence, boundary_fraction=0.49)
     project = api.set_fit_config(project, replace(project.fit_config, confidence=confidence))
     assert api.preflight_automatic_fit(project).ready
     checkpoints = []
@@ -117,7 +119,7 @@ def test_automatic_publication_preserves_a_periodic_fit_when_profile_hits_constr
 
 def _assert_periodic_profile_published(dataset, best, control_result) -> None:
     assert dataset.automation.status is api.AutomaticStatus.REVIEW, dataset.automation.reason
-    assert dataset.automation.reason == "strong parameter correlation"
+    assert dataset.automation.reason == "parameter boundary hit"
     result = dataset.last_valid_result
     assert result.best_candidate.objective == pytest.approx(best)
     assert result.best_candidate.objective == pytest.approx(control_result.best_candidate.objective)

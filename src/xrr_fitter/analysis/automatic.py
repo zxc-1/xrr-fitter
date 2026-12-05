@@ -8,7 +8,11 @@ import numpy as np
 
 from xrr_fitter.analysis.boundaries import ZERO_NUISANCE_NAMES, advisory_boundary_hits
 from xrr_fitter.analysis.classification import converged_numerical_witness
-from xrr_fitter.analysis.profile_paths import profile_support_interval
+from xrr_fitter.analysis.roughness_quality import (
+    resolved_roughness_profile,
+    resolved_zero_roughness,
+    roughness_profile_names,
+)
 from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
 from xrr_fitter.model.fitting import candidate_selection_objective
 from xrr_fitter.model.search import evaluation_budget_exhausted
@@ -18,6 +22,9 @@ SEARCH_UPGRADE_EVIDENCE = frozenset(
         "distinct_equivalent_clusters",
         "profile_path_merge_failed",
         "insufficient_cluster_support",
+        "invalid_candidate_evidence",
+        "missing_candidate_clusters",
+        "no_active_candidates",
     }
 )
 PROFILE_REVIEW_EVIDENCE = frozenset({"primary_profile_open"})
@@ -35,48 +42,73 @@ def _failed_decision(reason: str) -> AutomaticQualityDecision:
     return AutomaticQualityDecision(False, True, (), (reason,))
 
 
+def _axis_references(report, name):
+    return report.parameter_members[report.correlation_names.index(name)]
+
+
+def _owned_names(report, name):
+    """Read local parameter identities without relabeling shared numerical axes."""
+    if report.parameter_members is None:
+        return (name,)
+    if len(report.member_residuals) != 1:
+        raise ValueError("joint automatic quality requires exactly one owned member")
+    dataset_id = report.member_residuals[0].dataset_id
+    return tuple(
+        reference.parameter_name for reference in _axis_references(report, name) if reference.dataset_id == dataset_id
+    )
+
+
+def _nuisance_axis(report, name):
+    names = (
+        (name,)
+        if report.parameter_members is None
+        else tuple(reference.parameter_name for reference in _axis_references(report, name))
+    )
+    return all(value.startswith("instrument.") for value in names)
+
+
 def _blocking_boundaries(problem, best, report):
-    hits = report.boundary_hits
-    roughness_limits = _roughness_limits(report)
-    if not ZERO_NUISANCE_NAMES.intersection(hits) and not roughness_limits:
-        return hits
+    hits = tuple(local for name in report.boundary_hits for local in _owned_names(report, name))
     values = {item.name: item.value for item in best.parameters}
+    profiles = _roughness_profiles(report)
+    if not ZERO_NUISANCE_NAMES.intersection(hits) and not profiles:
+        return hits
     advisory = advisory_boundary_hits(problem, values, hits)
-    resolved = _resolved_lower_roughness(problem, values, roughness_limits)
+    resolved = resolved_zero_roughness(problem, values, profiles)
     return tuple(name for name in hits if name not in (*advisory, *resolved))
 
 
-def _roughness_limits(report):
-    limits = []
-    for profile in report.profiles:
-        if not profile.name.endswith("roughness_a") or profile.lower_closed or not profile.upper_closed:
-            continue
-        bounds = profile_support_interval(profile)
-        if bounds is not None and bounds[0] == 0.0:
-            limits.append(profile.name)
-    return tuple(limits)
+def _roughness_profiles(report):
+    return {
+        name: profile
+        for profile in report.profiles
+        for name in _owned_names(report, profile.name)
+        if name.endswith("roughness_a")
+    }
 
 
-def _resolved_lower_roughness(problem, values, names):
-    fraction = problem.config.confidence.boundary_fraction
-    return tuple(
-        item.name
-        for item in problem.parameter_definitions
-        if item.name in names and item.lower == 0.0 and values[item.name] <= fraction * item.upper
-    )
-
-
-def _roughness_profile_names(best, report):
-    covariance = report.covariance_evidence
-    if covariance is None or covariance.matrix is None:
-        return ()
+def _unresolved_roughness_profiles(problem, best, report):
+    profiles = _roughness_profiles(report)
+    required = set(roughness_profile_names(problem, best, _roughness_spreads(report))) | set(profiles)
     values = {item.name: item.value for item in best.parameters}
-    sigma = np.sqrt(np.diag(covariance.matrix))
     return tuple(
         name
-        for name, spread in zip(covariance.names, sigma, strict=True)
-        if name.endswith("roughness_a") and values[name] <= 1.96 * spread
+        for name in values
+        if name in required and (name not in profiles or not resolved_roughness_profile(profiles[name], values[name]))
     )
+
+
+def _roughness_spreads(report):
+    covariance = report.covariance_evidence
+    if covariance is None or covariance.matrix is None:
+        return {}
+    sigma = np.sqrt(np.diag(covariance.matrix))
+    return {
+        local: spread
+        for name, spread in zip(covariance.names, sigma, strict=True)
+        for local in _owned_names(report, name)
+        if local.endswith("roughness_a") and np.isfinite(spread)
+    }
 
 
 def _identifiable_pair(report, pair):
@@ -93,7 +125,7 @@ def _blocking_correlations(report):
     return tuple(
         pair
         for pair in report.strong_correlations
-        if not all(name.startswith("instrument.") for name in pair[:2]) and not _identifiable_pair(report, pair)
+        if not all(_nuisance_axis(report, name) for name in pair[:2]) and not _identifiable_pair(report, pair)
     )
 
 
@@ -102,6 +134,34 @@ def _physical_concern(best, report):
         item for item in best.diagnostics if item.code not in RESIDUAL_ADVISORY_CODES
     )
     return any(item.code != "nevot_croce_applicability_exceeded" for item in diagnostics)
+
+
+def _unidentified_structure(report):
+    covariance = report.covariance_evidence
+    if covariance is None:
+        return ()
+    return tuple(
+        dict.fromkeys(
+            local
+            for name in covariance.unidentifiable_names
+            for local in _owned_names(report, name)
+            if not local.startswith("instrument.")
+        )
+    )
+
+
+def _covariance_failures(report):
+    covariance = report.covariance_evidence
+    if covariance is None or covariance.unavailable_reason is None:
+        return ()
+    reason = covariance.unavailable_reason
+    failures = ("EvaluationConstraintError:", "StatisticalUnavailableError:", "FloatingPointError:", "LinAlgError:")
+    return ("analysis_failed:covariance:" + reason,) if reason.startswith(failures) else ()
+
+
+def _coupled_nuisance(report):
+    covariance = report.covariance_evidence
+    return covariance is not None and covariance.unavailable_reason == "unidentifiable_nuisance_constraint_coupling"
 
 
 def _report_concerns(problem, best, report: object) -> tuple[list[str], set[str]]:
@@ -117,16 +177,31 @@ def _report_concerns(problem, best, report: object) -> tuple[list[str], set[str]
         (bool(correlations), "strong parameter correlation"),
         (report.systematic_residual or report.residual_autocorrelation, "systematic residual"),
         (_physical_concern(best, report), "physical diagnostic"),
+        (report.bootstrap_failure_rate > 0.20, "bootstrap failure rate exceeds 20%"),
     )
     reasons = [message for present, message in conditions if present]
+    reasons.extend(_covariance_failures(report))
     implicated = set(hits)
+    if _coupled_nuisance(report):
+        reasons.append("unidentifiable nuisance constraint coupling")
+        # The covariance evidence names the unresolved source, not its targets.
+        implicated.update(item.name for item in problem.variables if not item.name.startswith("instrument."))
+    unidentified = _unidentified_structure(report)
+    if unidentified:
+        reasons.append("unidentifiable structural parameters: " + ", ".join(unidentified))
+        implicated.update(unidentified)
     for first, second, _value in correlations:
-        implicated.update((first, second))
+        implicated.update(_owned_names(report, first))
+        implicated.update(_owned_names(report, second))
     return reasons, implicated
 
 
 def _evidence_reasons(evidence: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(code for code in evidence if code in SEARCH_UPGRADE_EVIDENCE or code in PROFILE_REVIEW_EVIDENCE)
+    return tuple(code for code in evidence if _blocking_evidence(code))
+
+
+def _blocking_evidence(code):
+    return code in SEARCH_UPGRADE_EVIDENCE or code in PROFILE_REVIEW_EVIDENCE or code.startswith("analysis_failed:")
 
 
 def _structural_names(names: tuple[str, ...]) -> tuple[str, ...]:
@@ -165,6 +240,9 @@ def _unstable_budget_limit(result):
     best = result.best_candidate
     if not evaluation_budget_exhausted(best.stop_reason):
         return False
+    if result.uncertainty.parameter_members is not None:
+        # A matching local projection cannot certify the other joint dimensions.
+        return "optimizer_budget_exhausted_stable" not in result.classification_evidence
     candidates = _final_candidates(result)
     winner = next((i for i, item in enumerate(candidates) if item.candidate_id == best.candidate_id), None)
     return winner is None or not _converged_witness(candidates, winner)
@@ -201,7 +279,9 @@ def assess_automatic_quality(
         return _missing_report_decision(result.classification_evidence)
 
     reasons, implicated = _report_concerns(problem, best, report)
-    implicated.update(_roughness_profile_names(best, report))
+    unresolved = _unresolved_roughness_profiles(problem, best, report)
+    implicated.update(unresolved)
+    reasons.extend("unresolved roughness profile: " + name for name in unresolved)
     evidence = tuple(result.classification_evidence)
     reasons.extend(_evidence_reasons(evidence))
     names = tuple(variable.name for variable in problem.variables)

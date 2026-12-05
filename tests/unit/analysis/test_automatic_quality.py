@@ -45,6 +45,9 @@ def _result(
         prior_conflicts=prior_conflicts,
         covariance_evidence=None,
         profiles=(),
+        parameter_members=None,
+        member_residuals=(),
+        bootstrap_failure_rate=0.0,
     )
     candidate = SimpleNamespace(
         valid=True,
@@ -71,6 +74,122 @@ def test_clean_fast_evidence_passes_without_profiles() -> None:
     assert decision.passed is True
     assert decision.profile_names == ()
     assert decision.search_upgrade is False
+
+
+@pytest.mark.parametrize(
+    "evidence", ("invalid_candidate_evidence", "missing_candidate_clusters", "no_active_candidates")
+)
+def test_missing_valid_classification_evidence_cannot_pass(evidence):
+    decision = assess_automatic_quality(_problem(("component.0.thickness_a",)), _result(evidence=(evidence,)))
+
+    assert not decision.passed
+    assert decision.search_upgrade
+    assert evidence in decision.reasons
+
+
+def test_rejected_attempt_advisory_does_not_block_an_otherwise_valid_result():
+    decision = assess_automatic_quality(
+        _problem(("component.0.thickness_a",)), _result(evidence=("invalid_candidate_attempts:2",))
+    )
+
+    assert decision.passed
+    assert not decision.search_upgrade
+
+
+@pytest.mark.parametrize("failure_rate, passed", ((0.20, True), (0.5, False)))
+def test_failed_bootstrap_cannot_publish_passed_quality(failure_rate, passed):
+    result = _result()
+    result.uncertainty.bootstrap_failure_rate = failure_rate
+
+    decision = assess_automatic_quality(_problem(("component.0.thickness_a",)), result)
+
+    assert decision.passed is passed
+    assert decision.reasons == (() if passed else ("bootstrap failure rate exceeds 20%",))
+
+
+@pytest.mark.parametrize("present_report", (False, True))
+def test_explicit_analysis_failure_always_blocks_even_when_partial_report_survives(present_report):
+    reason = "analysis_failed:FloatingPointError:invalid information matrix"
+    result = _result(evidence=(reason,))
+    if not present_report:
+        result.uncertainty = None
+
+    decision = assess_automatic_quality(_problem(("component.0.thickness_a",)), result)
+
+    assert not decision.passed and not decision.search_upgrade
+    assert reason in decision.reasons
+
+
+def test_covariance_numerical_failure_blocks_with_its_original_reason():
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    name = "component.0.thickness_a"
+    reason = "FloatingPointError:nonfinite joint constraint Jacobian"
+    result = _result()
+    result.uncertainty.covariance_evidence = CovarianceEvidence(
+        (name,), None, "poisson_expected_information", 0, (), reason
+    )
+
+    decision = assess_automatic_quality(_problem((name,)), result)
+
+    assert not decision.passed
+    assert decision.reasons == ("analysis_failed:covariance:" + reason,)
+
+
+def test_partial_nuisance_covariance_unavailability_is_not_an_analysis_failure():
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    name = "instrument.footprint_spill_angle_deg"
+    result = _result()
+    result.uncertainty.covariance_evidence = CovarianceEvidence(
+        (name,), None, "poisson_expected_information", 0, (name,), "rank_deficient"
+    )
+
+    assert assess_automatic_quality(_problem((name,)), result).passed
+
+
+def test_unidentified_nuisance_coupled_into_structure_blocks_and_requests_structural_profiles():
+    from xrr_fitter.analysis.covariance import covariance_from_matrices
+
+    names = ("instrument.scale", "component.0.roughness_a", "component.0.density_scale")
+    data = np.diag([0.0, 1.0, 1.0])
+    physical = np.eye(3)
+    physical[1, 0] = 1.0
+    result = _result()
+    result.uncertainty.covariance_evidence = covariance_from_matrices(
+        names, data, np.zeros((3, 3)), data, physical, method="poisson_expected_information"
+    )
+    covariance = result.uncertainty.covariance_evidence
+    assert covariance.unavailable_reason == "unidentifiable_nuisance_constraint_coupling"
+    assert covariance.unidentifiable_names == ("instrument.scale",)
+
+    decision = assess_automatic_quality(_problem(names), result)
+
+    assert not decision.passed
+    assert not decision.search_upgrade
+    assert decision.reasons == ("unidentifiable nuisance constraint coupling",)
+    # The persisted evidence identifies the nuisance, not its affected targets.
+    assert decision.profile_names == names[1:]
+
+
+def test_independent_unidentified_nuisance_keeps_identifiable_structure_qualified(monkeypatch):
+    from xrr_fitter.analysis.covariance import covariance_from_matrices
+
+    names = ("instrument.scale", "component.0.roughness_a")
+    data = np.diag([0.0, 1.0])
+    result = _result()
+    result.best_candidate.parameters = (SimpleNamespace(name=names[1], value=10.0),)
+    result.uncertainty.covariance_evidence = covariance_from_matrices(
+        names, data, np.zeros((2, 2)), data, np.eye(2), method="poisson_expected_information"
+    )
+
+    problem = _problem(names)
+    problem.parameter_definitions = tuple(SimpleNamespace(name=name, lower=0.0, upper=20.0) for name in names)
+    monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_dynamic_uppers", lambda *_: {names[1]: 20.0})
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.passed
+    assert decision.profile_names == ()
 
 
 @pytest.mark.parametrize(

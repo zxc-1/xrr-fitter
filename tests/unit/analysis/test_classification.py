@@ -131,9 +131,9 @@ def test_strong_correlation_caps_otherwise_trusted_evidence() -> None:
         pytest.param((), None, "missing_candidate_clusters", id="missing-candidate-clusters"),
         pytest.param(
             ((0, 1, 2, 3),),
-            np.asarray([True, False, True, True]),
+            np.asarray([False, False, False, False]),
             "invalid_candidate_evidence",
-            id="invalid-candidate-evidence",
+            id="no-valid-candidate-evidence",
         ),
         pytest.param(
             ((0,), (1,), (2,), (3,)),
@@ -151,7 +151,104 @@ def test_untrusted_classification_reports_the_deciding_evidence(clusters, valid,
         valid=valid,
     )
 
-    assert observed == (ConfidenceClass.UNTRUSTED, (reason,))
+    attempts = () if valid is None else ("invalid_candidate_attempts:4",)
+    assert observed == (ConfidenceClass.UNTRUSTED, (reason, *attempts))
+
+
+@pytest.mark.parametrize("bad_value, bad_cost", ((0.3, np.inf), (np.nan, np.inf), (0.3, 0.0)))
+def test_rejected_attempt_cannot_hide_valid_equivalent_basins(bad_value, bad_cost):
+    vectors = np.array([[0.1], [0.100001], [0.9], [0.900001], [bad_value]])
+    costs = np.array([1.0, 1.00000001, 1.00000002, 1.00000003, bad_cost])
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        vectors, costs, ((0, 1), (2, 3), (4,)), valid=np.array([True, True, True, True, False])
+    )
+
+    assert confidence is ConfidenceClass.MULTIPLE
+    assert reasons == ("distinct_equivalent_clusters", "invalid_candidate_attempts:1")
+
+
+def test_rejected_attempt_cannot_bridge_distinct_valid_basins():
+    vectors = np.array([[0.1], [0.100001], [0.9], [0.900001], *[[x] for x in np.arange(0.14, 0.90, 0.04)]])
+    valid = np.arange(len(vectors)) < 4
+    costs = np.where(valid, 1.0, np.inf)
+    original = cluster_unit_vectors(vectors)
+    assert len(original) == 1
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(vectors, costs, original, valid=valid)
+
+    assert confidence is ConfidenceClass.MULTIPLE
+    assert reasons == ("distinct_equivalent_clusters", f"invalid_candidate_attempts:{len(vectors) - 4}")
+
+
+def test_rejected_attempts_do_not_count_as_valid_cluster_support():
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        np.array([[0.1], [0.100001], [0.100002]]),
+        np.array([1.0, np.inf, np.inf]),
+        ((0, 1, 2),),
+        valid=np.array([True, False, False]),
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert reasons == ("insufficient_cluster_support", "invalid_candidate_attempts:2")
+
+
+def test_supported_valid_basin_retains_rejected_attempt_evidence():
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        np.array([[0.1], [0.100001], [0.100002], [0.9]]),
+        np.array([1.0, 1.0, 1.0, np.inf]),
+        ((0, 1, 2), (3,)),
+        valid=np.array([True, True, True, False]),
+    )
+
+    assert confidence is ConfidenceClass.TRUSTED
+    assert reasons == ("invalid_candidate_attempts:1",)
+
+
+@pytest.mark.parametrize("bad_value, bad_cost", ((np.nan, 0.0), (0.9, np.inf)))
+def test_nonfinite_candidate_marked_valid_remains_explicitly_untrusted(bad_value, bad_cost):
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        np.array([[0.1], [0.100001], [0.100002], [bad_value]]),
+        np.array([1.0, 1.0, 1.0, bad_cost]),
+        ((0, 1, 2), (3,)),
+        valid=np.ones(4, dtype=bool),
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert reasons == ("invalid_candidate_evidence", "invalid_candidate_attempts:1")
+
+
+def test_all_rejected_attempts_retain_explicit_evidence():
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        np.array([[np.nan], [0.9]]), np.array([np.inf, np.inf]), ((0,), (1,)), valid=np.zeros(2, dtype=bool)
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert reasons == ("invalid_candidate_evidence", "invalid_candidate_attempts:2")
+
+
+def test_result_classifies_finite_subset_using_configured_cluster_distance():
+    from xrr_fitter.model.fitting import ConfidenceThresholds
+
+    candidates = tuple(
+        SimpleNamespace(unit_vector=np.array([value]), objective=cost, valid=valid)
+        for value, cost, valid in ((0.10, 1.0, True), (0.16, 1.0, True), (0.22, 1.0, True), (np.nan, np.inf, False))
+    )
+    report = SimpleNamespace(
+        bootstrap_failure_rate=0.0,
+        boundary_hits=(),
+        strong_correlations=(),
+        profiles=(),
+        systematic_residual=False,
+        diagnostics=(),
+        covariance=np.eye(1),
+    )
+    problem = SimpleNamespace(config=SimpleNamespace(confidence=ConfidenceThresholds(cluster_join_distance=0.07)))
+
+    confidence, reasons = classify_result_with_evidence(problem, candidates, report)
+
+    assert confidence is ConfidenceClass.TRUSTED
+    assert reasons == ("invalid_candidate_attempts:1",)
 
 
 @pytest.mark.parametrize(
@@ -383,7 +480,7 @@ def test_classify_result_uses_persisted_global_ranking_costs(monkeypatch) -> Non
     )
     observed: dict[str, np.ndarray] = {}
 
-    def classify(_vectors, costs, _clusters, **_kwargs):
+    def classify(_vectors, costs, **_kwargs):
         observed["costs"] = np.asarray(costs)
         return ConfidenceClass.TRUSTED, ()
 

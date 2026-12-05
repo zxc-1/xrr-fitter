@@ -11,7 +11,6 @@ import numpy as np
 from xrr_fitter.analysis.boundaries import derived_joint_boundary_hits, joint_boundary_hits, unit_boundary_hits
 from xrr_fitter.analysis.classification import (
     classify_candidate_evidence_with_reasons,
-    cluster_unit_vectors,
     converged_numerical_witness,
 )
 from xrr_fitter.analysis.covariance import covariance_method, covariance_summary, joint_covariance
@@ -129,7 +128,11 @@ def _validated_ensemble(
 
 def _eligible_indices(ensemble: _JointEnsemble) -> tuple[int, ...]:
     return tuple(
-        index for index in range(ensemble.count) if ensemble.validity[index] and isfinite(float(ensemble.costs[index]))
+        index
+        for index in range(ensemble.count)
+        if ensemble.validity[index]
+        and isfinite(float(ensemble.costs[index]))
+        and np.all(np.isfinite(ensemble.vectors[index]))
     )
 
 
@@ -244,21 +247,16 @@ def analyze_joint_ensemble(
     report = _with_bootstrap(report, ensemble.vectors, ensemble.identifiers, bootstrap, bootstrap_owner)
     if report.bootstrap_performed and report.bootstrap_failure_rate > 0.20:
         return report, ConfidenceClass.UNTRUSTED, ("bootstrap_failure_rate", *stop_evidence)
-    clusters = (
-        (tuple(range(ensemble.count)),)
-        if ensemble.width == 0
-        else cluster_unit_vectors(ensemble.vectors, thresholds.cluster_join_distance)
-    )
     confidence, evidence = classify_candidate_evidence_with_reasons(
         ensemble.vectors,
         ensemble.costs,
-        clusters,
         valid=ensemble.validity,
         boundary_hits=report.boundary_hits,
         strong_correlations=report.strong_correlations,
         systematic_residual=report.systematic_residual,
         covariance_available=report.covariance is not None,
         diagnostics=report.diagnostics,
+        cluster_join_distance=thresholds.cluster_join_distance,
         distinct_cluster_distance=thresholds.distinct_cluster_distance,
         equivalent_cost_fraction=thresholds.equivalent_cost_fraction,
         equivalent_cost_floor=thresholds.equivalent_cost_floor,
