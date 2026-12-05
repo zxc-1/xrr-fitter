@@ -15,6 +15,11 @@ Angles are converted to radians only for trigonometric functions. Length uses
 `read_xy()` derives `qz_a_inv` directly from the stored `two_theta_deg`, the
 explicit import offset, and `BeamSpec.effective_wavelength_a`.
 
+The fitted offset domain is intersected with the positive incident-angle domain
+of the selected data. Initial hypotheses use the same bounds. Infeasible analysis
+probes retain their constraint reason; known numerical analysis failures retain
+the search result with an explicit review status.
+
 ## Complex SLD And Wavevector
 
 Passive absorption is represented by a nonnegative imaginary SLD:
@@ -28,6 +33,14 @@ kz,j = sqrt((qz / 2)² - 4π(ρj - ρfronting))
 medium. It selects `Im(kz) < 0`; on the real axis it selects `Re(kz) ≥ 0`.
 Only an exactly zero relative imaginary SLD receives the versioned
 `1e-36 Å⁻²` branch selector.
+
+Filename tokens that parse as chemical formulae use composition and density.
+Element densities come from periodictable; sourced compound densities and a broad
+absolute-density domain for unknown compounds are defined in `services/materials.py`.
+Both SLD components scale with density, so absorption adds no independent degree
+of freedom. Unparsed tokens use direct nonnegative real and imaginary SLD. There
+is one material parameterization throughout search, analysis and joint fitting.
+Nominal formula SLD is cached by formula, reference density and wavelength.
 
 ## Fresnel, Roughness, And Parratt
 
@@ -209,6 +222,61 @@ evaluated.
 图注写成 `16–84%` 与 `2.5–97.5%` 分位区间而非 1σ/2σ：后验通常不是高斯的，σ 需要额外
 假定高斯性才有意义，分位数无歧义。
 
+## Coupled Refinement Starts
+
+The first Stage E seed also refines data-resolved ordinary-layer thickness
+modes with all enabled parameters free. Geometry-only coarse searches can lose
+these modes while density, roughness, and resolution are held. Feature extraction
+uses the full measurement and a signal window selected from its noise floor;
+the coarse search grid does not decide which peaks exist. Up to three
+spectral peaks must pass the existing structure-evidence threshold. Each peak
+is bracketed by half a Fourier bin, `π / (qmax - qmin)`, giving at most nine
+additional launches. Bilayers retain both assignments of individual thicknesses
+and thickness differences from interface-separation peaks. The native oxide has
+its own declaration and bounds, outside proportional film partitioning. Fixed
+parameters are preserved. Infeasible proposals are discarded before solving.
+One of the two existing local restart slots challenges native-interface geometry
+with the declared geometry while retaining the resolved films. Periodic structures
+retain their existing period hypotheses.
+
+These launches use the normal local budgets, cancellation, exact-start cache,
+and work evidence. Later seeds can reuse a materially improved elite. Stage
+and fixed-parameter subproblems preserve the original compiled constraint
+domains, including generated periodic drift bounds.
+
+## Automatic Quality And Default Import Corpus
+
+`xrr-fit-v2-poisson-6` separates blocking evidence from notices. Analysis failure,
+noise-inconsistent residuals, unresolved solution clusters, unresolved structural
+boundaries and unstable exhausted searches require review. Physical-zero instrument
+parameters and Nevot–Croce applicability notices remain visible without excluding
+otherwise qualified measurements from joint refinement or uniformity statistics.
+Background uses a `log1p` coordinate relative to the data's noise floor when its
+zero boundary is assessed. Correlation alone does not invalidate an identifiable
+covariance subspace.
+
+A budget-limited winner is stable only when a separate converged final candidate
+agrees within `sqrt(machine epsilon)` in unit coordinates and relative objective.
+Its budget stop remains in the evidence. Converged TRF results may be projected
+onto their reported active bounds only after evaluating the exact boundary and
+confirming that it improves the objective; this never upgrades a budget stop.
+
+Covariance retains finite entries for identifiable parameters and explicitly marks
+independent unidentifiable nuisance axes. Only those declared rows and columns can
+contain null in saved projects. Their exported sigma is blank with a reason; other
+parameter uncertainties remain available. A roughness estimate compatible with
+physical zero receives a profile support interval. Disconnected profile islands
+are not combined into one interval; robust-loss support is not labeled a calibrated
+95% likelihood interval.
+
+The manual `python tools/verify.py default-import` mode exercises filename import
+and `FitConfig.fast` without truth starts or bounds. `tools/default_import_corpus.py
+--output /tmp/xrr-corpus` records the development matrix, negative controls and batch;
+`--holdout` selects the reserved acquisition matrix. Each output binds its source
+commit, time, machine load, truth-domain check and parameter recovery. This is
+synthetic verification; approved real-data acceptance remains `NOT_RUN` until the
+owner supplies those measurements.
+
 ## Pinned Refnx Benchmark
 
 The development reference is refnx commit
@@ -377,18 +445,19 @@ Additional slow-gate checks:
   fire for at least `70%` of the model-error corpus. This percentage counts
   the production field `result.uncertainty.residual_autocorrelation`, not the
   broader `systematic_residual` flag or a test-only ACF helper. The production
-  check sorts fitted unweighted log residuals by q, examines absolute ACF over
-  the first `min(20, N//5)` nonzero lags, and requires at least two lags above
-  `3/sqrt(N)`.
+  check sorts fitted residuals by q and examines the first `min(20, N//5)`
+  nonzero lags. Each lag sum is standardized by the square root of the sum of
+  squared residual products, allowing independent unequal-variance noise. At
+  least two absolute scores must exceed 3. The calibrated detector uses the same
+  statistic; the model-error corpus acceptance percentage is unchanged.
 
 ### Commands
 
 The slow cases use `FitConfig.fast(master_seed=fit_seed)` and retain its
 default `local_workers=4`. Local refinement batches and uncertainty profiles
-use a spawn `ProcessPoolExecutor` only from an importable real `__main__`
-file, in the main non-daemon process, and when no cancellation callback forces
-the threaded path. REPL/`<stdin>` and nested workers therefore fall back from
-the process pool. Stage-B/Stage-E differential evolution currently uses its
+use `ThreadPoolExecutor` through the ordered service task runner. The GUI uses a
+separate spawned background job process; that is not a process pool for fitting.
+Stage-B/Stage-E differential evolution currently uses its
 default single SciPy worker; `local_workers` does not silently change DE
 parallelism. Executable/script entry points must use an
 `if __name__ == "__main__":` guard, and a frozen GUI entry point must also call
@@ -534,6 +603,11 @@ loss and optional scale prior. The MCMC service first validates the retained fit
 against the original context, then supplies the overlaid context to
 `run_problem_mcmc`. An empty sidecar returns the original context and contributes
 the literal `0.0`, leaving `problem_log_probability` bitwise unchanged.
+
+The parameter panel calls `RANGE_ONLY` **先验范围**: its interval supplies an
+MCMC-only `soft_range` prior and does not restrict automatic or manual fitting.
+To restrict the deterministic fit, select **自由** and set its lower and upper
+bounds. Result publication preserves these original settings and priors.
 
 **Fraction-space priors.** A parameter carrying the `roughness_fraction`
 transform is sampled as a fraction of its neighboring thickness, not as an
