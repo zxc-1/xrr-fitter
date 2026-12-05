@@ -177,11 +177,13 @@ def _definition_violations(tree: ast.Module, qt_overrides: set[tuple[str, str]])
     return violations
 
 
-def _assignment_names(node: ast.AST) -> set[str]:
+def _assignment_names(node: ast.Assign | ast.AnnAssign | ast.AugAssign) -> set[str]:
     names: set[str] = set()
-    for target in ast.walk(node):
-        if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
-            names.add(target.id)
+    targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+    for target in targets:
+        for binding in ast.walk(target):
+            if isinstance(binding, ast.Name) and isinstance(binding.ctx, ast.Store):
+                names.add(binding.id)
     return names
 
 
@@ -303,6 +305,35 @@ def test_module_path_fixture_enforces_private_parent_prefix_and_any_task_stage(r
 def test_symbol_fixture_rejects_noncanonical_names(source: str, kind: str) -> None:
     violations = _symbol_violations(ast.parse(source), {})
     assert kind in {violation.kind for violation in violations}
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        "VALUES = tuple(value for name, value in ITEMS.items() if name)",
+        "VALUES = [value for value in ITEMS]",
+        "VALUES = {value for value in ITEMS}",
+        "VALUES = {name: value for name, value in ITEMS.items()}",
+        "VALUES: tuple = tuple(value for value in ITEMS)",
+        "VALUES += tuple(value for value in ITEMS)",
+    ),
+)
+def test_symbol_fixture_keeps_comprehension_variables_out_of_module_constants(source: str) -> None:
+    assert _symbol_violations(ast.parse(source), set()) == ()
+
+
+@pytest.mark.parametrize(
+    ("source", "kind", "name"),
+    (
+        ("values = tuple(value for value in ITEMS)", "constant", "values"),
+        ("VALUES = tuple(badName for badName in ITEMS)", "variable", "badName"),
+        ("FIRST, second = VALUES", "constant", "second"),
+        ("FIRST = second = VALUES", "constant", "second"),
+    ),
+)
+def test_symbol_fixture_still_checks_assignment_targets_and_local_names(source: str, kind: str, name: str) -> None:
+    violations = _symbol_violations(ast.parse(source), set())
+    assert {(item.kind, item.name) for item in violations} == {(kind, name)}
 
 
 def test_symbol_fixture_accepts_snake_capwords_constants_and_real_qt_override() -> None:
