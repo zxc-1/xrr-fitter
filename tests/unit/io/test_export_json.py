@@ -5,11 +5,24 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from tests.unit.io.test_export_tables import PROJECT_REFERENCE, _context
+from tests.unit.io.test_export_tables import AUTOMATIC_EXPORT_CASES, PROJECT_REFERENCE, _context, _with_automatic_status
 
 from xrr_fitter.io import export_tables
 from xrr_fitter.io.export_tables import DatasetExportData, dataset_json_bytes, json_text
 from xrr_fitter.io.project_codec import project_to_dict
+
+
+@pytest.mark.parametrize(("status", "reason"), AUTOMATIC_EXPORT_CASES)
+def test_export_json_preserves_automatic_publication_status_and_reason(status, reason) -> None:
+    context = _with_automatic_status(_context(), status, reason)
+    info = json.loads(dataset_json_bytes(context))["run_info"]
+    automation = context.dataset.automation
+
+    assert info["automatic_status"] == status.value
+    assert info["automatic_status_label"] == automation.status_label
+    assert info["automatic_reason"] == reason
+    assert info["automatic_reason_text"] == automation.reason_text
+    assert info["confidence"] == context.result.confidence.value
 
 
 def _source_groups(payload: dict[str, object]) -> tuple[tuple[int, ...], ...]:
@@ -229,6 +242,10 @@ def test_export_json_v2_preserves_the_documented_field_order() -> None:
         "residual_name",
         "residual_unit",
         "inference",
+        "automatic_status",
+        "automatic_status_label",
+        "automatic_reason",
+        "automatic_reason_text",
     )
     assert json_text({"second": 2, "first": 1}) == '{"second": 2, "first": 1}'
 

@@ -7,7 +7,7 @@ import json
 import numpy as np
 
 from xrr_fitter.io.export_evidence import inference_metadata, residual_metadata
-from xrr_fitter.io.export_tables import DatasetExportData
+from xrr_fitter.io.export_tables import DatasetExportData, automatic_metadata
 from xrr_fitter.model.instrument import PhysicsDiagnostic
 
 
@@ -58,6 +58,10 @@ def _rejected_surface_oxide(
     return context.matching_surface_oxide_rejection and residual
 
 
+def _metadata_lines(metadata: dict[str, str | None]) -> tuple[str, ...]:
+    return tuple(f"{key}: {'' if value is None else value}" for key, value in metadata.items())
+
+
 def run_log_bytes(context: DatasetExportData) -> bytes:
     """Serialize stable warnings, seed lineage, stages, and diagnostics."""
     result = context.result
@@ -91,4 +95,5 @@ def run_log_bytes(context: DatasetExportData) -> bytes:
     lines.extend(_diagnostic_line(context, value) for value in diagnostics)
     if _rejected_surface_oxide(context, diagnostics):
         lines.append("疑似缺失自然氧化层（此前已拒绝建议）")
+    lines.extend(_metadata_lines(automatic_metadata(context)))
     return ("\n".join(lines) + "\n").encode("utf-8")

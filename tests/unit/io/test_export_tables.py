@@ -44,6 +44,7 @@ from xrr_fitter.model.analysis import (
     ParameterProfile,
     UncertaintyReport,
 )
+from xrr_fitter.model.automation import AutomaticStatus
 from xrr_fitter.model.data import PreparedData
 from xrr_fitter.model.export import ExportFileRecord
 from xrr_fitter.model.fitting import FitStageSummary
@@ -56,6 +57,14 @@ PROJECT_REFERENCE = ExportFileRecord(
     "project_snapshot.xrrproj.json",
     123,
     "b" * 64,
+)
+AUTOMATIC_EXPORT_CASES = (
+    (AutomaticStatus.NOT_RUN, None),
+    (AutomaticStatus.PENDING, None),
+    (AutomaticStatus.REFINING, None),
+    (AutomaticStatus.PASSED, "nuisance advisory"),
+    (AutomaticStatus.REVIEW, "systematic residual"),
+    (AutomaticStatus.FAILED, "analysis_failed:known numerical failure"),
 )
 
 
@@ -101,6 +110,44 @@ def _context(dataset_id: str = "curve") -> DatasetExportData:
         matching_surface_oxide_rejection=False,
         project_reference=PROJECT_REFERENCE,
     )
+
+
+def _with_automatic_status(
+    context: DatasetExportData, status: AutomaticStatus, reason: str | None
+) -> DatasetExportData:
+    automation = replace(context.dataset.automation, status=status, reason=reason)
+    dataset = replace(context.dataset, automation=automation)
+    return replace(context, project=replace(context.project, datasets=(dataset,)), dataset=dataset)
+
+
+@pytest.mark.parametrize(
+    ("serializer", "sheet"),
+    ((dataset_workbook_bytes, "RunInfo"), (compatibility_workbook_bytes, "Summary"), (batch_workbook_bytes, "Summary")),
+)
+@pytest.mark.parametrize(("status", "reason"), AUTOMATIC_EXPORT_CASES)
+def test_workbook_preserves_automatic_publication_status_and_reason(serializer, sheet, status, reason) -> None:
+    context = _with_automatic_status(_context_with_parameter_metadata(), status, reason)
+    content = serializer(context if sheet == "RunInfo" else (context,))
+    row = pd.read_excel(BytesIO(content), sheet_name=sheet, keep_default_na=False).iloc[0]
+    automation = context.dataset.automation
+
+    assert row["automatic_status"] == status.value
+    assert row["automatic_status_label"] == automation.status_label
+    assert row["automatic_reason"] == (reason or "")
+    assert row["automatic_reason_text"] == (automation.reason_text or "")
+    assert row["confidence"] == context.result.confidence.value
+
+
+@pytest.mark.parametrize(("status", "reason"), AUTOMATIC_EXPORT_CASES)
+def test_run_log_preserves_automatic_publication_status_and_reason(status, reason) -> None:
+    context = _with_automatic_status(_context(), status, reason)
+    lines = run_log_bytes(context).decode("utf-8").splitlines()
+    automation = context.dataset.automation
+
+    assert f"automatic_status: {status.value}" in lines
+    assert f"automatic_status_label: {automation.status_label}" in lines
+    assert f"automatic_reason: {reason or ''}" in lines
+    assert f"automatic_reason_text: {automation.reason_text or ''}" in lines
 
 
 def _context_with_parameter_metadata(dataset_id: str = "curve") -> DatasetExportData:
@@ -587,6 +634,10 @@ def test_export_workbook_run_info_matches_json_and_keeps_strings_literal() -> No
         "residual_name",
         "residual_unit",
         "inference",
+        "automatic_status",
+        "automatic_status_label",
+        "automatic_reason",
+        "automatic_reason_text",
     ]
     assert row["dataset_id"] == "=1+1"
     assert json.loads(row["dataset_directory_mapping"]) == payload["run_info"]["dataset_directory_mapping"]
@@ -722,6 +773,10 @@ def test_export_csv_and_compatibility_workbook_are_deterministic() -> None:
             "residual_name",
             "residual_unit",
             "inference",
+            "automatic_status",
+            "automatic_status_label",
+            "automatic_reason",
+            "automatic_reason_text",
         ],
         "warnings": ["length-warning"],
         "length_columns": [
@@ -854,6 +909,10 @@ def test_export_log_records_warnings_seed_tree_stages_and_diagnostics() -> None:
             "uncertainty-code: uncertainty diagnostic; full_data_indices=[3]; "
             "qz_a_inv_range=[0.0284725557375,0.0284725557375]",
             "疑似缺失自然氧化层（此前已拒绝建议）",
+            "automatic_status: not_run",
+            "automatic_status_label: 未运行",
+            "automatic_reason: ",
+            "automatic_reason_text: ",
             "",
         )
     )
