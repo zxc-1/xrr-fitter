@@ -140,8 +140,10 @@ def test_automatic_publication_preserves_resumable_search(automatic_roundtrip) -
     assert resumed.best_candidate.objective == fitted.datasets[0].last_valid_result.best_candidate.objective
 
 
-@pytest.mark.parametrize("limit, status", [(1, api.AutomaticStatus.REVIEW), (3, api.AutomaticStatus.PASSED)])
-def test_automatic_budget_retry_checkpoint_resumes(tmp_path, limit, status) -> None:
+@pytest.mark.parametrize(
+    "limit, status, retried", [(1, api.AutomaticStatus.REVIEW, True), (3, api.AutomaticStatus.PASSED, False)]
+)
+def test_automatic_budget_retry_checkpoint_resumes(tmp_path, limit, status, retried) -> None:
     project = _synthetic_project(tmp_path, False)
     config = project.fit_config
     budget = replace(config.budget, local_min_nfev=limit, local_nfev_per_parameter=1)
@@ -149,7 +151,8 @@ def test_automatic_budget_retry_checkpoint_resumes(tmp_path, limit, status) -> N
     fitted = api.fit_automatically(project).updated_project
     dataset = fitted.datasets[0]
     assert dataset.automation.status is status
-    assert dataset.last_valid_result.best_candidate.stop_reason.startswith("budget_retry:")
+    # Feature starts can converge within three evaluations; only exhausted runs retry.
+    assert dataset.last_valid_result.best_candidate.stop_reason.startswith("budget_retry:") is retried
     path = tmp_path / "retry.xrrproj.json"
     api.save_project(fitted, path)
     reopened = api.load_project(path)
@@ -158,6 +161,7 @@ def test_automatic_budget_retry_checkpoint_resumes(tmp_path, limit, status) -> N
     assert checkpoint.stage == "E"
     resumed = api.fit_project(reopened).updated_project.datasets[0].last_valid_result
     assert resumed.best_candidate.objective == dataset.last_valid_result.best_candidate.objective
+    assert resumed.best_candidate.search_evidence == dataset.last_valid_result.best_candidate.search_evidence
 
 
 def _mcmc_axes(structure: api.StructureSpec) -> tuple[set[str], set[str]]:

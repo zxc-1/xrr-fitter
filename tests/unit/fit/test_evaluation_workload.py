@@ -107,6 +107,12 @@ def test_fit_only_still_rejects_an_invalid_fitted_angle_but_ignores_excluded_ang
     problem = compile_fit_problem(data, simple_structure(), InstrumentSpec(footprint_mode="none"), FitConfig.fast(9))
     unit = evaluation.encode_physical_vector(problem, {"instrument.angle_offset_deg": -0.08})
     assert evaluation.evaluate_model(problem, unit, fit_only=True).valid
+    # Probe evaluator failure explicitly; production bounds reject this coordinate earlier.
+    definitions = tuple(
+        replace(item, lower=-0.1) if item.name == "instrument.angle_offset_deg" else item
+        for item in problem.parameter_definitions
+    )
+    problem = replace(problem, parameter_definitions=definitions)
     invalid = evaluation.encode_physical_vector(problem, {"instrument.angle_offset_deg": -0.09})
     with pytest.raises(evaluation.EvaluationConstraintError, match="nonpositive_fitted_incident_angle"):
         evaluation.evaluate_model(problem, invalid, fit_only=True)
