@@ -7,10 +7,13 @@ from dataclasses import replace
 import numpy as np
 
 from tests.support.default_import_recovery import Acquisition, ImportCase, generating_structure
-from xrr_fitter.analysis.covariance import covariance_from_matrices
-from xrr_fitter.analysis.derivatives import physical_parameter_jacobian
+from tests.support.default_import_uncertainty import (
+    truth_sigmas,
+    weak_covariance_measurement,
+    weak_interval_measurement,
+)
 from xrr_fitter.analysis.profile_paths import profile_support_interval
-from xrr_fitter.evaluation import encode_physical_vector, statistical_information, values_by_name
+from xrr_fitter.evaluation import encode_physical_vector, roughness_dynamic_uppers, values_by_name
 from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.parameters import ParameterCoordinate
@@ -200,12 +203,19 @@ def _result_evidence(result) -> dict:
     return record
 
 
-def _acceptance(record, problem, result, case, acquisition):
+def _acceptance(record, problem, result, case, acquisition, dataset_id):
     best = result.best_candidate
     rows = recovery_measurements(problem, best, case, acquisition)
-    sigmas = _truth_sigmas(problem, record["truth"])
+    sigmas = truth_sigmas(problem, record["truth"])
     profiles = () if result.uncertainty is None else result.uncertainty.profiles
     rows = [weak_interval_measurement(row, sigmas.get(row["name"]), profiles) for row in rows]
+    dynamic_uppers = roughness_dynamic_uppers(problem, best.unit_vector)
+    rows = [
+        weak_covariance_measurement(
+            row, sigmas.get(row["name"]), result.uncertainty, problem.parameter_definitions, dynamic_uppers, dataset_id
+        )
+        for row in rows
+    ]
     record["truth_parameter_sigma"] = sigmas
     objective = record["truth"]["objective"]
     objective_ok = objective is not None and best.objective <= objective + max(0.01, 0.005 * objective)
@@ -247,7 +257,7 @@ def dataset_record(project, case: ImportCase, acquisition: Acquisition) -> dict:
         record["negative_control"] = comparison
         record["acceptance_passed"] = record["status"] != "passed" and comparison["separation_passed"]
     else:
-        _acceptance(record, problem, result, case, acquisition)
+        _acceptance(record, problem, result, case, acquisition, dataset.dataset_id)
     return record
 
 
@@ -264,48 +274,3 @@ def negative_control_comparison(problem, case, acquisition, objective):
         "reduced_model_objective": objective,
         "separation_passed": separated,
     }
-
-
-def _truth_sigmas(problem, truth):
-    if truth["objective"] is None:
-        return {}
-    unit = encode_physical_vector(problem, truth["parameters"])
-    names = tuple(item.name for item in problem.variables)
-    data, prior, meat = statistical_information(problem, unit)
-    evidence = covariance_from_matrices(
-        names, data, prior, meat, physical_parameter_jacobian(problem, unit), method="truth_model_score_information"
-    )
-    return _finite_sigmas(evidence)
-
-
-def _finite_sigmas(evidence):
-    if evidence.matrix is None:
-        return {}
-    return {
-        name: float(sigma) if np.isfinite(sigma) else None
-        for name, sigma in zip(evidence.names, np.sqrt(np.diag(evidence.matrix)), strict=True)
-    }
-
-
-def weak_interval_measurement(row, truth_sigma, profiles):
-    """Only demonstrated weak interface roughness may replace point accuracy by support coverage."""
-    if row["passed"] or not row["name"].endswith("roughness_a"):
-        return row
-    if truth_sigma is None or truth_sigma <= row["tolerance"]:
-        return row
-    profile, bounds = _reported_support(row["name"], profiles)
-    if bounds is None:
-        return row
-    return row | {
-        "passed": bounds[0] <= row["truth"] <= bounds[1],
-        "criterion": "reported_support_interval",
-        "truth_sigma": truth_sigma,
-        "reported_interval": bounds,
-        "interval_kind": profile.interval_kind,
-        "confidence_level": profile.confidence_level,
-    }
-
-
-def _reported_support(name, profiles):
-    profile = next((item for item in profiles if item.name == name), None)
-    return profile, None if profile is None else profile_support_interval(profile)

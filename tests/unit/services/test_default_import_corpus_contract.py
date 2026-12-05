@@ -42,17 +42,17 @@ def _lock_density(problem):
 
 
 def test_interval_oracle_requires_both_weak_truth_information_and_reported_coverage():
-    from tests.support import default_import_metrics
+    from tests.support import default_import_uncertainty
 
     profile = _roughness_support()
     row = {"name": "backing.roughness_a", "value": 0.0, "truth": 3.0, "tolerance": 1.5, "passed": False}
-    covered = default_import_metrics.weak_interval_measurement(row, 2.0, (profile,))
+    covered = default_import_uncertainty.weak_interval_measurement(row, 2.0, (profile,))
     assert covered["passed"]
     assert covered["criterion"] == "reported_support_interval"
-    assert not default_import_metrics.weak_interval_measurement(row, 0.1, (profile,))["passed"]
-    assert not default_import_metrics.weak_interval_measurement(row, 2.0, ())["passed"]
+    assert not default_import_uncertainty.weak_interval_measurement(row, 0.1, (profile,))["passed"]
+    assert not default_import_uncertainty.weak_interval_measurement(row, 2.0, ())["passed"]
     outside = row | {"truth": 5.9}
-    assert not default_import_metrics.weak_interval_measurement(outside, 2.0, (profile,))["passed"]
+    assert not default_import_uncertainty.weak_interval_measurement(outside, 2.0, (profile,))["passed"]
 
 
 def _roughness_support():
@@ -81,3 +81,67 @@ def test_negative_control_oracle_compares_the_complete_truth_on_the_same_observa
     assert comparison["complete_truth_objective"] < 0.5
     assert comparison["separation_passed"]
     assert not negative_control_comparison(problem, case, Acquisition(), 0.1)["separation_passed"]
+
+
+def test_weak_interior_roughness_accepts_reported_covariance_normal_approximation():
+    from types import SimpleNamespace
+
+    from tests.support.default_import_uncertainty import weak_covariance_measurement
+
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    name = "backing.roughness_a"
+    row = {"name": name, "value": 5.37, "truth": 3.0, "tolerance": 1.5, "passed": False}
+    covariance = CovarianceEvidence((name,), np.array([[2.015**2]]), "robust_sandwich_iid", 1)
+    report = SimpleNamespace(
+        covariance_evidence=covariance,
+        systematic_residual=False,
+        residual_autocorrelation=False,
+        parameter_members=None,
+    )
+    definitions = (SimpleNamespace(name=name, lower=0.0, upper=20.0),)
+    dynamic_uppers = {name: 20.0}
+    measured = weak_covariance_measurement(row, 1.78, report, definitions, dynamic_uppers, "curve")
+    assert measured["passed"]
+    assert measured["interval_kind"] == "asymptotic_covariance"
+    assert measured["confidence_level"] is None
+    assert measured["nominal_probability"] == 0.95
+    assert not weak_covariance_measurement(row, 0.5, report, definitions, dynamic_uppers, "curve")["passed"]
+    assert not weak_covariance_measurement(row | {"value": 1.0}, 1.78, report, definitions, dynamic_uppers, "curve")[
+        "passed"
+    ]
+    report.systematic_residual = True
+    assert not weak_covariance_measurement(row, 1.78, report, definitions, dynamic_uppers, "curve")["passed"]
+
+
+def test_covariance_oracle_rejects_intervals_crossing_geometry_dependent_cap(tmp_path):
+    from types import SimpleNamespace
+
+    from tests.support.default_import_metrics import _acceptance
+
+    from xrr_fitter.evaluation import encode_physical_vector, evaluate_model
+    from xrr_fitter.fit.candidates import candidate_from_evaluation
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    case, acquisition = DEVELOPMENT_CASES[0], Acquisition()
+    project = default_count_project(tmp_path, (case,))
+    problem = reported_problem(project, project.datasets[0])
+    truth = truth_evaluation(problem, case, acquisition)
+    name = "backing.roughness_a"
+    unit = encode_physical_vector(problem, truth["parameters"] | {name: 5.3, "component.1.thickness_a": 11.0})
+    best = candidate_from_evaluation(
+        problem, unit, evaluate_model(problem, unit), candidate_id="E-0", seed_index=0, stop_reason="converged", nfev=1
+    )
+    report = SimpleNamespace(
+        profiles=(),
+        covariance_evidence=CovarianceEvidence((name,), np.array([[4.0]]), "robust_sandwich_iid", 1),
+        systematic_residual=False,
+        residual_autocorrelation=False,
+        parameter_members=None,
+    )
+    record = {"truth": truth, "status": "passed"}
+    _acceptance(record, problem, SimpleNamespace(best_candidate=best, uncertainty=report), case, acquisition, "Z1")
+
+    measured = next(row for row in record["measurements"] if row["name"] == name)
+    assert record["truth_parameter_sigma"][name] > measured["tolerance"]
+    assert not measured["passed"]
