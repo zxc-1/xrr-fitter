@@ -20,7 +20,7 @@ def test_the_initial_density_table_is_public_and_read_only() -> None:
     table = api.INITIAL_DENSITIES_G_CM3
     assert table["Si3N4"] == pytest.approx(3.17) and table["SiO2"] == pytest.approx(2.20)
     with pytest.raises(TypeError):
-        table["Al2O3"] = 3.95  # type: ignore[index]
+        table["GaN"] = 3.95  # type: ignore[index]
 
 
 def test_the_material_menu_lists_exactly_the_public_table() -> None:
@@ -66,11 +66,11 @@ def test_choosing_a_material_keeps_a_name_the_reader_gave(qtbot) -> None:
 def test_typing_an_unlisted_formula_keeps_the_density_already_on_screen(qtbot) -> None:
     card, commits = _card(qtbot, api.LayerSpec("SiO2", SIO2, 40.0, roughness_a=2.0))
 
-    card.formula_editor.setText("Al2O3")
+    card.formula_editor.setText("GaN")
     card.formula_editor.editingFinished.emit()
 
     layer = commits[-1]
-    assert layer.name == "Al2O3" and layer.material == api.MaterialSpec("Al2O3", "Al2O3", 2.2)
+    assert layer.name == "GaN" and layer.material == api.MaterialSpec("GaN", "GaN", 2.2)
 
 
 def _ok(qtbot, dialog, name: str) -> None:
@@ -90,7 +90,7 @@ def test_new_layer_density_follows_the_formula_and_is_never_a_made_up_one(qtbot)
 
     formula.setText("Si3N4")
     assert density.value() == pytest.approx(3.17)
-    formula.setText("Al2O3")
+    formula.setText("GaN")
     assert density.text() == density.specialValueText()
 
     dialog.findChild(QLineEdit, "layerNameInput").setText("alumina")
@@ -98,12 +98,12 @@ def test_new_layer_density_follows_the_formula_and_is_never_a_made_up_one(qtbot)
     _ok(qtbot, dialog, "layerDialogButtons")
     error = dialog.findChild(QLabel, "layerDialogError")
     assert dialog.result() != QDialog.DialogCode.Accepted
-    assert error.isVisible() and "密度" in error.text() and "Al2O3" in error.text()
+    assert error.isVisible() and "密度" in error.text() and "GaN" in error.text()
 
-    density.setValue(3.95)
+    density.setValue(6.15)
     _ok(qtbot, dialog, "layerDialogButtons")
     assert dialog.result() == QDialog.DialogCode.Accepted
-    assert dialog.layer().material == api.MaterialSpec("Al2O3", "Al2O3", 3.95)
+    assert dialog.layer().material == api.MaterialSpec("GaN", "GaN", 6.15)
 
 
 def test_a_density_the_reader_typed_survives_a_later_formula_change(qtbot) -> None:

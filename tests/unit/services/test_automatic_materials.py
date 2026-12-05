@@ -1,8 +1,9 @@
+import xrr_fitter.api as api
 from xrr_fitter.services.materials import automatic_structure, material_from_token
 
 
 def test_unknown_compound_tokens_are_direct_sld_not_fake_formulas() -> None:
-    for token in ("CrSiC", "SiCMo", "AlScN", "custom-4element"):
+    for token in ("custom-4element", "sapphire"):
         material = material_from_token(token)
         assert material.name == token
         assert material.formula is None
@@ -13,6 +14,23 @@ def test_unknown_compound_tokens_are_direct_sld_not_fake_formulas() -> None:
 def test_known_material_retains_formula_and_nominal_density() -> None:
     material = material_from_token("Si3N4")
     assert (material.formula, material.bulk_density_g_cm3) == ("Si3N4", 3.17)
+
+
+def test_filename_import_keeps_molybdenum_as_an_absorbing_formula_material(tmp_path) -> None:
+    source = tmp_path / "P1 Mo.xy"
+    source.write_text("\n".join(f"{0.1 * index} {index**-4}" for index in range(1, 65)))
+    preset = api.MeasurementPreset("lab", api.BeamSpec("monochromatic"), api.InstrumentSpec())
+    preview = api.preview_import_batch((source,), preset, "molybdenum-import")
+
+    imported = api.import_dataset_batch(api.new_project(), preview)
+
+    assert imported.failures == ()
+    dataset = imported.updated_project.datasets[0]
+    material = dataset.structure.components[0].material
+    assert material == api.MaterialSpec("Mo", "Mo", api.INITIAL_DENSITIES_G_CM3["Mo"])
+    definitions = api.describe_parameters(imported.updated_project, dataset.dataset_id)
+    assert not next(item for item in definitions if item.name == "component.0.density_scale").locked
+    assert not any(item.name.startswith("component.0.sld_") for item in definitions)
 
 
 def test_si_backing_inserts_one_locked_native_oxide() -> None:
@@ -38,7 +56,7 @@ def test_existing_backing_adjacent_exact_sio2_is_not_duplicated() -> None:
 
 
 def test_unknown_direct_sld_density_scale_is_locked_to_one() -> None:
-    _structure, settings = automatic_structure(("CrSiC",), "sapphire")
+    _structure, settings = automatic_structure(("custom-4element",), "sapphire")
     density = next(value for value in settings if value.name == "component.0.density_scale")
     assert (density.initial, density.lower, density.upper, density.locked) == (
         1.0,

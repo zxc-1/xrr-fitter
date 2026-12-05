@@ -142,28 +142,15 @@ def _unlocked_joint_prepared(
     *,
     compile_fit_problem: Callable,
 ) -> tuple[PreparedDatasetFit, ...]:
-    names_by_dataset: dict[str, set[str]] = {}
-    for rule in rules:
-        for member in rule.members:
-            names_by_dataset.setdefault(member.dataset_id, set()).add(member.parameter_name)
     values = []
     for item, prefit in zip(prepared, prefits, strict=True):
         best = prefit.fit_result.best_candidate
         if best is None or not best.valid:
             raise ValueError(f"joint prefit candidate is invalid: {item.dataset_id}")
-        shared = frozenset(names_by_dataset.get(item.dataset_id, ()))
-        accepted_shared = shared.intersection(item.accepted_absorption_names)
-        # A joint consensus supplies the numerical start separately. The only
-        # declaration update is releasing fixed absorption into its shared fit.
-        replacements = {
-            setting.name: replace(setting, freedom=ParameterFreedom.FREE)
-            for setting in item.updated_dataset.parameter_settings
-            if setting.name in accepted_shared and setting.locked
-        }
         values.append(
             _recompiled_automatic_prepared(
                 _automatic_role_prepared(item, AutomaticRole.JOINT, None),
-                _merged_settings(item, replacements),
+                item.updated_dataset.parameter_settings,
                 compile_fit_problem=compile_fit_problem,
             )
         )

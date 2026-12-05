@@ -91,7 +91,7 @@ def _material_definitions(prefix: str, material: MaterialSpec) -> list[Parameter
             "Å⁻²",
             "material",
             material.sld_override_a2.real,
-            -150e-6,
+            0.0,
             150e-6,
             "linear",
             False,
@@ -105,8 +105,7 @@ def _material_definitions(prefix: str, material: MaterialSpec) -> list[Parameter
             0.0,
             20e-6,
             "linear",
-            True,
-            expert_only=True,
+            False,
         ),
     ]
 

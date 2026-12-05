@@ -20,13 +20,12 @@ PROFILE_REVIEW_EVIDENCE = frozenset({"primary_profile_open"})
 class AutomaticQualityDecision:
     passed: bool
     search_upgrade: bool
-    absorption_names: tuple[str, ...]
     profile_names: tuple[str, ...]
     reasons: tuple[str, ...]
 
 
 def _failed_decision(reason: str) -> AutomaticQualityDecision:
-    return AutomaticQualityDecision(False, True, (), (), (reason,))
+    return AutomaticQualityDecision(False, True, (), (reason,))
 
 
 def _report_concerns(report: object) -> tuple[list[str], set[str]]:
@@ -74,19 +73,6 @@ def _profile_names(
     return tuple(name for name in names if name in implicated)[:limit]
 
 
-def _absorption_names(
-    names: tuple[str, ...],
-    report: object,
-    evidence: tuple[str, ...],
-) -> tuple[str, ...]:
-    return tuple(
-        name
-        for name in names
-        if name.endswith(".sld_imag_a2")
-        and (report.systematic_residual or any(code in SEARCH_UPGRADE_EVIDENCE for code in evidence))
-    )
-
-
 def _search_upgrade(evidence: tuple[str, ...], budget_exhausted: bool) -> bool:
     return budget_exhausted or any(code in SEARCH_UPGRADE_EVIDENCE for code in evidence)
 
@@ -94,7 +80,7 @@ def _search_upgrade(evidence: tuple[str, ...], budget_exhausted: bool) -> bool:
 def _missing_report_decision(evidence: tuple[str, ...]) -> AutomaticQualityDecision:
     failures = tuple(item for item in evidence if item.startswith("analysis_failed:"))
     if failures:
-        return AutomaticQualityDecision(False, False, (), (), failures)
+        return AutomaticQualityDecision(False, False, (), failures)
     return _failed_decision("missing quality report")
 
 
@@ -117,7 +103,6 @@ def assess_automatic_quality(
     evidence = tuple(result.classification_evidence)
     reasons.extend(_evidence_reasons(evidence))
     names = tuple(variable.name for variable in problem.variables)
-    definition_names = tuple(definition.name for definition in problem.parameter_definitions)
     profiles = _profile_names(
         names,
         _structural_names(names),
@@ -125,18 +110,12 @@ def assess_automatic_quality(
         reasons,
         profile_limit,
     )
-    absorption = _absorption_names(
-        definition_names,
-        report,
-        evidence,
-    )
     budget_exhausted = evaluation_budget_exhausted(best.stop_reason)
     if budget_exhausted:
         reasons.append("optimizer evaluation budget exhausted")
     return AutomaticQualityDecision(
         not reasons,
         _search_upgrade(evidence, budget_exhausted),
-        absorption,
         profiles,
         tuple(reasons),
     )

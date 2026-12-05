@@ -29,7 +29,7 @@ from xrr_fitter.services.fitting_phases import joint_execution, sharing
 from xrr_fitter.services.materials import automatic_structure
 
 FIT_GROUP_ID = "fit-group-17"
-LAYERS = ("Zr", "Zr", "CrSiC", "CrSiC")
+LAYERS = ("Zr", "Zr", "custom-alloy", "custom-alloy")
 DIRECT_INDICES = (2, 3)
 IMAGINARY_NAMES = ("component.2.sld_imag_a2", "component.3.sld_imag_a2")
 
@@ -38,12 +38,12 @@ def _prepared(
     dataset_id: str,
     dataset_index: int,
     *,
-    released_imag: tuple[int, ...] = DIRECT_INDICES,
     free_imag: tuple[int, ...] = (),
 ) -> fitting.PreparedDatasetFit:
     structure, automatic_settings = automatic_structure(LAYERS, "sapphire")
     settings = (
         *automatic_settings,
+        ParameterSetting("backing.sld_imag_a2", 0.0, 0.0, 20e-6, freedom=ParameterFreedom.FIXED),
         *tuple(
             ParameterSetting(
                 f"component.{index}.sld_imag_a2",
@@ -52,7 +52,7 @@ def _prepared(
                 20e-6,
                 freedom=ParameterFreedom.from_locked(index not in free_imag),
             )
-            for index in released_imag
+            for index in DIRECT_INDICES
         ),
     )
     config = replace(
@@ -260,9 +260,7 @@ def _fit_joint_group(
 
 
 def _objective_outlier_group():
-    prepared = tuple(
-        _prepared(dataset_id, index, released_imag=()) for index, dataset_id in enumerate(("left", "middle", "outlier"))
-    )
+    prepared = tuple(_prepared(dataset_id, index) for index, dataset_id in enumerate(("left", "middle", "outlier")))
     prefits = tuple(_prefit(item, objective) for item, objective in zip(prepared, (1.0, 1.1, 100.0), strict=True))
     joint_results = (
         _fit_result(prepared[0], 0.8, density_scale=0.77),
@@ -281,7 +279,7 @@ def test_automatic_sharing_groups_material_occurrences_and_selected_roughness() 
     )
 
     density = next(rule for rule in rules if "density_scale:Zr" in rule.sharing_key)
-    real_sld = next(rule for rule in rules if "sld_real_a2:CrSiC" in rule.sharing_key)
+    real_sld = next(rule for rule in rules if "sld_real_a2:custom-alloy" in rule.sharing_key)
     first_roughness = next(rule for rule in rules if "roughness_a:component.0" in rule.sharing_key)
     assert (
         density.members,
@@ -322,14 +320,14 @@ def test_automatic_sharing_groups_material_occurrences_and_selected_roughness() 
     assert not any(member.parameter_name.endswith("roughness_a") for rule in material_only for member in rule.members)
 
 
-def test_absorption_sharing_requires_release_evidence_for_every_occurrence() -> None:
+def test_absorption_sharing_requires_free_absorption_for_every_occurrence() -> None:
     complete = (
         _prepared("left", 0, free_imag=DIRECT_INDICES),
         _prepared("right", 1, free_imag=DIRECT_INDICES),
     )
     incomplete = (
         _prepared("left", 0, free_imag=DIRECT_INDICES),
-        _prepared("right", 1, released_imag=(2,), free_imag=(2,)),
+        _prepared("right", 1, free_imag=(2,)),
     )
 
     complete_rules = sharing.automatic_sharing_rules(
@@ -361,10 +359,9 @@ def test_absorption_sharing_requires_release_evidence_for_every_occurrence() -> 
     )
 
 
-def test_absorption_sharing_unlocks_evidence_released_coordinates_for_joint_fit() -> None:
+def test_absorption_sharing_preserves_free_coordinates_for_joint_fit() -> None:
     prepared = tuple(
-        replace(_prepared(dataset_id, index), accepted_absorption_names=IMAGINARY_NAMES)
-        for index, dataset_id in enumerate(("left", "right"))
+        _prepared(dataset_id, index, free_imag=DIRECT_INDICES) for index, dataset_id in enumerate(("left", "right"))
     )
 
     rules = sharing.automatic_sharing_rules(
@@ -397,7 +394,7 @@ def test_absorption_sharing_unlocks_evidence_released_coordinates_for_joint_fit(
 
 
 def test_fixed_absorption_settings_do_not_authorize_sharing() -> None:
-    left = replace(_prepared("left", 0), accepted_absorption_names=IMAGINARY_NAMES)
+    left = _prepared("left", 0, free_imag=DIRECT_INDICES)
     prepared = (left, _prepared("right", 1))
 
     rules = sharing.automatic_sharing_rules(prepared, FIT_GROUP_ID, share_roughness=False)
@@ -407,8 +404,8 @@ def test_fixed_absorption_settings_do_not_authorize_sharing() -> None:
 
 def test_joint_conflict_releases_roughness_once_and_restarts_from_projection() -> None:
     prepared = (
-        _prepared("left", 0, released_imag=()),
-        _prepared("right", 1, released_imag=()),
+        _prepared("left", 0),
+        _prepared("right", 1),
     )
     prefits = (
         _prefit(prepared[0], 1.0),
@@ -465,8 +462,8 @@ def test_joint_conflict_releases_roughness_once_and_restarts_from_projection() -
 
 def test_joint_projection_uses_dataset_local_quality_for_release_and_status() -> None:
     prepared = (
-        _prepared("left", 0, released_imag=()),
-        _prepared("right", 1, released_imag=()),
+        _prepared("left", 0),
+        _prepared("right", 1),
     )
     prefits = (
         _prefit(prepared[0], 1.0),
@@ -692,8 +689,8 @@ def test_isolated_retry_propagates_cancellation(
 
 def test_insufficient_qualified_points_keep_prefits_for_review_without_joint() -> None:
     prepared = (
-        _prepared("qualified", 0, released_imag=()),
-        _prepared("quality-failure", 1, released_imag=()),
+        _prepared("qualified", 0),
+        _prepared("quality-failure", 1),
     )
     prefits = (
         _prefit(prepared[0], 1.0),

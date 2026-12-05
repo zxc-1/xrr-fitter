@@ -29,13 +29,8 @@ from xrr_fitter.analysis.report import AnalysisRequest, uncertainty_seed
 from xrr_fitter.analysis.report import run_analysis as _run_analysis
 from xrr_fitter.analysis.residual_calibration import calibrate_residuals, qualify_poisson_bootstrap
 from xrr_fitter.fit.automatic import (
-    absorption_trial_starts,
-    candidate_from_physical_values,
     continue_local_search,
-    refit_from_physical_values,
-    summarize_search_stage,
 )
-from xrr_fitter.fit.candidates import best_candidate_index, candidate_from_evaluation
 from xrr_fitter.fit.diagnostic_refit import refit_diagnostic_joint, refit_diagnostic_single
 from xrr_fitter.fit.initialization import structure_evidence
 from xrr_fitter.fit.joint_candidates import (
@@ -54,7 +49,7 @@ from xrr_fitter.fit.joint_sharing import (
 )
 from xrr_fitter.fit.joint_solvers import refit_resampled_joint
 from xrr_fitter.fit.local_search import SearchCancelled, StageSkipped
-from xrr_fitter.fit.objective import evaluate_declared_initial, evaluate_vector
+from xrr_fitter.fit.objective import evaluate_declared_initial
 from xrr_fitter.fit.parameters import (
     apply_parameter_settings,
     default_parameter_definitions,
@@ -65,7 +60,7 @@ from xrr_fitter.fit.pipeline import (
     continue_profile_basin,
     run_fit_search,
 )
-from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem, with_parameter_freedom
+from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -79,14 +74,13 @@ from xrr_fitter.model.parameters import (
     SharingRule,
 )
 from xrr_fitter.model.project import DatasetProject, XrrProject
-from xrr_fitter.model.provenance import fit_search_provenance_sha256, joint_residual_owner_sha256
+from xrr_fitter.model.provenance import joint_residual_owner_sha256
 from xrr_fitter.services import bootstrap_ownership as _bootstrap_ownership
 from xrr_fitter.services.datasets import (
     SERVICE_SEED_TREE_VERSION,
     _prepared_current,
     service_seed_branches,
 )
-from xrr_fitter.services.fitting_phases import automatic_absorption as _absorption
 from xrr_fitter.services.fitting_phases import automatic_dataset as _automatic
 from xrr_fitter.services.fitting_phases import base as _base
 from xrr_fitter.services.fitting_phases import joint_analysis as _joint_analysis
@@ -485,30 +479,6 @@ def _automatic_profile_recovery(
     )
 
 
-def _automatic_absorption_search(
-    prepared: PreparedDatasetFit,
-    search,
-    names: tuple[str, ...],
-    *,
-    cancelled: CancellationProbe | None,
-):
-    return _absorption._automatic_absorption_search(
-        prepared,
-        search,
-        names,
-        cancelled=cancelled,
-        with_parameter_freedom=with_parameter_freedom,
-        absorption_trial_starts=absorption_trial_starts,
-        refit_from_physical_values=refit_from_physical_values,
-        candidate_from_physical_values=candidate_from_physical_values,
-        evaluate_vector=evaluate_vector,
-        candidate_from_evaluation=candidate_from_evaluation,
-        best_candidate_index=best_candidate_index,
-        fit_search_provenance_sha256=fit_search_provenance_sha256,
-        summarize_search_stage=summarize_search_stage,
-    )
-
-
 def fit_automatic_prepared_dataset(
     prepared: PreparedDatasetFit,
     *,
@@ -530,7 +500,6 @@ def fit_automatic_prepared_dataset(
         run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         automatic_profile_recovery=_automatic_profile_recovery,
-        automatic_absorption_search=_automatic_absorption_search,
         completed_search_checkpoint=completed_search_checkpoint,
     )
 

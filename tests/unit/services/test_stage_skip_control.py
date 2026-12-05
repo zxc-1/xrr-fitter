@@ -75,9 +75,7 @@ def test_service_search_consumes_skip_but_analysis_and_recovery_do_not(monkeypat
     monkeypatch.setattr(
         fitting,
         "assess_automatic_quality",
-        lambda *_args: SimpleNamespace(
-            passed=True, reasons=(), search_upgrade=False, absorption_names=(), profile_names=()
-        ),
+        lambda *_args: SimpleNamespace(passed=True, reasons=(), search_upgrade=False, profile_names=()),
     )
     run = fitting.fit_automatic_prepared_dataset if automatic else fitting.fit_prepared_dataset
     value = run(prepared, cancelled=probe, checkpoint=checkpoint)

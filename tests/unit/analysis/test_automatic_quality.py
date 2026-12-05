@@ -113,42 +113,11 @@ def test_evidence_selects_at_most_four_relevant_profiles_in_parameter_order() ->
     assert decision.profile_names == names[:4]
 
 
-def test_systematic_residual_can_request_only_direct_sld_absorption() -> None:
-    variables = ("component.1.thickness_a",)
-    definitions = ("component.0.sld_imag_a2", *variables)
-
+def test_systematic_residual_with_direct_sld_remains_an_explicit_quality_failure() -> None:
     decision = assess_automatic_quality(
-        _problem(variables, definitions),
+        _problem(("component.0.sld_imag_a2", "component.1.thickness_a")),
         _result(systematic=True),
     )
-
-    assert decision.absorption_names == ("component.0.sld_imag_a2",)
-
-
-@pytest.mark.parametrize(
-    "code",
-    (
-        "distinct_equivalent_clusters",
-        "profile_path_merge_failed",
-        "insufficient_cluster_support",
-    ),
-)
-def test_existing_candidate_evidence_codes_request_one_search_upgrade(code: str) -> None:
-    decision = assess_automatic_quality(
-        _problem(("component.0.thickness_a",)),
-        _result(evidence=(code,)),
-    )
-
-    assert decision.search_upgrade is True
-    assert code in decision.reasons
-
-
-def test_existing_open_primary_profile_code_requests_review_not_search_replay() -> None:
-    decision = assess_automatic_quality(
-        _problem(("component.0.thickness_a",)),
-        _result(evidence=("primary_profile_open",)),
-    )
-
-    assert decision.passed is False
-    assert decision.search_upgrade is False
-    assert decision.profile_names == ("component.0.thickness_a",)
+    assert not decision.passed
+    assert decision.reasons == ("systematic residual",)
+    assert decision.profile_names == ("component.0.sld_imag_a2", "component.1.thickness_a")

@@ -41,11 +41,10 @@ from tests.support.model_cases import (
 
 from xrr_fitter.analysis.report import AnalysisRequest
 from xrr_fitter.evaluation import encode_physical_vector
-from xrr_fitter.fit.automatic import absorption_trial_starts, candidate_from_physical_values, refit_from_physical_values
-from xrr_fitter.fit.candidates import best_candidate_index, candidate_from_evaluation
+from xrr_fitter.fit.candidates import candidate_from_evaluation
 from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.pipeline import FitSearchRequest
-from xrr_fitter.fit.problem import compile_fit_problem, with_parameter_freedom
+from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.io.xy import xy_bytes
 from xrr_fitter.model.automation import (
     AutomaticRole,
@@ -63,10 +62,6 @@ from xrr_fitter.model.search import SearchAllocation, SearchEvidence
 from xrr_fitter.model.structure import MaterialSpec
 from xrr_fitter.services import fitting
 from xrr_fitter.services.datasets import add_dataset, service_seed_branches
-from xrr_fitter.services.fitting_phases.automatic_absorption import (
-    _automatic_absorption_problem,
-    _automatic_absorption_search,
-)
 from xrr_fitter.services.fitting_phases.automatic_dataset import (
     fit_automatic_prepared_dataset as fit_automatic_prepared_dataset_phase,
 )
@@ -359,127 +354,6 @@ def test_automatic_fit_returns_failed_result_when_stage_e_candidates_are_invalid
     assert result.fit_result.candidates == (invalid,)
 
 
-def test_automatic_absorption_problem_preserves_real_mode_constraints() -> None:
-    problem = _automatic_problem()
-    search = _stage_e_search(problem)
-    baseline = search.best_candidate
-    assert baseline is not None
-    values = {parameter.name: parameter.value for parameter in baseline.parameters}
-
-    trial = _automatic_absorption_problem(
-        problem,
-        ("component.0.sld_imag_a2",),
-        values,
-        with_parameter_freedom=with_parameter_freedom,
-    )
-
-    assert {variable.name for variable in trial.variables} == {
-        *(variable.name for variable in problem.variables),
-        "component.0.sld_imag_a2",
-    }
-    absorption = next(
-        definition for definition in trial.parameter_definitions if definition.name == "component.0.sld_imag_a2"
-    )
-    assert absorption.expert_only is True
-    assert absorption.locked is False
-    assert (
-        next(
-            definition for definition in trial.parameter_definitions if definition.name == "instrument.relative_sigma"
-        ).initial
-        == 0.0
-    )
-    unit = encode_physical_vector(trial, {absorption.name: 2e-6})
-    assert evaluate_vector(trial, unit).valid is True
-
-
-def test_automatic_absorption_rejects_insufficient_gain() -> None:
-    from tests.unit.services.test_absorption_recovery import _coupled_problem, _physical_stage_e
-
-    problem = _coupled_problem(absorption=0)
-    search = _physical_stage_e(problem, (encode_physical_vector(problem, {}),))
-    updated_prepared, result = _automatic_absorption_search(
-        _automatic_prepared(problem),
-        search,
-        ("component.0.sld_imag_a2",),
-        cancelled=None,
-        with_parameter_freedom=with_parameter_freedom,
-        absorption_trial_starts=absorption_trial_starts,
-        refit_from_physical_values=refit_from_physical_values,
-        candidate_from_physical_values=candidate_from_physical_values,
-        evaluate_vector=evaluate_vector,
-        candidate_from_evaluation=candidate_from_evaluation,
-        best_candidate_index=best_candidate_index,
-        fit_search_provenance_sha256=fit_search_provenance_sha256,
-        summarize_search_stage=fitting.summarize_search_stage,
-    )
-
-    assert updated_prepared.problem is problem
-    assert result.best_candidate.objective == search.best_candidate.objective
-    assert result.stage_summaries[-1].total_nfev > search.stage_summaries[-1].total_nfev
-
-
-def _named_value(values, name):
-    return next(value for value in values if value.name == name)
-
-
-@pytest.mark.parametrize("skipped_stages", [(), ("C",)])
-def test_automatic_absorption_replaces_winner_and_preserves_stage_e_lineage(skipped_stages) -> None:
-    from tests.unit.services.test_absorption_recovery import _coupled_problem, _physical_stage_e
-
-    problem = _coupled_problem()
-    search = replace(_physical_stage_e(problem, (encode_physical_vector(problem, {}),)), skipped_stages=skipped_stages)
-    baseline = search.best_candidate
-    assert baseline is not None
-    updated_prepared, result = _automatic_absorption_search(
-        _automatic_prepared(problem),
-        search,
-        ("component.0.sld_imag_a2",),
-        cancelled=None,
-        with_parameter_freedom=with_parameter_freedom,
-        absorption_trial_starts=absorption_trial_starts,
-        refit_from_physical_values=refit_from_physical_values,
-        candidate_from_physical_values=candidate_from_physical_values,
-        evaluate_vector=evaluate_vector,
-        candidate_from_evaluation=candidate_from_evaluation,
-        best_candidate_index=best_candidate_index,
-        fit_search_provenance_sha256=fit_search_provenance_sha256,
-        summarize_search_stage=fitting.summarize_search_stage,
-    )
-
-    assert result.skipped_stages == skipped_stages
-    winner = result.best_candidate
-    assert winner is not None
-    imag_value = _named_value(winner.parameters, "component.0.sld_imag_a2").value
-    fixed = _named_value(updated_prepared.problem.parameter_definitions, "component.0.sld_imag_a2")
-    setting = _named_value(updated_prepared.updated_dataset.parameter_settings, "component.0.sld_imag_a2")
-    assert (
-        winner is not baseline,
-        winner.candidate_id,
-        result.stage_summaries[-1].candidate_ids,
-        imag_value,
-        fixed.locked,
-        fixed.initial,
-        setting.initial,
-        setting.locked,
-        result.parameter_definitions,
-        result.provenance_sha256,
-    ) == (
-        True,
-        baseline.candidate_id,
-        (baseline.candidate_id,),
-        pytest.approx(4e-6),
-        True,
-        pytest.approx(4e-6),
-        pytest.approx(4e-6),
-        True,
-        updated_prepared.problem.parameter_definitions,
-        fit_search_provenance_sha256(updated_prepared.problem, result),
-    )
-    (stage,) = result.stage_summaries
-    assert winner.search_evidence == stage.search_evidence
-    assert len(stage.search_evidence) == len(baseline.search_evidence) + 3
-
-
 def test_automatic_clean_evidence_skips_recovery_bootstrap_and_profiles() -> None:
     problem = _automatic_problem()
     from xrr_fitter.model.parameters import ParameterPrior, PriorSpec
@@ -492,7 +366,6 @@ def test_automatic_clean_evidence_skips_recovery_bootstrap_and_profiles() -> Non
     decision = SimpleNamespace(
         passed=True,
         search_upgrade=False,
-        absorption_names=(),
         profile_names=(),
         reasons=(),
     )
@@ -511,10 +384,6 @@ def test_automatic_clean_evidence_skips_recovery_bootstrap_and_profiles() -> Non
         run_analysis=analyze,
         assess_automatic_quality=lambda *_args, **_kwargs: decision,
         automatic_profile_recovery=lambda *_args, **_kwargs: pytest.fail("clean evidence ran basin recovery"),
-        automatic_absorption_search=lambda current, current_search, *_args, **_kwargs: (
-            current,
-            current_search,
-        ),
         completed_search_checkpoint=fitting.completed_search_checkpoint,
         task_runner_factory=_RecordingTaskRunner,
     )
@@ -537,21 +406,18 @@ def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
             SimpleNamespace(
                 passed=False,
                 search_upgrade=True,
-                absorption_names=(),
                 profile_names=(),
                 reasons=("distinct_equivalent_clusters",),
             ),
             SimpleNamespace(
                 passed=False,
                 search_upgrade=True,
-                absorption_names=(),
                 profile_names=("component.0.thickness_a",),
                 reasons=("distinct_equivalent_clusters",),
             ),
             SimpleNamespace(
                 passed=False,
                 search_upgrade=True,
-                absorption_names=(),
                 profile_names=("component.0.thickness_a",),
                 reasons=("distinct_equivalent_clusters",),
             ),
@@ -577,10 +443,6 @@ def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
         run_analysis=analyze,
         assess_automatic_quality=lambda *_args, **_kwargs: next(decisions),
         automatic_profile_recovery=recover,
-        automatic_absorption_search=lambda current, current_search, *_args, **_kwargs: (
-            current,
-            current_search,
-        ),
         completed_search_checkpoint=fitting.completed_search_checkpoint,
         task_runner_factory=_RecordingTaskRunner,
     )

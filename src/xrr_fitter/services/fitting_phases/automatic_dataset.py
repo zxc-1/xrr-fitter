@@ -157,7 +157,6 @@ def fit_automatic_prepared_dataset(
     run_analysis: Callable,
     assess_automatic_quality: Callable,
     automatic_profile_recovery: Callable,
-    automatic_absorption_search: Callable,
     completed_search_checkpoint: Callable[[FitEvaluationContext, FitSearchResult], FitCheckpoint],
     task_runner_factory: Callable = OrderedTaskRunner,
 ) -> AutomaticPreparedResult:
@@ -211,27 +210,6 @@ def fit_automatic_prepared_dataset(
                 previous_result=fast_result,
             )
             decision = assess_automatic_quality(prepared.problem, fast_result)
-        if decision.absorption_names:
-            updated_prepared, updated = automatic_absorption_search(
-                prepared,
-                search,
-                decision.absorption_names,
-                cancelled=cancelled,
-            )
-            if updated is not search:
-                prepared = updated_prepared
-                search = updated
-                fast_result = _automatic_fast_analysis(
-                    prepared,
-                    search,
-                    progress=progress,
-                    cancelled=cancelled,
-                    task_runner=runner.run,
-                    analysis_request=analysis_request,
-                    run_analysis=run_analysis,
-                    previous_result=fast_result,
-                )
-                decision = assess_automatic_quality(prepared.problem, fast_result)
         if search is not original_search and search.stage_summaries[-1].stage == "E":
             recovered_checkpoint = completed_search_checkpoint(prepared.problem, search)
             prepared = replace(

@@ -11,7 +11,6 @@ from xrr_fitter.model.structure import LayerSpec, PeriodicBlock, StructureSpec
 from xrr_fitter.physics.materials import material_sld
 
 DIRECT_SLD_ANCHORS = (
-    -20.0 * 1e-6,
     0.0 * 1e-6,
     10.0 * 1e-6,
     20.0 * 1e-6,
@@ -83,7 +82,7 @@ def critical_sld_candidates(
     candidates = set(DIRECT_SLD_ANCHORS)
     if edges:
         estimate = edges[0] ** 2 / (16.0 * np.pi)
-        candidates.add(float(np.clip(estimate, -150e-6, 150e-6)))
+        candidates.add(float(np.clip(estimate, 0.0, 150e-6)))
     return tuple(sorted(candidates))
 
 

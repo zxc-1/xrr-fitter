@@ -37,8 +37,6 @@ class PreparedDatasetFit:
     dataset_index: int
     updated_dataset: DatasetProject
     problem: FitEvaluationContext
-    # Only the current prefit may authorize releasing its verified absorption values.
-    accepted_absorption_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

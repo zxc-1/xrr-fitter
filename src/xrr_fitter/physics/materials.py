@@ -6,6 +6,7 @@ from functools import lru_cache
 from math import isfinite
 
 import periodictable
+from periodictable.formulas import formula_grammar
 
 from xrr_fitter.model.structure import MaterialSpec
 
@@ -27,16 +28,40 @@ def _finite_sld(value: complex) -> complex:
 
 @lru_cache(maxsize=256)
 def _parsed_formula(formula: str):
-    """Parse each declared formula once while leaving SLD inputs dynamic.
+    """Validate syntax without catching programming errors from the chemistry library.
 
-    periodictable 的语法错误是 pyparsing 的 ``ParseException``，不是 ``ValueError``；而服务层
-    和 GUI 都按 ``ValueError`` 收拒绝，漏过去的那一种会直接落进 excepthook。pyparsing 不是本
-    仓库声明的依赖，所以按异常基类收，原异常挂在 ``__cause__`` 上、原文留在消息里。
+    The library grammar recognizes invalid text before formula construction, so
+    callers receive ValueError for invalid chemistry without a broad catch.
     """
     try:
-        return periodictable.formula(formula)
-    except Exception as error:
+        if not _formula_parser().matches(formula, parse_all=True):
+            raise ValueError("Expected a complete chemical formula")
+        parsed = periodictable.formula(formula)
+        if not parsed.atoms:
+            raise ValueError("Expected at least one element")
+        return parsed
+    except ValueError as error:
         raise ValueError(f"invalid material formula {formula!r}: {error}") from error
+
+
+@lru_cache(maxsize=1)
+def _formula_parser():
+    return formula_grammar(periodictable.elements)
+
+
+def formula_density_g_cm3(formula: str) -> float | None:
+    """Validate chemistry and return the library's elemental density, if known."""
+    density = _parsed_formula(formula).density
+    return None if density is None else float(density)
+
+
+def elemental_densities_g_cm3() -> dict[str, float]:
+    """periodictable 2.1.0 elemental densities, in g/cm3 at its reference state."""
+    return {
+        element.symbol: float(element.density)
+        for element in periodictable.elements
+        if element.number and element.density is not None and element.density > 0.0
+    }
 
 
 def _formula_sld(

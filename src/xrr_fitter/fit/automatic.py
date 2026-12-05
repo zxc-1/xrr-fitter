@@ -16,7 +16,6 @@ from xrr_fitter.fit.local_search import LocalSearchResult, SearchCancelled, solv
 from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.stages import _summary
 from xrr_fitter.model.fitting import FitCandidate, FitEvaluationContext, FitSearchResult, FitStageSummary
-from xrr_fitter.model.parameters import PhysicalValueError, physical_to_unit
 from xrr_fitter.model.provenance import fit_search_provenance_sha256
 from xrr_fitter.model.search import evaluation_budget_exhausted
 
@@ -26,29 +25,6 @@ def _bounded_nfev(problem: object, max_nfev: int) -> int:
         raise ValueError("max_nfev must be a positive integer")
     configured = int(problem.config.budget.local_min_nfev)
     return max(1, min(max_nfev, configured))
-
-
-def absorption_trial_starts(
-    problem: FitEvaluationContext,
-    baseline_values: dict[str, float],
-    names: tuple[str, ...],
-) -> tuple[tuple[dict[str, float], ...], tuple[str, ...]]:
-    """Preserve relative roughness while generating optional absorption starts."""
-    baseline_unit = evaluation.encode_physical_vector(problem, baseline_values)
-    indices = {coordinate.name: index for index, coordinate in enumerate(problem.variables)}
-    starts = [dict(baseline_values)]
-    warnings = []
-    for name in names:
-        index = indices[name]
-        definition = problem.parameter_definitions[problem.variables[index].parameter_index]
-        value = max(definition.lower, min(2e-6, definition.upper))
-        unit = baseline_unit.copy()
-        unit[index] = physical_to_unit(definition, value)
-        try:
-            starts.append(evaluation.values_by_name(problem, unit))
-        except (evaluation.EvaluationConstraintError, PhysicalValueError) as error:
-            warnings.append(f"absorption start omitted for {name}: {error}")
-    return tuple(starts), tuple(warnings)
 
 
 def _start_mapping(start: object) -> dict[object, object]:
