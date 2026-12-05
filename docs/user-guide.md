@@ -229,7 +229,7 @@ settings = tuple(
         item.initial,
         item.lower,
         item.upper,
-        locked=item.locked,
+        freedom=api.ParameterFreedom.from_locked(item.locked),
     )
     for item in definitions
 )
@@ -403,7 +403,7 @@ stage graph、candidate order、seed ledger 和 joint layout fingerprints。任�
 - 可选 expert MCMC 的 acceptance fraction、split-Rhat、ESS 和 boundary hits。
 
 MCMC 输出固定标为“目标函数伪后验”，不是有已知计数似然时的严格贝叶斯覆盖；
-一键 `fit_project()` 不自动运行 MCMC。
+一键 `fit_automatically()` 和手动 `fit_project()` 均不自动运行 MCMC。
 
 ## 10. Example projects
 
@@ -445,7 +445,7 @@ for dataset in project.datasets:
             item.initial,
             item.lower,
             item.upper,
-            locked=item.locked,
+            freedom=api.ParameterFreedom.from_locked(item.locked),
         )
         for item in definitions
     )
@@ -480,6 +480,9 @@ manifest = api.export_result(
 )
 print(manifest.run_directory)
 ```
+
+上述手动流程发布拟合结果，不改变自动质量状态。需要检查一键质量判定及均匀性统计时，
+将拟合调用改为 `api.fit_automatically(project)`；该流程发布 `PASSED` 或 `REVIEW` 状态。
 
 把四个 example 文件一起复制到另一目录后，JSON 无需编辑；`load_project()` 会把
 新目录设为 runtime `base_directory`，source status 仍应为 `ok`。
