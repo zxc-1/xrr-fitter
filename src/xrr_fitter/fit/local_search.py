@@ -106,8 +106,11 @@ def least_squares_stop_reason(result: OptimizeResult, *, objective_increased: bo
 def evaluated_solver_point(result: OptimizeResult, unit: np.ndarray, evaluate: Callable, cancelled=None):
     """Undo TRF's strict-interior displacement only at converged active bounds.
 
-    The exact bound must be feasible and improve the evaluated objective. Budget
-    termination never receives this convergence-based correction.
+    The exact bound must be feasible and evaluate no worse than the interior
+    point. An equal objective means the displacement changed nothing the model
+    resolves, so the converged point is the bound itself; reporting the offset
+    would leave a parameter a few ulps inside a bound that analysis treats as
+    exact. Budget termination never receives this convergence-based correction.
     """
     evaluation = evaluate(unit)
     _poll(cancelled)
@@ -117,7 +120,7 @@ def evaluated_solver_point(result: OptimizeResult, unit: np.ndarray, evaluate: C
     projected = np.where(result.active_mask < 0, 0.0, np.where(result.active_mask > 0, 1.0, unit))
     corrected = evaluate(projected)
     _poll(cancelled)
-    if corrected.valid and (not evaluation.valid or corrected.objective < evaluation.objective):
+    if corrected.valid and (not evaluation.valid or corrected.objective <= evaluation.objective):
         return projected, corrected, reason + ":active_bound_projection"
     return unit, evaluation, reason
 

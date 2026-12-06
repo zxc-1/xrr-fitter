@@ -186,6 +186,36 @@ def test_converged_solver_projects_active_bound_without_losing_the_boundary_opti
         assert result.converged and not result.objective_increased
 
 
+@pytest.mark.parametrize("joint", (False, True))
+def test_converged_solver_reports_an_exact_active_bound_that_evaluates_equal(monkeypatch, joint):
+    member = _zero_background_problem()
+    problem = compile_joint_problem(("left", "right"), (member, member), ()) if joint else member
+    size = 2 if joint else 1
+    solver = import_module("xrr_fitter.fit.joint_solvers") if joint else _api()
+    # An interior offset far below the model's resolution leaves the objective unchanged,
+    # so it carries no information and the converged point is the exact bound.
+    offset = np.full(size, 1e-300)
+    evaluate = solver.evaluate_joint_vector if joint else _api().evaluate_vector
+    assert evaluate(problem, offset).objective == evaluate(problem, np.zeros(size)).objective
+    monkeypatch.setattr(
+        solver,
+        "least_squares",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            x=offset,
+            active_mask=-np.ones(size, dtype=int),
+            message="ftol",
+            nfev=2,
+            status=2,
+            success=True,
+        ),
+    )
+    start = np.zeros(size)
+    result = solve_joint(problem, start, 40, None) if joint else solver.solve_local(problem, start, max_nfev=40)
+
+    np.testing.assert_array_equal(result.unit_vector, np.zeros(size))
+    assert result.stop_reason == "ftol:active_bound_projection"
+
+
 def test_local_solver_retains_the_start_when_scipy_returns_a_worse_objective(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
