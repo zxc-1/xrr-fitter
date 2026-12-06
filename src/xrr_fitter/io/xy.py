@@ -338,13 +338,36 @@ def _noise_floor(
         return 1e-8, ["高角归一化强度不可表示，R_floor 使用 1e-8"]
     with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
         differences = np.diff(high_values)
-        median = np.median(differences)
-        mad = np.median(np.abs(differences - median))
-        sigma_noise = mad / (0.67448975 * sqrt(2.0))
+        deviation, warnings = _resolved_deviation(
+            np.abs(differences - np.median(differences)),
+            intensity[eligible] / normalization,
+        )
+        sigma_noise = deviation / (0.67448975 * sqrt(2.0))
         floor = 3.0 * float(sigma_noise)
     if not isfinite(floor):
         return 1e-8, ["高角噪声估计不可表示，R_floor 使用 1e-8"]
-    return max(1e-12, floor), []
+    return max(1e-12, floor), warnings
+
+
+def _resolved_deviation(deviations: np.ndarray, normalized: np.ndarray) -> tuple[float, list[str]]:
+    """Return the median absolute step deviation, bounded below by the data's resolution.
+
+    Counts quantize every step. Once at least half of the high-angle steps are
+    equal, as in a sparse counting tail, the median deviation is exactly zero
+    although counting noise is present; the smallest nonzero deviation is then
+    the finest noise the data resolve. A tail without any deviation borrows the
+    faintest positive intensity of the scan as that resolution and says so.
+    """
+    median = float(np.median(deviations))
+    if median > 0.0:
+        return median, []
+    positive = deviations[deviations > 0.0]
+    if positive.size:
+        return float(np.min(positive)), []
+    signal = normalized[np.isfinite(normalized) & (normalized > 0.0)]
+    if not signal.size:
+        return 0.0, []
+    return float(np.min(signal)), ["高角强度没有可分辨的起伏，R_floor 按扫描中最弱的正强度估计"]
 
 
 def _derived_state(

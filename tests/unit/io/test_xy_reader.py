@@ -232,6 +232,55 @@ def test_import_uses_explicit_floor_fallback_when_high_angle_noise_overflows(
     assert not any(item.category is RuntimeWarning for item in caught)
 
 
+ONE_COUNT_FLOOR = 3.0 / (0.67448975 * np.sqrt(2.0))
+
+
+def _counting_curve(tail: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Twenty direct-beam counts of 1e6, a falling body and a sparse high-angle tail."""
+    body = np.geomspace(1e5, 20.0, 60).round()
+    return np.linspace(0.1, 6.0, 100), np.r_[np.full(20, 1e6), body, tail].astype(float)
+
+
+def test_sparse_counting_tail_keeps_one_count_of_noise_resolution(tmp_path: Path) -> None:
+    """Most high-angle steps of a sparse counting tail are zero, so their median deviation is too.
+
+    Counting noise is still present; the smallest nonzero step, one count, is the
+    finest noise the data resolve, the same floor a one-count median would give.
+    """
+    path = tmp_path / "sparse-tail.xy"
+    tail = [0, 0, 1, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+    _write_numeric_curve(path, *_counting_curve(tail))
+
+    data = read_xy(path, beam=MONO)
+
+    assert data.normalization == 1e6
+    assert data.r_floor == pytest.approx(ONE_COUNT_FLOOR / 1e6)
+    assert not any("R_floor" in warning for warning in data.warnings)
+
+
+def test_flat_counting_tail_borrows_the_faintest_recorded_count(tmp_path: Path) -> None:
+    path = tmp_path / "flat-tail.xy"
+    _write_numeric_curve(path, *_counting_curve([0] * 20))
+
+    data = read_xy(path, beam=MONO)
+
+    assert data.r_floor == pytest.approx(ONE_COUNT_FLOOR * 20.0 / 1e6)
+    assert "高角强度没有可分辨的起伏，R_floor 按扫描中最弱的正强度估计" in data.warnings
+
+
+def test_resolved_tail_noise_keeps_its_median_absolute_deviation(tmp_path: Path) -> None:
+    path = tmp_path / "resolved-tail.xy"
+    tail = [40, 47, 38, 52, 44, 41, 50, 36, 45, 49, 39, 43, 51, 37, 46, 42, 48, 35, 44, 40]
+    angles, counts = _counting_curve(tail)
+    _write_numeric_curve(path, angles, counts)
+    steps = np.diff(counts[-20:] / 1e6)
+
+    data = read_xy(path, beam=MONO)
+
+    expected = 3.0 * np.median(np.abs(steps - np.median(steps))) / (0.67448975 * np.sqrt(2.0))
+    assert data.r_floor == pytest.approx(expected)
+
+
 def test_import_rejects_unrepresentable_normalized_intensity_uncertainty(
     tmp_path: Path,
 ) -> None:
