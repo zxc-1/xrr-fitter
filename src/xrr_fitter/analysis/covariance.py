@@ -6,10 +6,12 @@ import numpy as np
 
 from xrr_fitter.analysis.boundaries import advisory_boundary_hits, problem_boundary_hits
 from xrr_fitter.analysis.derivatives import correlation_from_covariance, physical_parameter_jacobian
+from xrr_fitter.analysis.roughness_quality import at_moving_cap
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
     StatisticalUnavailableError,
     encode_physical_vector,
+    roughness_dynamic_uppers,
     statistical_information,
     values_by_name,
 )
@@ -153,6 +155,28 @@ def zero_roughness_hits(problem: FitEvaluationContext, values: dict[str, float],
     )
 
 
+def moving_cap_roughness_hits(
+    problem: FitEvaluationContext, unit_vector: np.ndarray, values: dict[str, float], hits: tuple[str, ...]
+):
+    """Name roughness coordinates resting on their moving geometry cap, as the profile gate does.
+
+    The cap is 49 percent of the thinnest neighbouring layer and moves with the fitted
+    thicknesses, so it couples the roughness to them rather than boxing it in; the
+    information there is regular. A declared upper bound below the cap is a box and
+    stays a boundary solution.
+    """
+    candidates = tuple(name for name in hits if name.endswith("roughness_a"))
+    if not candidates:
+        return ()
+    caps = roughness_dynamic_uppers(problem, unit_vector)
+    fraction = problem.config.confidence.boundary_fraction
+    return tuple(
+        item.name
+        for item in problem.parameter_definitions
+        if item.name in candidates and at_moving_cap(item, values[item.name], caps.get(item.name, item.upper), fraction)
+    )
+
+
 def _variance_coordinate_point(problem, unit_vector, values, zero):
     """Evaluate information where the zero roughness is resolvable in sigma squared.
 
@@ -173,12 +197,13 @@ def problem_covariance(
     unit_vector: np.ndarray,
     residuals: tuple[ResidualEvidence, ...],
 ) -> CovarianceEvidence:
-    """Covariance of the published point; a roughness at its physical zero is listed separately.
+    """Covariance of the published point; a roughness at a physical limit is listed separately.
 
-    Such a roughness keeps its fixed-Å profile as its interval and stays free in the
-    variance coordinate for every other axis. Holding it at zero instead would drop the
-    trade-off with the neighbouring thickness and report a precise native oxide where
-    the data cannot measure one.
+    A roughness at its physical zero or at its moving geometry cap keeps its fixed-Å
+    profile as its interval and stays free for every other axis, at zero in the variance
+    coordinate. Holding it at the limit instead would drop the trade-off with the
+    neighbouring thickness and report a precise native oxide where the data cannot
+    measure one.
     """
     names = tuple(variable.name for variable in problem.variables)
     modes = (problem.config.noise_model,)
@@ -187,7 +212,9 @@ def problem_covariance(
     values = values_by_name(problem, unit_vector)
     excluded = advisory_boundary_hits(problem, values, hits)
     zero = zero_roughness_hits(problem, values, hits)
-    blocking = tuple(name for name in hits if name not in excluded and name not in zero)
+    capped = moving_cap_roughness_hits(problem, unit_vector, values, tuple(name for name in hits if name not in zero))
+    limits = (*zero, *capped)
+    blocking = tuple(name for name in hits if name not in excluded and name not in limits)
     reason = _calibration_unavailable_reason(modes, blocking, residuals)
     try:
         point = _variance_coordinate_point(problem, unit_vector, values, zero)
@@ -201,7 +228,7 @@ def problem_covariance(
             physical,
             method=method,
             unavailable_reason=reason,
-            excluded_names=(*excluded, *zero),
+            excluded_names=(*excluded, *limits),
         )
     except (EvaluationConstraintError, StatisticalUnavailableError, FloatingPointError, np.linalg.LinAlgError) as error:
         return CovarianceEvidence(names, None, method, 0, (), f"{type(error).__name__}:{error}")

@@ -121,12 +121,13 @@ def resolved_cap_roughness(problem, best, profiles, hits):
     return tuple(
         item.name
         for item in selected
-        if _at_moving_cap(item, values[item.name], caps.get(item.name, item.upper), fraction)
+        if at_moving_cap(item, values[item.name], caps.get(item.name, item.upper), fraction)
         and _resolved_profile_minimum(profiles[item.name], values[item.name])
     )
 
 
-def _at_moving_cap(definition, value, cap, fraction):
+def at_moving_cap(definition, value, cap, fraction):
+    """A geometry cap below the declared upper bound, reached within the boundary fraction."""
     return cap < definition.upper and value - definition.lower >= (1.0 - fraction) * (cap - definition.lower)
 
 

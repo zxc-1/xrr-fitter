@@ -443,6 +443,45 @@ def test_roughness_at_its_moving_geometry_cap_is_advisory_only_when_the_physical
     assert result.uncertainty.boundary_hits == ("backing.roughness_a",)
 
 
+@pytest.mark.parametrize(
+    "profile, passed",
+    (
+        pytest.param(_roughness_profile([0, 5, 9.99, 15], [0.1015, 0.1005, 0.1, 0.2]), True, id="resolved"),
+        pytest.param(
+            _roughness_profile([0, 5, 9.99, 15], [0.1015, 0.1005, 0.1, np.inf], upper_closed=False),
+            False,
+            id="unresolved",
+        ),
+    ),
+)
+def test_cap_roughness_listed_beside_an_available_covariance_needs_only_its_resolving_profile(
+    monkeypatch, profile, passed
+):
+    """The covariance lists a roughness at its moving cap separately, keeping the other axes.
+
+    The listing is not rank evidence: the fixed-Å profile that clears the boundary hit
+    decides the roughness, so a resolved cap adds no unidentified-structure reason.
+    """
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    problem, result = _moving_cap_case(monkeypatch, profile, value=9.99, cap=10.0)
+    thickness = SimpleNamespace(name="component.0.thickness_a", lower=5.0, upper=500.0)
+    problem.variables = (*problem.variables, SimpleNamespace(name=thickness.name))
+    problem.parameter_definitions = (*problem.parameter_definitions, thickness)
+    result.best_candidate.parameters = (
+        *result.best_candidate.parameters,
+        SimpleNamespace(name=thickness.name, value=80.0),
+    )
+    names = ("backing.roughness_a", thickness.name)
+    matrix = np.array([[np.nan, np.nan], [np.nan, 0.25]])
+    result.uncertainty.covariance_evidence = CovarianceEvidence(names, matrix, "robust_sandwich_iid", 1, names[:1])
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.passed is passed
+    assert not any(reason.startswith("unidentifiable structural parameters") for reason in decision.reasons)
+
+
 def _domain_case(monkeypatch, costs, *, value, boundary=False, values=(0, 3, 10, 20, 22.5, 23.75, 25, 50)):
     """Backing roughness whose current cap is 6 Å and whose thickest admissible geometry allows 24.5 Å."""
     name = "backing.roughness_a"

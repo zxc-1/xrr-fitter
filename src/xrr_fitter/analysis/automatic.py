@@ -165,6 +165,11 @@ def _unidentified_structure(problem, best, report):
             if not local.startswith("instrument.")
         )
     )
+    if covariance.matrix is not None:
+        # Structural rank deficiency withholds the matrix, so a structural name listed
+        # beside one is a roughness limit; the boundary evidence decides it.
+        listed = set(_local_boundary_hits(report))
+        names = tuple(name for name in names if name not in listed)
     profiles = _roughness_profiles(report)
     if not profiles.keys() & set(names):
         return names
