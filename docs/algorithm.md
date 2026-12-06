@@ -260,7 +260,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-8` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-9` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -276,7 +276,28 @@ onto their reported active bounds only after evaluating the exact boundary and
 confirming that it is feasible and no worse than the interior point; this never
 upgrades a budget stop. An exact tie means TRF's strict-interior offset changed
 nothing the model resolves (a Nevot–Croce factor at zero roughness rounds to one
-on both sides), so the bound itself is the converged value.
+on both sides), so the bound itself is the converged value. TRF marks every
+coordinate within its tolerance of a bound as active, including one whose optimum
+lies a few ulps inside it, so each active coordinate is moved to its exact bound on
+its own, in coordinate order, and keeps it only when the point stays feasible and
+evaluates no worse. A coordinate whose bound is worse no longer vetoes another
+coordinate's exact tie.
+
+Before joint refinement a prefit is isolated only by the blocking quality decision
+it fails; a prefit with notices alone joins the refinement and the statistics.
+Objectives of different curves are not compared with each other: noise draws,
+count levels and fringe content differ, so correct fits in one batch spread more
+than a median-deviation band of three or four members allows. A wrong basin is
+rejected by its own residual and multi-solution evidence.
+
+A joint member whose decision requests roughness profiles is assessed again with
+profiles of the matching global coordinates, computed at the joint winner on the
+joint objective. A shared roughness is a fraction of the common geometric cap:
+each probe holds that fraction, re-optimizes every other global coordinate and
+reports the resulting physical value in Å, so the scan contains the exact physical
+zero. The member decision applies the single-dataset closure rules to those
+values. The joint objective is the members' mean loss and has no likelihood-ratio
+calibration, so the intervals are loss support, not 95% likelihood intervals.
 
 Covariance retains finite entries for identifiable parameters and explicitly marks
 independent unidentifiable nuisance axes. Only those declared rows and columns can

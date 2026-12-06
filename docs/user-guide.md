@@ -97,13 +97,13 @@ SiO2 自然氧化层；若相邻层已是精确 `SiO2`，则不重复插入。�
 
 ```text
 SCHEMA_VERSION = 5
-ALGORITHM_VERSION = "xrr-fit-v2-poisson-8"
+ALGORITHM_VERSION = "xrr-fit-v2-poisson-9"
 ```
 
 加载器会拒绝不支持的 schema 或 algorithm version，不静默迁移成当前算法。
-本次收敛到精确边界时的取值、填满可表示范围的粗糙度剖面判定，以及稀疏计数尾部的
-`r_floor` 更新使用新的算法身份；旧项目和检查点会被明确拒绝，请从原始数据重新导入。
-本次不改变 schema=5，也不改默认噪声模式和拟合预算。
+本次逐个坐标投影到精确边界、联合精修前只按阻断判定隔离预拟合，以及联合精修里按成员
+判定补算粗糙度剖面，都会改变保存结果的含义，因此使用新的算法身份；旧项目和检查点会被
+明确拒绝，请从原始数据重新导入。本次不改变 schema=5，也不改默认噪声模式和拟合预算。
 项目根保存 `fit_config`、`input_angle_kind="two_theta_deg"`、`batch_mode`、
 ordered datasets、sharing rules 和 `ProjectUiState`。`base_directory` 仅在
 `load_project()` 后由项目文件所在目录赋值，是 runtime-only 字段，绝不写入
@@ -688,7 +688,8 @@ Tab 聚焦）后才响应滚轮；未聚焦时滚轮滚动外层面板，不会�
    基底、自动 SiO2 和参数；在默认的「独立」批量模式且未开启高级选项时，点击顶栏
    “一键拟合”或控制区“自动拟合”，运行项目中全部可运行的自动数据集。自动路由仍以
    各自 `import_batch_id` 为边界：单条物理签名走单样品路径，
-   同批同签名多点先并行预拟合，再联合精修。
+   同批同签名多点先并行预拟合，再联合精修。预拟合只有未通过阻断判定时才隔离重拟合，
+   只有提示项的点照常进入联合精修和统计；不同曲线的目标值不互相比较。
 5. 进度显示 dataset、stage、完成数和 best objective。worker 的部分快照会立即更新
    曲线；GUI 线程不执行 optimizer。点击“取消”只请求协作取消，已发布 checkpoint
    保留；关闭窗口超时后必须再次确认才强制终止进程。
