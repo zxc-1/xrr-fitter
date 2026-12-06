@@ -1,4 +1,10 @@
-"""Measured support and covariance exceptions for weak interface recovery."""
+"""Measured support and covariance exceptions for weakly determined parameters.
+
+Section 3.3 of the corpus brief replaces point accuracy by "truth inside the reported
+uncertainty interval" for any parameter that the truth-point information shows to be
+unmeasurable at the acquisition's noise; the SiO2/Si roughness is its example, and a
+native oxide between low-contrast neighbours is another.
+"""
 
 from __future__ import annotations
 
@@ -40,10 +46,8 @@ def demonstrated_weak(truth_sigma, tolerance):
 
 
 def weak_interval_measurement(row, truth_sigma, profiles):
-    """Only demonstrated weak interface roughness may replace point accuracy by support coverage."""
-    if row["passed"] or not row["name"].endswith("roughness_a"):
-        return row
-    if not demonstrated_weak(truth_sigma, row["tolerance"]):
+    """Only a demonstrated weak parameter may replace point accuracy by support coverage."""
+    if row["passed"] or not demonstrated_weak(truth_sigma, row["tolerance"]):
         return row
     profile, bounds = _reported_support(row["name"], profiles)
     if bounds is None:
@@ -65,7 +69,7 @@ def _reported_support(name, profiles):
 
 def weak_covariance_measurement(row, truth_sigma, report, definitions, dynamic_uppers, dataset_id):
     """Use an interior normal approximation only when a measured profile is absent."""
-    if not _weak_roughness_row(row, truth_sigma):
+    if not _weak_row(row, truth_sigma):
         return row
     if not _covariance_report_usable(report):
         return row
@@ -80,17 +84,12 @@ def weak_covariance_measurement(row, truth_sigma, report, definitions, dynamic_u
         "interval_kind": "asymptotic_covariance",
         "confidence_level": None,
         "nominal_probability": 0.95,
-        "advisory": "weak interface roughness; covariance normal approximation is not calibrated coverage",
+        "advisory": "weak parameter; covariance normal approximation is not calibrated coverage",
     }
 
 
-def _weak_roughness_row(row, truth_sigma):
-    return (
-        not row["passed"]
-        and "criterion" not in row
-        and row["name"].endswith("roughness_a")
-        and demonstrated_weak(truth_sigma, row["tolerance"])
-    )
+def _weak_row(row, truth_sigma):
+    return not row["passed"] and "criterion" not in row and demonstrated_weak(truth_sigma, row["tolerance"])
 
 
 def _covariance_report_usable(report):
@@ -101,17 +100,24 @@ def _covariance_report_usable(report):
 
 
 def _covariance_parameter_index(report, name, dataset_id):
+    """Return the covariance axis of a fitted parameter, or None for a derived or fixed one."""
     if report.parameter_members is None:
-        return report.covariance_evidence.names.index(name)
+        names = report.covariance_evidence.names
+        return names.index(name) if name in names else None
     return next(
-        index
-        for index, references in enumerate(report.parameter_members)
-        if any(ref.dataset_id == dataset_id and ref.parameter_name == name for ref in references)
+        (
+            index
+            for index, references in enumerate(report.parameter_members)
+            if any(ref.dataset_id == dataset_id and ref.parameter_name == name for ref in references)
+        ),
+        None,
     )
 
 
 def _covariance_interval(row, report, definitions, dynamic_uppers, dataset_id):
     index = _covariance_parameter_index(report, row["name"], dataset_id)
+    if index is None:
+        return None
     variance = report.covariance_evidence.matrix[index, index]
     if not np.isfinite(variance):
         return None
@@ -119,6 +125,6 @@ def _covariance_interval(row, report, definitions, dynamic_uppers, dataset_id):
     lower, upper = row["value"] - radius, row["value"] + radius
     definition = next(item for item in definitions if item.name == row["name"])
     # Wald intervals that encounter a physical boundary require the measured profile.
-    if lower <= definition.lower or upper >= min(definition.upper, dynamic_uppers[row["name"]]):
+    if lower <= definition.lower or upper >= min(definition.upper, dynamic_uppers.get(row["name"], definition.upper)):
         return None
     return float(lower), float(upper)

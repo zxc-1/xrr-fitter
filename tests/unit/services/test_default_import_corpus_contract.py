@@ -73,6 +73,61 @@ def test_weak_truth_information_uses_the_95_percent_level_of_the_reported_interv
     assert ("criterion" in measured) is weak
 
 
+def test_weak_thickness_is_checked_by_its_reported_interval_like_any_other_parameter():
+    """Section 3.3 of the corpus brief names the SiO2/Si roughness only as an example.
+
+    A native oxide between low-contrast neighbours can be as weakly determined: in the
+    dense short-range acquisition its truth-point sigma is 23 Å against a 3 Å tolerance.
+    """
+    from tests.support import default_import_uncertainty
+
+    from xrr_fitter.model.analysis import ParameterProfile
+
+    name = "component.1.thickness_a"
+    profile = ParameterProfile(
+        name,
+        np.array([4.0, 7.0, 10.0, 13.4, 17.0, 20.0]),
+        np.array([0.2, 0.101, 0.1002, 0.1, 0.101, 0.2]),
+        True,
+        True,
+        delta_total=0.002,
+        objective_threshold=0.102,
+    )
+    row = {"name": name, "value": 13.4, "truth": 10.0, "tolerance": 3.0, "passed": False}
+
+    weak = default_import_uncertainty.weak_interval_measurement(row, 23.2, (profile,))
+    assert weak["passed"]
+    assert weak["criterion"] == "reported_support_interval"
+    strong = default_import_uncertainty.weak_interval_measurement(row, 1.0, (profile,))
+    assert not strong["passed"]
+    assert "criterion" not in strong
+    assert not default_import_uncertainty.weak_interval_measurement(row, 23.2, ())["passed"]
+
+
+def test_weak_thickness_accepts_an_interior_covariance_interval():
+    from types import SimpleNamespace
+
+    from tests.support.default_import_uncertainty import weak_covariance_measurement
+
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    name = "component.1.thickness_a"
+    row = {"name": name, "value": 13.4, "truth": 10.0, "tolerance": 3.0, "passed": False}
+    report = SimpleNamespace(
+        covariance_evidence=CovarianceEvidence((name,), np.array([[2.0**2]]), "robust_sandwich_iid", 1),
+        systematic_residual=False,
+        residual_autocorrelation=False,
+        parameter_members=None,
+    )
+    definitions = (SimpleNamespace(name=name, lower=2.0, upper=50.0),)
+
+    measured = weak_covariance_measurement(row, 2.0, report, definitions, {}, "curve")
+    assert measured["passed"]
+    assert measured["criterion"] == "reported_covariance_interval"
+    reaching = row | {"value": 5.0, "truth": 2.5}
+    assert not weak_covariance_measurement(reaching, 2.0, report, definitions, {}, "curve")["passed"]
+
+
 def _roughness_support():
     from xrr_fitter.model.analysis import ParameterProfile
 
