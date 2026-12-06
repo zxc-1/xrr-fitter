@@ -106,23 +106,33 @@ def least_squares_stop_reason(result: OptimizeResult, *, objective_increased: bo
 def evaluated_solver_point(result: OptimizeResult, unit: np.ndarray, evaluate: Callable, cancelled=None):
     """Undo TRF's strict-interior displacement only at converged active bounds.
 
-    The exact bound must be feasible and evaluate no worse than the interior
-    point. An equal objective means the displacement changed nothing the model
-    resolves, so the converged point is the bound itself; reporting the offset
-    would leave a parameter a few ulps inside a bound that analysis treats as
-    exact. Budget termination never receives this convergence-based correction.
+    Each active coordinate moves to its exact bound on its own, in coordinate
+    order, and stays there when the point remains feasible and evaluates no worse.
+    An equal objective means the displacement changed nothing the model resolves,
+    so the converged point is the bound itself; reporting the offset would leave
+    a parameter a few ulps inside a bound that analysis treats as exact. TRF marks
+    every coordinate within its tolerance as active, including one whose optimum
+    lies just inside, so a joint projection would let that coordinate veto the
+    others. Budget termination never receives this convergence-based correction.
     """
     evaluation = evaluate(unit)
     _poll(cancelled)
     reason = least_squares_stop_reason(result)
     if result.status <= 0 or not np.any(result.active_mask):
         return unit, evaluation, reason
-    projected = np.where(result.active_mask < 0, 0.0, np.where(result.active_mask > 0, 1.0, unit))
-    corrected = evaluate(projected)
-    _poll(cancelled)
-    if corrected.valid and (not evaluation.valid or corrected.objective <= evaluation.objective):
-        return projected, corrected, reason + ":active_bound_projection"
-    return unit, evaluation, reason
+    published, published_evaluation = unit, evaluation
+    for index in np.flatnonzero(result.active_mask):
+        trial = np.array(published, dtype=float, copy=True)
+        trial[index] = 0.0 if result.active_mask[index] < 0 else 1.0
+        corrected = evaluate(trial)
+        _poll(cancelled)
+        if corrected.valid and (
+            not published_evaluation.valid or corrected.objective <= published_evaluation.objective
+        ):
+            published, published_evaluation = trial, corrected
+    if published is unit:
+        return unit, evaluation, reason
+    return published, published_evaluation, reason + ":active_bound_projection"
 
 
 def solve_local(

@@ -216,6 +216,30 @@ def test_converged_solver_reports_an_exact_active_bound_that_evaluates_equal(mon
     assert result.stop_reason == "ftol:active_bound_projection"
 
 
+def test_active_bound_projection_keeps_each_bound_that_evaluates_no_worse() -> None:
+    """一个活动坐标投影后变差，不能连带否决另一个打平的精确边界。
+
+    TRF 把容差内的坐标都标成活动，包括最优值本来就在界内几个 ulp 的坐标。留出集 H2
+    短程批量 W2：基底粗糙度 backing.roughness_a 停在 4e-18、relative_sigma 停在界内
+    1.4e-13，两个都标成活动。只投影粗糙度时目标值不变，relative_sigma 投影到 0 目标值
+    大 7e-16。旧代码整组投影、整组拒绝，粗糙度于是以 2.7e-17 Å 发布，质量门读成
+    "贴零但剖面未解决"。
+    """
+    api = _api()
+    unit = np.array([4.4e-18, 1.4e-13, 0.5])
+
+    def evaluate(value):
+        # Only the second coordinate's interior offset changes the evaluated objective.
+        return SimpleNamespace(valid=True, objective=1.0 + (7e-16 if value[1] == 0.0 else 0.0))
+
+    result = SimpleNamespace(status=2, message="ftol", active_mask=np.array([-1, -1, 0]))
+    published, evaluation, reason = api.evaluated_solver_point(result, unit, evaluate)
+
+    np.testing.assert_array_equal(published, np.array([0.0, 1.4e-13, 0.5]))
+    assert evaluation.objective == 1.0
+    assert reason == "ftol:active_bound_projection"
+
+
 def test_local_solver_retains_the_start_when_scipy_returns_a_worse_objective(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
