@@ -45,6 +45,7 @@ REASON_TEXTS = {
     "insufficient_points": "点数太少",
     "nonfinite_residuals": "残差含非有限值",
     "robust_objective_is_not_a_likelihood": "稳健对数目标不是似然，不能给出似然比区间",
+    "joint_profile_not_likelihood_calibrated": "联合目标是各成员的平均损失，没有似然比标定，只给损失支持区间",
     "prior_present": "存在先验，似然比区间不适用",
     "local_objective_increased": "局部重拟合后目标函数反而上升",
     "poisson_diagnostic_calibration_required": "Poisson 模式需要先做诊断校准",

@@ -227,6 +227,26 @@ def _run_automatic_joint_refinement(
     )
 
 
+def _requested_joint_profiles(problem, decisions) -> tuple[str, ...]:
+    """Map roughness profiles that failing member decisions request onto joint coordinates.
+
+    Only roughness profiles can clear a joint quality concern (a zero or moving-cap
+    boundary, or an unresolved support), so other requested names are not profiled.
+    """
+    requested = {
+        (dataset_id, name)
+        for dataset_id, decision in zip(problem.dataset_ids, decisions, strict=True)
+        if not decision.passed
+        for name in decision.profile_names
+        if name.endswith("roughness_a")
+    }
+    return tuple(
+        variable.name
+        for variable in problem.global_variables
+        if any((member.dataset_id, member.parameter_name) in requested for member in variable.members)
+    )
+
+
 def _assess_automatic_joint_refinement(
     prepared,
     problem,
@@ -237,13 +257,17 @@ def _assess_automatic_joint_refinement(
     assess_automatic_quality,
     analyze_joint_searches,
 ):
-    joint_results = analyze_joint_searches(
-        problem,
-        searches,
-        tuple(item.updated_dataset.parameter_priors for item in prepared),
-        cancelled=cancelled,
-        progress=progress,
+    priors = tuple(item.updated_dataset.parameter_priors for item in prepared)
+    analysis_options = {"cancelled": cancelled, "progress": progress}
+    joint_results = analyze_joint_searches(problem, searches, priors, **analysis_options)
+    local_results = _local_quality_results(prepared, joint_results)
+    decisions = tuple(
+        assess_automatic_quality(item.problem, result) for item, result in zip(prepared, local_results, strict=True)
     )
+    names = _requested_joint_profiles(problem, decisions)
+    if not names:
+        return joint_results, local_results, decisions
+    joint_results = analyze_joint_searches(problem, searches, priors, profile_names=names, **analysis_options)
     local_results = _local_quality_results(prepared, joint_results)
     decisions = tuple(
         assess_automatic_quality(item.problem, result) for item, result in zip(prepared, local_results, strict=True)

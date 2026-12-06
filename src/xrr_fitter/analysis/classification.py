@@ -322,6 +322,12 @@ def _thresholds(problem: object) -> ConfidenceThresholds:
     return getattr(config, "confidence", ConfidenceThresholds())
 
 
+def profile_closure_flags(profiles: tuple[object, ...]) -> tuple[bool, bool]:
+    """Return whether every profile closed and whether a primary profile is open on both sides."""
+    values = tuple(profiles)
+    return _profiles_closed(values), _fully_open_primary(values)
+
+
 def _profiles_closed(profiles: tuple[object, ...]) -> bool:
     return all(profile.lower_closed and profile.upper_closed for profile in profiles)
 
@@ -368,7 +374,7 @@ def classify_result_with_evidence(
         def merge(first, second, limit):
             return default_profile_path_merge(problem, first, second, limit, infeasible_reasons=infeasible_reasons)
 
-    profiles = tuple(report.profiles)
+    profiles_closed, fully_open_primary = profile_closure_flags(report.profiles)
     confidence, evidence = classify_candidate_evidence_with_reasons(
         vectors,
         costs,
@@ -376,8 +382,8 @@ def classify_result_with_evidence(
         valid=valid,
         boundary_hits=tuple(report.boundary_hits),
         strong_correlations=tuple(report.strong_correlations),
-        profiles_closed=_profiles_closed(profiles),
-        fully_open_primary_profile=_fully_open_primary(profiles),
+        profiles_closed=profiles_closed,
+        fully_open_primary_profile=fully_open_primary,
         systematic_residual=report.systematic_residual,
         residual_autocorrelation=report.residual_autocorrelation,
         covariance_available=report.covariance is not None,

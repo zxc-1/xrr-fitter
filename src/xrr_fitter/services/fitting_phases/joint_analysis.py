@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 
 from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.fitting import FitCheckpoint
@@ -154,6 +155,7 @@ def _analyze_joint_searches(
     prior_conflicts: Callable,
     bootstrap: Callable | None = None,
     bootstrap_owner: Callable | None = None,
+    profiles: Callable | None = None,
 ) -> tuple[FitResult, ...]:
     incomplete = _incomplete_joint_results(searches)
     if incomplete is not None:
@@ -180,6 +182,7 @@ def _analyze_joint_searches(
         point_evidence=lambda vector: joint_point_evidence(problem, vector),
         bootstrap=bootstrap,
         bootstrap_owner=bootstrap_owner,
+        profiles=None if profiles is None else partial(profiles, problem),
     )
     report = replace(
         report,

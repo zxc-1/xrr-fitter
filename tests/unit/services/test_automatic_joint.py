@@ -5,13 +5,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from tests.support.model_cases import dataset_project, prepared_data
+from tests.support.model_cases import dataset_project, prepared_data, simple_structure
 
 from xrr_fitter.evaluation import encode_physical_vector
 from xrr_fitter.fit.candidates import candidate_from_evaluation
 from xrr_fitter.fit.joint_candidates import consensus_joint_vector
 from xrr_fitter.fit.joint_pipeline import JointFitRequest
 from xrr_fitter.fit.joint_problem import compile_joint_problem
+from xrr_fitter.fit.joint_solvers import solve_joint
 from xrr_fitter.fit.local_search import SearchCancelled
 from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.problem import compile_fit_problem
@@ -23,7 +24,7 @@ from xrr_fitter.model.automation import (
 )
 from xrr_fitter.model.fitting import FitConfig, FitSearchResult
 from xrr_fitter.model.instrument import InstrumentSpec
-from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting
+from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting, SharingRule
 from xrr_fitter.services import fitting
 from xrr_fitter.services.fitting_phases import joint_execution, joint_selection, sharing
 from xrr_fitter.services.materials import automatic_structure
@@ -172,7 +173,7 @@ def _prefit(
 
 
 def _passing_quality(*_args):
-    return SimpleNamespace(passed=True, reasons=(), search_upgrade=False)
+    return SimpleNamespace(passed=True, reasons=(), search_upgrade=False, profile_names=())
 
 
 def _unexpected_capability(*_args, **_kwargs):
@@ -490,24 +491,28 @@ def test_joint_projection_uses_owned_member_residuals_for_release_and_status() -
                 passed=True,
                 search_upgrade=False,
                 reasons=(),
+                profile_names=(),
                 systematic_residual=False,
             ),
             SimpleNamespace(
                 passed=False,
                 search_upgrade=False,
                 reasons=("systematic residual",),
+                profile_names=(),
                 systematic_residual=True,
             ),
             SimpleNamespace(
                 passed=True,
                 search_upgrade=False,
                 reasons=(),
+                profile_names=(),
                 systematic_residual=False,
             ),
             SimpleNamespace(
                 passed=False,
                 search_upgrade=False,
                 reasons=("systematic residual",),
+                profile_names=(),
                 systematic_residual=True,
             ),
         )
@@ -545,6 +550,120 @@ def test_passed_prefits_join_the_refinement_whatever_their_objective_spread() ->
     )
 
     assert joint_selection._automatic_isolation_reasons(prefits, _passing_quality) == (None, None, None, None)
+
+
+def test_joint_refinement_profiles_the_roughness_its_quality_decisions_request() -> None:
+    """联合精修的质量门要粗糙度 profile 时，必须在联合目标上算出来再判。
+
+    以前联合报告固定 ``profiles=()``：贴近零或上限的共享粗糙度永远"剖面尚未解决"。
+    留出集 H2 seed11 和短程两组批量里，正确的联合精修因此全部需复核。只请求成员
+    判定点名的粗糙度，并映射到联合坐标；判定通过的成员不触发 profile。
+    """
+    prepared = (_prepared("left", 0), _prepared("right", 1))
+    rules = sharing.automatic_sharing_rules(prepared, FIT_GROUP_ID, share_roughness=True)
+    problem = compile_joint_problem(("left", "right"), tuple(item.problem for item in prepared), rules)
+    shared = next(
+        variable.name
+        for variable in problem.global_variables
+        if ParameterReference("left", "component.0.roughness_a") in variable.members
+    )
+    results = _joint_results_with_members(tuple(_fit_result(item, 1.0) for item in prepared))
+    requests = []
+
+    def analyze(_problem, _searches, _priors, **options):
+        requests.append(options.get("profile_names", ()))
+        return results
+
+    def quality(item_problem, _result):
+        first = len(requests) == 1
+        if first and item_problem is prepared[0].problem:
+            return SimpleNamespace(
+                passed=False,
+                reasons=("unresolved roughness profile: component.0.roughness_a",),
+                search_upgrade=False,
+                profile_names=("component.0.thickness_a", "component.0.roughness_a"),
+            )
+        return SimpleNamespace(passed=True, reasons=(), search_upgrade=False, profile_names=())
+
+    _joint_results, _local, decisions = joint_selection._assess_automatic_joint_refinement(
+        prepared,
+        problem,
+        (),
+        cancelled=None,
+        progress=None,
+        assess_automatic_quality=quality,
+        analyze_joint_searches=analyze,
+    )
+
+    assert requests == [(), (shared,)]
+    assert all(decision.passed for decision in decisions)
+
+
+def _shared_backing_problem():
+    free = {"component.0.thickness_a", "backing.roughness_a"}
+    config = replace(FitConfig.fast(1701), local_workers=1, scale_prior_enabled=False)
+    initial = compile_fit_problem(prepared_data(), simple_structure(), InstrumentSpec(footprint_mode="none"), config)
+    settings = tuple(
+        ParameterSetting(
+            item.name,
+            item.initial,
+            item.lower,
+            item.upper,
+            freedom=ParameterFreedom.from_locked(item.name not in free),
+        )
+        for item in initial.parameter_definitions
+    )
+    member = compile_fit_problem(initial.data, initial.structure, initial.instrument, config, settings)
+    rule = SharingRule(
+        "shared-backing-roughness",
+        (ParameterReference("left", "backing.roughness_a"), ParameterReference("right", "backing.roughness_a")),
+    )
+    return compile_joint_problem(("left", "right"), (member, member), (rule,))
+
+
+def test_joint_roughness_profile_reports_physical_angstroms_from_the_joint_objective() -> None:
+    """共享粗糙度的联合 profile：横轴是物理 Å、最低点是精确的零，最小值就是联合最优目标。"""
+    problem = _shared_backing_problem()
+    solved = solve_joint(problem, np.full(len(problem.global_variables), 0.5), 200, None)
+    progress = []
+
+    (profile,) = fitting._joint_profiles(
+        problem, solved.unit_vector, names=("shared-backing-roughness",), progress=progress.append
+    )
+
+    member = fitting.scatter_joint_vector(problem, solved.unit_vector)[0]
+    physical = fitting.values_by_name(problem.problems[0], member)["backing.roughness_a"]
+    assert profile.name == "shared-backing-roughness"
+    assert profile.interval_kind == "loss_support"
+    assert np.min(profile.values) == 0.0
+    assert physical in profile.values
+    assert np.isclose(np.min(profile.objectives), solved.evaluation.objective, rtol=1e-6)
+    assert [(item.stage, item.completed, item.total) for item in progress] == [("profile", 0, 1), ("profile", 1, 1)]
+
+
+def test_passed_joint_decisions_request_no_joint_profile() -> None:
+    prepared = (_prepared("left", 0), _prepared("right", 1))
+    problem = compile_joint_problem(("left", "right"), tuple(item.problem for item in prepared), ())
+    results = _joint_results_with_members(tuple(_fit_result(item, 1.0) for item in prepared))
+    requests = []
+
+    def analyze(_problem, _searches, _priors, **options):
+        requests.append(options.get("profile_names", ()))
+        return results
+
+    joint_selection._assess_automatic_joint_refinement(
+        prepared,
+        problem,
+        (),
+        cancelled=None,
+        progress=None,
+        assess_automatic_quality=lambda *_args: SimpleNamespace(
+            passed=True, reasons=(), search_upgrade=False, profile_names=("component.0.roughness_a",)
+        ),
+        analyze_joint_searches=analyze,
+    )
+
+    assert requests == [()]
 
 
 def test_quality_isolated_point_retries_with_joint_material_values_locked() -> None:

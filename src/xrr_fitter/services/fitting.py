@@ -24,10 +24,11 @@ from xrr_fitter.analysis.mcmc import (
     run_problem_mcmc,
     with_parameter_priors,
 )
-from xrr_fitter.analysis.profiles import recover_profile_basin
+from xrr_fitter.analysis.profiles import profile_parameter, recover_profile_basin
 from xrr_fitter.analysis.report import AnalysisRequest, uncertainty_seed
 from xrr_fitter.analysis.report import run_analysis as _run_analysis
 from xrr_fitter.analysis.residual_calibration import calibrate_residuals, qualify_poisson_bootstrap
+from xrr_fitter.evaluation import cached_least_squares_callbacks, values_by_name
 from xrr_fitter.fit.automatic import (
     continue_local_search,
 )
@@ -38,11 +39,17 @@ from xrr_fitter.fit.joint_candidates import (
     joint_candidate_vectors,
 )
 from xrr_fitter.fit.joint_continuation import continue_joint_search
-from xrr_fitter.fit.joint_evaluation import evaluate_joint_vector, joint_inference_layout
+from xrr_fitter.fit.joint_evaluation import (
+    evaluate_joint_vector,
+    joint_inference_layout,
+    joint_least_squares_loss,
+    joint_least_squares_system,
+)
 from xrr_fitter.fit.joint_pipeline import JointFitRequest, run_joint_fit
 from xrr_fitter.fit.joint_problem import compile_joint_problem
 from xrr_fitter.fit.joint_sharing import (
     initial_joint_vector,
+    scatter_joint_vector,
 )
 from xrr_fitter.fit.joint_sharing import (
     validate_sharing_rules as validate_compiled_sharing_rules,
@@ -616,6 +623,74 @@ def _joint_bootstrap(
     return qualify_poisson_bootstrap(sampling, problem.problems, residuals)
 
 
+def _joint_physical_value(problem, index, unit):
+    member = problem.global_variables[index].members[0]
+    dataset_index = problem.dataset_ids.index(member.dataset_id)
+    local = scatter_joint_vector(problem, unit)[dataset_index]
+    return values_by_name(problem.problems[dataset_index], local)[member.parameter_name]
+
+
+def _joint_objective_value(problem, unit):
+    evaluation = evaluate_joint_vector(problem, unit, fit_only=True)
+    return evaluation.objective if evaluation.valid else float("inf")
+
+
+def _joint_profile_options(problem):
+    """Use the loss-support band: the joint objective has no likelihood-ratio calibration."""
+    robust = all(member.config.noise_model == "robust_log" for member in problem.problems)
+    reason = "robust_objective_is_not_a_likelihood" if robust else "joint_profile_not_likelihood_calibrated"
+    metadata = {
+        "interval_kind": "loss_support",
+        "confidence_level": None,
+        "method": "objective_tolerance",
+        "unavailable_reason": reason,
+        "objective_point_count": sum(member.objective_point_count for member in problem.problems),
+    }
+    return {"objective_delta": None, "interval_options": metadata}
+
+
+def _joint_profiles(problem, vector, *, names, cancelled=None, progress=None):
+    """Profile global joint coordinates at one joint point, re-optimizing all others.
+
+    The scan holds the requested global unit coordinate and reports each probe's
+    physical value. A shared roughness is a fraction of the common geometric cap,
+    so its zero is exact while the cap moves with the re-optimized thicknesses.
+    """
+    variables = tuple(variable.name for variable in problem.global_variables)
+    config = problem.problems[0].config
+    maximum = max(config.budget.local_min_nfev, config.budget.local_nfev_per_parameter * max(1, len(variables)))
+    residual, jacobian = cached_least_squares_callbacks(partial(joint_least_squares_system, problem))
+    objective = partial(_joint_objective_value, problem)
+    center = objective(vector)
+
+    def publish(completed, message):
+        if progress is not None:
+            progress(FitProgress(None, "profile", completed, len(names), center, message))
+
+    publish(0, f"joint profile 0/{len(names)}")
+    profiles = []
+    for completed, name in enumerate(names, start=1):
+        index = variables.index(name)
+        profiles.append(
+            profile_parameter(
+                objective,
+                vector,
+                parameter_index=index,
+                name=name,
+                steps=config.profile_steps,
+                value_mapper=partial(_joint_physical_value, problem, index),
+                residual=residual,
+                residual_jacobian=jacobian,
+                residual_loss=joint_least_squares_loss(problem),
+                least_squares_max_nfev=maximum,
+                cancelled=cancelled,
+                **_joint_profile_options(problem),
+            )
+        )
+        publish(completed, f"joint profile {completed}/{len(names)}: {name}")
+    return tuple(profiles)
+
+
 def _analyze_joint_searches(
     problem,
     searches,
@@ -625,15 +700,23 @@ def _analyze_joint_searches(
     cancelled=None,
     progress=None,
     task_runner=None,
+    profile_names=(),
+    point_cache=None,
 ) -> tuple[FitResult, ...]:
-    # This operation alone owns the cache; even the bootstrap checks the exact
-    # numerical owner before reusing the common family and covariance evidence.
+    # One operation owns the cache; even the bootstrap checks the exact numerical
+    # owner before reusing the common family and covariance evidence. A caller may
+    # pass one cache to repeated analyses of the same joint search.
     point_evidence = partial(
         _joint_point_evidence,
         cancelled=cancelled,
         progress=progress,
         task_runner=task_runner,
-        cache={},
+        cache={} if point_cache is None else point_cache,
+    )
+    profiles = (
+        partial(_joint_profiles, names=tuple(profile_names), cancelled=cancelled, progress=progress)
+        if profile_names
+        else None
     )
     bootstrap = (
         partial(
@@ -659,6 +742,7 @@ def _analyze_joint_searches(
         prior_conflicts=prior_conflicts,
         bootstrap=bootstrap,
         bootstrap_owner=partial(_joint_bootstrap_owner, problem, searches),
+        profiles=profiles,
     )
 
 
@@ -686,7 +770,8 @@ def fit_automatic_joint_group(
         run_joint_fit=partial(_run_skippable_search, run_joint_fit),
         continue_joint_search=continue_joint_search,
         assess_automatic_quality=assess_automatic_quality,
-        analyze_joint_searches=_analyze_joint_searches,
+        # A profile request re-analyzes the same joint point; share its exact-owner cache.
+        analyze_joint_searches=partial(_analyze_joint_searches, point_cache={}),
         fit_automatic_prepared_dataset=fit_automatic_prepared_dataset,
         cancellation_exceptions=(SearchCancelled, InterruptedError),
     )

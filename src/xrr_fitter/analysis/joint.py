@@ -13,6 +13,7 @@ from xrr_fitter.analysis.boundaries import derived_joint_boundary_hits, joint_bo
 from xrr_fitter.analysis.classification import (
     classify_candidate_evidence_with_reasons,
     converged_numerical_witness,
+    profile_closure_flags,
 )
 from xrr_fitter.analysis.covariance import covariance_method, covariance_summary, joint_covariance
 from xrr_fitter.analysis.diagnostics import aggregate_residual_flag, build_residual_evidence
@@ -21,6 +22,7 @@ from xrr_fitter.evaluation import EvaluationConstraintError
 from xrr_fitter.model.analysis import ConfidenceClass, CovarianceEvidence, ResidualEvidence, UncertaintyReport
 from xrr_fitter.model.fitting import ConfidenceThresholds
 from xrr_fitter.model.joint_bootstrap_provenance import validate_joint_bootstrap
+from xrr_fitter.model.profile import ParameterProfile
 from xrr_fitter.model.provenance import joint_residual_owner_sha256
 from xrr_fitter.model.search import evaluation_budget_exhausted
 
@@ -216,6 +218,13 @@ def _with_bootstrap(report, vectors, candidate_ids, bootstrap, bootstrap_owner):
     )
 
 
+def _with_profiles(report, vectors, candidate_ids, profiles):
+    """Attach profiles computed at the published joint winner, never at another candidate."""
+    if profiles is None or report.candidate_id is None:
+        return report
+    return replace(report, profiles=tuple(profiles(vectors[candidate_ids.index(report.candidate_id)])))
+
+
 def analyze_joint_ensemble(
     *,
     variable_names: tuple[str, ...],
@@ -230,8 +239,14 @@ def analyze_joint_ensemble(
     point_evidence: Callable[[np.ndarray], JointPointEvidence] | None = None,
     bootstrap: Callable | None = None,
     bootstrap_owner: Callable | None = None,
+    profiles: Callable[[np.ndarray], tuple[ParameterProfile, ...]] | None = None,
 ) -> tuple[UncertaintyReport, ConfidenceClass, tuple[str, ...]]:
-    """Build and classify one global Stage-E candidate ensemble."""
+    """Build and classify one global Stage-E candidate ensemble.
+
+    ``profiles`` receives the winner's global unit vector and returns profiles of
+    global variables; they enter the report and its closure evidence exactly as
+    single-dataset profiles do.
+    """
     ensemble = _validated_ensemble(
         variable_names,
         candidate_ids,
@@ -248,12 +263,16 @@ def analyze_joint_ensemble(
     report = _with_bootstrap(report, ensemble.vectors, ensemble.identifiers, bootstrap, bootstrap_owner)
     if bootstrap_failure_blocks(report):
         return report, ConfidenceClass.UNTRUSTED, ("bootstrap_failure_rate", *stop_evidence)
+    report = _with_profiles(report, ensemble.vectors, ensemble.identifiers, profiles)
+    profiles_closed, fully_open_primary = profile_closure_flags(report.profiles)
     confidence, evidence = classify_candidate_evidence_with_reasons(
         ensemble.vectors,
         ensemble.costs,
         valid=ensemble.validity,
         boundary_hits=report.boundary_hits,
         strong_correlations=report.strong_correlations,
+        profiles_closed=profiles_closed,
+        fully_open_primary_profile=fully_open_primary,
         systematic_residual=report.systematic_residual,
         residual_autocorrelation=report.residual_autocorrelation,
         covariance_available=report.covariance is not None,
