@@ -9,6 +9,7 @@ from xrr_fitter.analysis.derivatives import correlation_from_covariance, physica
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
     StatisticalUnavailableError,
+    encode_physical_vector,
     statistical_information,
     values_by_name,
 )
@@ -16,6 +17,8 @@ from xrr_fitter.model.analysis import CovarianceEvidence, ResidualEvidence
 from xrr_fitter.model.fitting import FitEvaluationContext
 
 RANK_RTOL = 1e-12
+# Physical roughness (Å) at which a zero roughness is evaluated; see _variance_coordinate_point.
+ZERO_ROUGHNESS_PROBE_A = 1e-6
 
 
 def covariance_summary(evidence: CovarianceEvidence) -> tuple[np.ndarray, np.ndarray | None]:
@@ -137,22 +140,68 @@ def _robust_calibration_reason(residuals):
     return None
 
 
+def zero_roughness_hits(problem: FitEvaluationContext, values: dict[str, float], hits: tuple[str, ...]):
+    """Name roughness coordinates resting on their physical zero, as the profile gate does."""
+    fraction = problem.config.confidence.boundary_fraction
+    return tuple(
+        item.name
+        for item in problem.parameter_definitions
+        if item.name in hits
+        and item.name.endswith("roughness_a")
+        and item.lower == 0.0
+        and values[item.name] <= fraction * item.upper
+    )
+
+
+def _variance_coordinate_point(problem, unit_vector, values, zero):
+    """Evaluate information where the zero roughness is resolvable in sigma squared.
+
+    A roughness enters the reflectivity through exp(-2 kz kz' sigma^2): its first
+    derivative 2 sigma dR/d(sigma^2) vanishes at zero, while dR/d(sigma^2) does not.
+    At ZERO_ROUGHNESS_PROBE_A the exponent stays below 2e-12 for every kz <= 1 1/Å,
+    so the model is the published one, and the analytic derivative still resolves
+    the axis. The column-scaled inversion below is invariant to that axis' scale,
+    so the other marginals are those of the sigma-squared coordinate at zero.
+    """
+    if not zero:
+        return unit_vector
+    return encode_physical_vector(problem, values | {name: max(values[name], ZERO_ROUGHNESS_PROBE_A) for name in zero})
+
+
 def problem_covariance(
     problem: FitEvaluationContext,
     unit_vector: np.ndarray,
     residuals: tuple[ResidualEvidence, ...],
 ) -> CovarianceEvidence:
+    """Covariance of the published point; a roughness at its physical zero is listed separately.
+
+    Such a roughness keeps its fixed-Å profile as its interval and stays free in the
+    variance coordinate for every other axis. Holding it at zero instead would drop the
+    trade-off with the neighbouring thickness and report a precise native oxide where
+    the data cannot measure one.
+    """
     names = tuple(variable.name for variable in problem.variables)
     modes = (problem.config.noise_model,)
     method = covariance_method(modes)
     hits = problem_boundary_hits(problem, unit_vector)
-    excluded = advisory_boundary_hits(problem, values_by_name(problem, unit_vector), hits)
-    reason = _calibration_unavailable_reason(modes, tuple(name for name in hits if name not in excluded), residuals)
+    values = values_by_name(problem, unit_vector)
+    excluded = advisory_boundary_hits(problem, values, hits)
+    zero = zero_roughness_hits(problem, values, hits)
+    blocking = tuple(name for name in hits if name not in excluded and name not in zero)
+    reason = _calibration_unavailable_reason(modes, blocking, residuals)
     try:
-        data, prior, meat = statistical_information(problem, unit_vector)
-        physical = physical_parameter_jacobian(problem, unit_vector)
+        point = _variance_coordinate_point(problem, unit_vector, values, zero)
+        data, prior, meat = statistical_information(problem, point)
+        physical = physical_parameter_jacobian(problem, point)
         return covariance_from_matrices(
-            names, data, prior, meat, physical, method=method, unavailable_reason=reason, excluded_names=excluded
+            names,
+            data,
+            prior,
+            meat,
+            physical,
+            method=method,
+            unavailable_reason=reason,
+            excluded_names=(*excluded, *zero),
         )
     except (EvaluationConstraintError, StatisticalUnavailableError, FloatingPointError, np.linalg.LinAlgError) as error:
         return CovarianceEvidence(names, None, method, 0, (), f"{type(error).__name__}:{error}")
