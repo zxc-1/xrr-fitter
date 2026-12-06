@@ -112,6 +112,7 @@ def _expected_registry(module) -> dict[str, tuple[tuple[str, ...], ...]]:
                 "tests/integration/test_export_parameter_members.py",
                 "tests/integration/test_locked_fit_workflow.py",
                 "tests/integration/test_cli_workflow.py",
+                "tests/integration/test_documented_example_workflow.py",
                 "-q",
             ),
         ),
