@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from statistics import median
 
 from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus
@@ -33,30 +32,18 @@ def _prefit_isolation_reason(prefit: AutomaticPreparedResult, assess_quality: Ca
     return None
 
 
-def _mark_objective_outliers(
-    prefits: tuple[AutomaticPreparedResult, ...],
-    reasons: list[str | None],
-) -> None:
-    qualified = tuple(index for index, reason in enumerate(reasons) if reason is None)
-    if len(qualified) < 3:
-        return
-    objectives = tuple(prefits[index].fit_result.best_candidate.objective for index in qualified)
-    center = float(median(objectives))
-    deviation = float(median(abs(value - center) for value in objectives))
-    floor = prefits[qualified[0]].prepared.problem.config.confidence.equivalent_cost_floor
-    limit = center + 3.0 * max(deviation, floor)
-    for index, objective in zip(qualified, objectives, strict=True):
-        if objective > limit:
-            reasons[index] = f"prefit objective outlier: {objective:.17g} > {limit:.17g}"
-
-
 def _automatic_isolation_reasons(
     prefits: tuple[AutomaticPreparedResult, ...],
     assess_quality: Callable,
 ) -> tuple[str | None, ...]:
-    reasons = [_prefit_isolation_reason(prefit, assess_quality) for prefit in prefits]
-    _mark_objective_outliers(prefits, reasons)
-    return tuple(reasons)
+    """Isolate exactly the prefits that the blocking quality decision rejects.
+
+    Objectives of different curves are not comparable: their noise draws, count
+    levels and fringe content differ, so correct fits in one batch spread far more
+    than a median-absolute-deviation band of three or four members suggests. A
+    wrong basin is rejected by its own residual and multi-solution evidence.
+    """
+    return tuple(_prefit_isolation_reason(prefit, assess_quality) for prefit in prefits)
 
 
 def _automatic_role_prepared(

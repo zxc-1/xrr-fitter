@@ -603,7 +603,7 @@ def test_passed_isolated_retry_retains_its_auditable_reason(monkeypatch) -> None
         project(
             _automatic_dataset("left", ("Zr",)),
             _automatic_dataset("middle", ("Zr",)),
-            _automatic_dataset("outlier", ("Zr",)),
+            _automatic_dataset("isolated", ("Zr",)),
         ),
         measurement_preset=_preset(),
     )
@@ -623,7 +623,7 @@ def test_passed_isolated_retry_retains_its_auditable_reason(monkeypatch) -> None
             role=AutomaticRole.ISOLATED_RETRY,
             status=AutomaticStatus.REFINING,
             statistics_member=False,
-            reason="prefit objective outlier",
+            reason="prefit quality failed: systematic residual",
         )
         isolated = SimpleNamespace(
             dataset_id=prepared[2].dataset_id,
@@ -647,11 +647,11 @@ def test_passed_isolated_retry_retains_its_auditable_reason(monkeypatch) -> None
         fit_joint=fit_joint,
     )
 
-    outlier = result.updated_project.datasets[2].automation
-    assert outlier.role is AutomaticRole.ISOLATED_RETRY
-    assert outlier.status is AutomaticStatus.PASSED
-    assert outlier.statistics_member is True
-    assert outlier.reason == "prefit objective outlier"
+    isolated = result.updated_project.datasets[2].automation
+    assert isolated.role is AutomaticRole.ISOLATED_RETRY
+    assert isolated.status is AutomaticStatus.PASSED
+    assert isolated.statistics_member is True
+    assert isolated.reason == "prefit quality failed: systematic residual"
 
 
 def test_isolated_review_publishes_the_latest_combined_reason(monkeypatch) -> None:
@@ -678,7 +678,7 @@ def test_isolated_review_publishes_the_latest_combined_reason(monkeypatch) -> No
             role=AutomaticRole.ISOLATED_RETRY,
             status=AutomaticStatus.REFINING,
             statistics_member=False,
-            reason="prefit objective outlier",
+            reason="prefit quality failed: systematic residual",
         )
         isolated = SimpleNamespace(
             dataset_id=prepared[1].dataset_id,
@@ -694,7 +694,7 @@ def test_isolated_review_publishes_the_latest_combined_reason(monkeypatch) -> No
                 isolated,
                 prefits[1].fit_result,
                 False,
-                "prefit objective outlier; systematic residual",
+                "prefit quality failed: systematic residual; unresolved roughness profile: backing.roughness_a",
             ),
         )
 
@@ -712,4 +712,7 @@ def test_isolated_review_publishes_the_latest_combined_reason(monkeypatch) -> No
 
     isolated = result.updated_project.datasets[1].automation
     assert isolated.status is AutomaticStatus.REVIEW
-    assert isolated.reason == "prefit objective outlier; systematic residual"
+    assert (
+        isolated.reason
+        == "prefit quality failed: systematic residual; unresolved roughness profile: backing.roughness_a"
+    )

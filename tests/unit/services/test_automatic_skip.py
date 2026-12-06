@@ -8,9 +8,9 @@ from tests.unit.services.test_automatic_joint import (
     _constant_joint_analysis,
     _fit_joint_group,
     _fit_result,
-    _objective_outlier_group,
     _prefit,
     _prepared,
+    _quality_isolated_group,
     _stub_joint_searches,
 )
 
@@ -44,7 +44,7 @@ def test_automatic_joint_does_not_retry_or_accept_terminal_skip(stage) -> None:
 
 
 def test_automatic_isolation_does_not_retry_a_skipped_prefit() -> None:
-    prepared, prefits, joint_results = _objective_outlier_group()
+    prepared, prefits, joint_results = _quality_isolated_group()
     skipped = replace(prefits[2], fit_result=_skipped_result(prefits[2].fit_result), passed=False, reason="skip E")
     prefits = (*prefits[:2], skipped)
     results = _fit_joint_group(

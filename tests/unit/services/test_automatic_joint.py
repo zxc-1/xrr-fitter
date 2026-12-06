@@ -25,7 +25,7 @@ from xrr_fitter.model.fitting import FitConfig, FitSearchResult
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting
 from xrr_fitter.services import fitting
-from xrr_fitter.services.fitting_phases import joint_execution, sharing
+from xrr_fitter.services.fitting_phases import joint_execution, joint_selection, sharing
 from xrr_fitter.services.materials import automatic_structure
 
 FIT_GROUP_ID = "fit-group-17"
@@ -254,9 +254,14 @@ def _fit_joint_group(
     )
 
 
-def _objective_outlier_group():
-    prepared = tuple(_prepared(dataset_id, index) for index, dataset_id in enumerate(("left", "middle", "outlier")))
-    prefits = tuple(_prefit(item, objective) for item, objective in zip(prepared, (1.0, 1.1, 100.0), strict=True))
+def _quality_isolated_group():
+    # The third prefit fails its own blocking quality decision, the only isolation rule.
+    prepared = tuple(_prepared(dataset_id, index) for index, dataset_id in enumerate(("left", "middle", "isolated")))
+    prefits = (
+        _prefit(prepared[0], 1.0),
+        _prefit(prepared[1], 1.1),
+        _prefit(prepared[2], 1.2, passed=False, reason="systematic residual"),
+    )
     joint_results = (
         _fit_result(prepared[0], 0.8, density_scale=0.77),
         _fit_result(prepared[1], 0.9, density_scale=0.77),
@@ -526,8 +531,24 @@ def test_joint_projection_uses_owned_member_residuals_for_release_and_status() -
     assert results[1].reason == "systematic residual"
 
 
-def test_objective_outlier_retries_with_joint_material_values_locked() -> None:
-    prepared, prefits, joint_results = _objective_outlier_group()
+def test_passed_prefits_join_the_refinement_whatever_their_objective_spread() -> None:
+    """隔离只用阻断判定；预拟合目标值之间的差别不是阻断理由。
+
+    第一份提示词 R6：只有提示项的结果判 PASSED、进入联合精修，隔离用同一套阻断判定。
+    不同曲线的噪声和条纹不同，正确拟合的目标值本来就不一样：留出集 H2 seed11 的四条
+    预拟合都通过质量门，目标值 0.5452/0.5790/0.5568/0.6657，旧规则按 median+3·MAD
+    把 W4 隔离出去，而 W4 的真值处目标 0.6777 本身就高于那条 0.6108 的上限。
+    """
+    prepared = tuple(_prepared(f"W{index + 1}pt", index) for index in range(4))
+    prefits = tuple(
+        _prefit(item, objective) for item, objective in zip(prepared, (0.5452, 0.5790, 0.5568, 0.6657), strict=True)
+    )
+
+    assert joint_selection._automatic_isolation_reasons(prefits, _passing_quality) == (None, None, None, None)
+
+
+def test_quality_isolated_point_retries_with_joint_material_values_locked() -> None:
+    prepared, prefits, joint_results = _quality_isolated_group()
     retried = []
 
     def retry(item, **_kwargs):
@@ -547,7 +568,7 @@ def test_objective_outlier_retries_with_joint_material_values_locked() -> None:
         fit_automatic_prepared_dataset=retry,
     )
 
-    assert tuple(item.dataset_id for item in retried) == ("outlier",)
+    assert tuple(item.dataset_id for item in retried) == ("isolated",)
     retry_settings = {setting.name: setting for setting in retried[0].updated_dataset.parameter_settings}
     assert tuple(
         (retry_settings[name].initial, retry_settings[name].locked)
@@ -561,21 +582,21 @@ def test_objective_outlier_retries_with_joint_material_values_locked() -> None:
         automation.role,
         automation.status,
         automation.statistics_member,
-        "objective outlier" in automation.reason,
+        automation.reason,
         tuple(item.prepared.dataset_id for item in results),
         results[2].passed,
     ) == (
         AutomaticRole.ISOLATED_RETRY,
         AutomaticStatus.REFINING,
         False,
-        True,
-        ("left", "middle", "outlier"),
+        "prefit quality failed: systematic residual",
+        ("left", "middle", "isolated"),
         True,
     )
 
 
 def test_isolated_group_expands_qualified_joint_checkpoints_to_input_order() -> None:
-    prepared, prefits, joint_results = _objective_outlier_group()
+    prepared, prefits, joint_results = _quality_isolated_group()
     published = []
 
     def run_joint(request, *, checkpoint, **_kwargs):
@@ -605,14 +626,14 @@ def test_isolated_group_expands_qualified_joint_checkpoints_to_input_order() -> 
 
 
 def test_isolated_retry_review_combines_isolation_and_quality_reasons() -> None:
-    prepared, prefits, joint_results = _objective_outlier_group()
+    prepared, prefits, joint_results = _quality_isolated_group()
 
     def retry(item, **_kwargs):
         return fitting.AutomaticPreparedResult(
             item,
             _fit_result(item, 0.7),
             False,
-            "systematic residual",
+            "unresolved roughness profile: backing.roughness_a",
         )
 
     results = _fit_joint_group(
@@ -624,12 +645,13 @@ def test_isolated_retry_review_combines_isolation_and_quality_reasons() -> None:
     )
 
     assert results[2].passed is False
-    assert "prefit objective outlier" in results[2].reason
-    assert "systematic residual" in results[2].reason
+    assert results[2].reason == (
+        "prefit quality failed: systematic residual; unresolved roughness profile: backing.roughness_a"
+    )
 
 
 def test_isolated_retry_exception_returns_an_unpublishable_failure() -> None:
-    prepared, prefits, joint_results = _objective_outlier_group()
+    prepared, prefits, joint_results = _quality_isolated_group()
 
     results = _fit_joint_group(
         prepared,
@@ -662,7 +684,7 @@ def test_isolated_retry_exception_returns_an_unpublishable_failure() -> None:
 def test_isolated_retry_propagates_cancellation(
     error: Exception,
 ) -> None:
-    prepared, prefits, joint_results = _objective_outlier_group()
+    prepared, prefits, joint_results = _quality_isolated_group()
 
     with pytest.raises(type(error), match="cancelled"):
         _fit_joint_group(
