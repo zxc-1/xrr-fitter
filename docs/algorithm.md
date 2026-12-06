@@ -307,6 +307,13 @@ probe between the value and the limit must be finite and inside the support, and
 scan that never passed the limit resolves nothing. Such a support never clears a
 moving-cap hit, because the same cap then sets the published neighbour thickness.
 
+Roughness enters the reflectivity through its square, so the first-order
+information of a roughness coordinate vanishes exactly at physical zero and the
+covariance rank test names it unidentifiable. When the fixed-Å profile resolves that
+zero as above, the profile is the evidence for the coordinate and the rank
+deficiency is not a blocking structural reason. Any other unidentified structural
+axis, including one sharing the null space with that roughness, still blocks.
+
 The manual `python tools/verify.py default-import` mode exercises filename import
 and `FitConfig.fast` without truth starts or bounds. `tools/default_import_corpus.py
 --output /tmp/xrr-corpus` records the development matrix, negative controls and batch;

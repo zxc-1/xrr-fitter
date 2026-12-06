@@ -146,11 +146,18 @@ def _physical_concern(best, report):
     return any(item.code != "nevot_croce_applicability_exceeded" for item in diagnostics)
 
 
-def _unidentified_structure(report):
+def _unidentified_structure(problem, best, report):
+    """Name structural axes without first-order information, except resolved physical zeros.
+
+    A roughness enters the reflectivity through sigma squared, so its first-order
+    information vanishes exactly at zero and the local rank test cannot see the
+    curvature that bounds it. A fixed-Å profile that resolves that zero is the
+    evidence for the coordinate; every other unidentified structural axis blocks.
+    """
     covariance = report.covariance_evidence
     if covariance is None:
         return ()
-    return tuple(
+    names = tuple(
         dict.fromkeys(
             local
             for name in covariance.unidentifiable_names
@@ -158,6 +165,12 @@ def _unidentified_structure(report):
             if not local.startswith("instrument.")
         )
     )
+    profiles = _roughness_profiles(report)
+    if not profiles.keys() & set(names):
+        return names
+    values = {item.name: item.value for item in best.parameters}
+    resolved = set(resolved_zero_roughness(problem, values, profiles))
+    return tuple(name for name in names if name not in resolved)
 
 
 def _covariance_failures(report):
@@ -196,7 +209,7 @@ def _report_concerns(problem, best, report: object) -> tuple[list[str], set[str]
         reasons.append("unidentifiable nuisance constraint coupling")
         # The covariance evidence names the unresolved source, not its targets.
         implicated.update(item.name for item in problem.variables if not item.name.startswith("instrument."))
-    unidentified = _unidentified_structure(report)
+    unidentified = _unidentified_structure(problem, best, report)
     if unidentified:
         reasons.append("unidentifiable structural parameters: " + ", ".join(unidentified))
         implicated.update(unidentified)

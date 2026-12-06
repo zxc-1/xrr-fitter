@@ -509,3 +509,62 @@ def test_moving_cap_hit_still_needs_a_measured_crossing_when_support_reaches_the
 
     assert not decision.passed
     assert decision.reasons == ("parameter boundary hit",)
+
+
+def _zero_rank_case(monkeypatch, profile, unidentified=("backing.roughness_a",)):
+    """A backing roughness published at physical zero whose first-order information vanishes there."""
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    problem, result = _roughness_quality_case(monkeypatch, value=0.0, boundary=True)
+    thickness = SimpleNamespace(name="component.0.thickness_a", lower=5.0, upper=500.0)
+    problem.variables = (*problem.variables, SimpleNamespace(name=thickness.name))
+    problem.parameter_definitions = (*problem.parameter_definitions, thickness)
+    result.best_candidate.parameters = (
+        *result.best_candidate.parameters,
+        SimpleNamespace(name=thickness.name, value=80.0),
+    )
+    names = ("backing.roughness_a", thickness.name)
+    result.uncertainty.covariance_evidence = CovarianceEvidence(
+        names, None, "robust_sandwich_iid", 1, unidentified, "rank_deficient"
+    )
+    result.uncertainty.profiles = (profile,)
+    return problem, result
+
+
+@pytest.mark.parametrize(
+    "profile, unidentified, reasons",
+    (
+        pytest.param(
+            _roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]), ("backing.roughness_a",), (), id="profile-resolved-zero"
+        ),
+        pytest.param(
+            _roughness_profile([0, 3, 6], [0.1, 0.101, np.inf], upper_closed=False),
+            ("backing.roughness_a",),
+            (
+                "parameter boundary hit",
+                "unidentifiable structural parameters: backing.roughness_a",
+                "unresolved roughness profile: backing.roughness_a",
+            ),
+            id="unresolved-zero",
+        ),
+        pytest.param(
+            _roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]),
+            ("backing.roughness_a", "component.0.thickness_a"),
+            ("unidentifiable structural parameters: component.0.thickness_a",),
+            id="degenerate-with-thickness",
+        ),
+    ),
+)
+def test_rank_deficiency_at_a_profile_resolved_physical_zero_is_a_notice(monkeypatch, profile, unidentified, reasons):
+    """A roughness enters the reflectivity through σ², so its first-order information vanishes at σ = 0.
+
+    The local rank test then names it unidentifiable although its fixed-Å profile
+    measures the upper limit. That profile is the evidence for this coordinate;
+    an unresolved zero or any other unidentified structural axis still blocks.
+    """
+    problem, result = _zero_rank_case(monkeypatch, profile, unidentified)
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.reasons == reasons
+    assert decision.passed is (not reasons)
