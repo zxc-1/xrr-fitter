@@ -5,6 +5,11 @@ in the original compiled coordinates, where all geometry caps remain active,
 and imposes an equality on decoded physical roughness. A trial that cannot
 represent its requested Å value has infinite reported objective; a projected
 optimizer start is never published as if it represented that requested value.
+
+A solve that stops at its iteration limit is still a feasible point on the
+requested slice. It is returned with ``converged=False`` so the generic scan can
+use it only where an upper bound suffices; any other unsuccessful exit is a
+numerical failure.
 """
 
 from __future__ import annotations
@@ -21,6 +26,10 @@ from xrr_fitter.evaluation import (
     values_and_jacobians,
     values_by_name,
 )
+
+# SciPy SLSQP exit mode 9, "Iteration limit reached": the iteration budget ran out
+# at a point SLSQP did not reject; every other unsuccessful mode is a numerical failure.
+SLSQP_ITERATION_LIMIT = 9
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,9 +193,10 @@ def _coordinate_solver(coordinate, objective, system, loss, maximum, poll):
             options={"ftol": 1e-9, "maxiter": maximum},
         )
         poll()
-        if not solved.success or not np.all(np.isfinite(solved.x)):
+        if not (solved.success or solved.status == SLSQP_ITERATION_LIMIT) or not np.all(np.isfinite(solved.x)):
             return None
-        return _verified_slice(coordinate, original(solved.x), target, parameter_index, fixed)
+        verified = _verified_slice(coordinate, original(solved.x), target, parameter_index, fixed)
+        return None if verified is None else (verified, bool(solved.success))
 
     def solve(transformed, parameter_index, fixed):
         try:

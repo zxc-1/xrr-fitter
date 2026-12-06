@@ -288,7 +288,8 @@ def test_roughness_profile_cannot_close_from_unsolved_physical_constraint(monkey
     def unsolved(_objective, start, **options):
         result = np.array(start, copy=True)
         result[index] = options["bounds"][index][0]
-        return SimpleNamespace(success=success, x=result)
+        # An iteration-limited stop is no better evidence than a converged one when the equality fails.
+        return SimpleNamespace(success=success, status=0 if success else 9, x=result)
 
     monkeypatch.setattr(import_module("xrr_fitter.analysis.roughness_profiles"), "minimize", unsolved)
     center = encode_physical_vector(problem, {})
@@ -296,6 +297,38 @@ def test_roughness_profile_cannot_close_from_unsolved_physical_constraint(monkey
 
     assert not profile.upper_closed
     assert np.isinf(profile.objectives[profile.values > 0.0]).all()
+
+
+@pytest.mark.parametrize("status", [9, 8], ids=["iteration-limit", "line-search-failure"])
+def test_iteration_limited_physical_roughness_probe_supports_the_interval_only_below_its_threshold(monkeypatch, status):
+    module = import_module("xrr_fitter.analysis.roughness_profiles")
+    name = "backing.roughness_a"
+    problem = _roughness_slice_problem(name)
+    _physical_roughness_loss(monkeypatch, problem, name)
+    solve = module.minimize
+
+    def stopped(objective, start, **options):
+        solved = solve(objective, start, **options)
+        if not options.get("constraints") or np.any(start != 0.0):
+            # Feasible-start projections begin at the trial point; only the fixed-Å solve starts at zero offset.
+            return solved
+        return SimpleNamespace(success=False, status=status, x=solved.x, fun=solved.fun, message="stopped")
+
+    monkeypatch.setattr(module, "minimize", stopped)
+    center = encode_physical_vector(problem, {})
+
+    (profile,) = build_problem_profiles(problem, center, (name,), interval_options={"objective_delta": 0.02})
+
+    assert not profile.upper_closed
+    finite = np.isfinite(profile.objectives)
+    if status == 8:
+        assert np.isinf(profile.objectives[profile.values > 0.0]).all()
+        return
+    sigma = profile.values[finite]
+    np.testing.assert_allclose(profile.objectives[finite], 1.0 + 0.001 * sigma**2, atol=2e-6, rtol=0)
+    assert np.all(profile.objectives[finite] <= profile.objective_threshold)
+    assert np.max(sigma) >= 3.5
+    assert np.isinf(profile.objectives[profile.values > np.sqrt(20.0)]).all()
 
 
 def test_physical_roughness_profile_scales_narrow_background_direction(monkeypatch):
@@ -340,8 +373,10 @@ def test_physical_slice_restores_geometry_roundoff_without_clipping_reported_sig
         lambda: None,
     )
 
-    solved = solve(transformed, index, transformed[index])
+    solved, converged = solve(transformed, index, transformed[index])
     decoded = coordinate.decode(solved)
+
+    assert converged
 
     assert values_by_name(problem, decoded)[name] == target
     assert values_by_name(problem, decoded)[THICKNESS] > values_by_name(problem, original)[THICKNESS]

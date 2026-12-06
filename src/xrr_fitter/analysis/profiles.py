@@ -80,6 +80,8 @@ from xrr_fitter.model.fitting import FitEvaluationContext
 
 Scalar = Callable[[np.ndarray], float]
 Vector = Callable[[np.ndarray], np.ndarray]
+# Solves (unit, fixed index, fixed value) and reports whether its optimizer converged.
+CoordinateSolver = Callable[[np.ndarray, int | None, float | None], tuple[np.ndarray, bool] | None]
 # Scalar nuisance convergence tolerance; interval deltas have their own scale.
 PROFILE_SOLVER_TOLERANCE = 1e-6
 
@@ -99,7 +101,7 @@ class _Callbacks:
     residual: Vector | None
     residual_jacobian: Vector | None
     cancelled: Callable[[], bool] | None
-    coordinate_solver: Callable[[np.ndarray, int | None, float | None], np.ndarray | None] | None = None
+    coordinate_solver: CoordinateSolver | None = None
 
     def poll(self) -> None:
         if self.cancelled is not None and self.cancelled():
@@ -362,12 +364,7 @@ def _profile_point(
         return trial, float(callbacks.objective(trial)), warm
     start, best = _best_start(callbacks, setup, fixed, warm)
     if callbacks.coordinate_solver is not None:
-        optimized = callbacks.coordinate_solver(_trial(setup, fixed, start), setup.index, fixed)
-        if optimized is None:
-            objective = setup.center_objective if fixed == setup.center[setup.index] else np.inf
-            return _trial(setup, fixed, start), objective, start
-        observed = float(callbacks.objective(optimized))
-        return optimized, observed, optimized[list(setup.nuisance)]
+        return _solved_profile_point(callbacks, setup, fixed, start)
     optimized = (
         _scalar_nuisance(callbacks, setup, fixed, start)
         if callbacks.residual is None
@@ -381,6 +378,30 @@ def _profile_point(
         if isfinite(observed) and observed < best:
             start, best = nuisance, observed
     return _trial(setup, fixed, start), best, start
+
+
+def _solved_profile_point(
+    callbacks: _Callbacks,
+    setup: _Setup,
+    fixed: float,
+    start: np.ndarray,
+) -> tuple[np.ndarray, float, np.ndarray]:
+    """Publish a coordinate-solver probe only as far as its evidence reaches.
+
+    A converged solve is a profile value. A solve stopped by its iteration limit
+    is still a feasible point of the fixed slice, and any feasible point bounds
+    the constrained minimum from above: at or below the closure threshold it
+    proves the coordinate lies inside the profile set, but above the threshold it
+    cannot prove a crossing and stays an unmeasured probe.
+    """
+    solution = callbacks.coordinate_solver(_trial(setup, fixed, start), setup.index, fixed)
+    if solution is not None:
+        optimized, converged = solution
+        observed = float(callbacks.objective(optimized))
+        if converged or observed <= _closure_threshold(setup):
+            return optimized, observed, optimized[list(setup.nuisance)]
+    objective = setup.center_objective if fixed == setup.center[setup.index] else np.inf
+    return _trial(setup, fixed, start), objective, start
 
 
 def _scan_direction(
@@ -625,9 +646,11 @@ def _recentered_point(
     max_nfev: int | None,
 ) -> tuple[float, np.ndarray, float] | None:
     if callbacks.coordinate_solver is not None:
-        candidate = callbacks.coordinate_solver(start, None, None)
-        if candidate is None:
+        solution = callbacks.coordinate_solver(start, None, None)
+        # A recentered point replaces the reference minimum, so it must come from a converged solve.
+        if solution is None or not solution[1]:
             return None
+        candidate = solution[0]
     else:
         optimized = _solve_recentered_profile(
             callbacks,
@@ -856,7 +879,7 @@ def _prepare_profile_plan(
     cancelled: Callable[[], bool] | None = None,
     seek_basin: bool = False,
     interval_options: Mapping[str, object] | None = None,
-    coordinate_solver: Callable[[np.ndarray, int | None, float | None], np.ndarray | None] | None = None,
+    coordinate_solver: CoordinateSolver | None = None,
 ) -> _ProfilePlan:
     """Validate callbacks and freeze all state needed after task submission."""
     callbacks = _Callbacks(objective, value_mapper, gradient, residual, residual_jacobian, cancelled, coordinate_solver)

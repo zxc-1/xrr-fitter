@@ -283,6 +283,11 @@ physical zero receives a profile support interval. Disconnected profile islands
 are not combined into one interval; robust-loss support is not labeled a calibrated
 95% likelihood interval.
 
+Roughness profiles hold the physical value in Å while the 49% geometric cap moves
+with the neighbouring thickness. A fixed-Å probe that stops at the SLSQP iteration
+limit is still a feasible point and bounds the profile from above, so it counts as
+support at or below the closure threshold and never as a crossing.
+
 The manual `python tools/verify.py default-import` mode exercises filename import
 and `FitConfig.fast` without truth starts or bounds. `tools/default_import_corpus.py
 --output /tmp/xrr-corpus` records the development matrix, negative controls and batch;
