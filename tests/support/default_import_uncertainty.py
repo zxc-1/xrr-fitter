@@ -9,6 +9,9 @@ from xrr_fitter.analysis.derivatives import physical_parameter_jacobian
 from xrr_fitter.analysis.profile_paths import profile_support_interval
 from xrr_fitter.evaluation import encode_physical_vector, statistical_information
 
+# Two-sided 95 % normal quantile, the level of the reported covariance interval below.
+NORMAL_95 = 1.959963984540054
+
 
 def truth_sigmas(problem, truth):
     if truth["objective"] is None:
@@ -31,11 +34,16 @@ def _finite_sigmas(evidence):
     }
 
 
+def demonstrated_weak(truth_sigma, tolerance):
+    """Truth information too weak for ±tolerance: an exact estimator misses it over 5 % of the time."""
+    return truth_sigma is not None and NORMAL_95 * truth_sigma > tolerance
+
+
 def weak_interval_measurement(row, truth_sigma, profiles):
     """Only demonstrated weak interface roughness may replace point accuracy by support coverage."""
     if row["passed"] or not row["name"].endswith("roughness_a"):
         return row
-    if truth_sigma is None or truth_sigma <= row["tolerance"]:
+    if not demonstrated_weak(truth_sigma, row["tolerance"]):
         return row
     profile, bounds = _reported_support(row["name"], profiles)
     if bounds is None:
@@ -81,8 +89,7 @@ def _weak_roughness_row(row, truth_sigma):
         not row["passed"]
         and "criterion" not in row
         and row["name"].endswith("roughness_a")
-        and truth_sigma is not None
-        and truth_sigma > row["tolerance"]
+        and demonstrated_weak(truth_sigma, row["tolerance"])
     )
 
 
@@ -108,7 +115,7 @@ def _covariance_interval(row, report, definitions, dynamic_uppers, dataset_id):
     variance = report.covariance_evidence.matrix[index, index]
     if not np.isfinite(variance):
         return None
-    radius = 1.959963984540054 * np.sqrt(variance)
+    radius = NORMAL_95 * np.sqrt(variance)
     lower, upper = row["value"] - radius, row["value"] + radius
     definition = next(item for item in definitions if item.name == row["name"])
     # Wald intervals that encounter a physical boundary require the measured profile.

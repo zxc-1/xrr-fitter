@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 from tests.support.default_import_metrics import reported_problem, truth_evaluation
 from tests.support.default_import_recovery import DEVELOPMENT_CASES, Acquisition, default_count_project
 
@@ -53,6 +54,23 @@ def test_interval_oracle_requires_both_weak_truth_information_and_reported_cover
     assert not default_import_uncertainty.weak_interval_measurement(row, 2.0, ())["passed"]
     outside = row | {"truth": 5.9}
     assert not default_import_uncertainty.weak_interval_measurement(outside, 2.0, (profile,))["passed"]
+
+
+@pytest.mark.parametrize("truth_sigma, weak", ((1.0, True), (0.7, False)))
+def test_weak_truth_information_uses_the_95_percent_level_of_the_reported_intervals(truth_sigma, weak):
+    """Point accuracy within ±1.5 Å is demanded only where an exact estimator meets it 95 % of the time.
+
+    With sigma = 1.0 Å a perfect estimator still misses ±1.5 Å in 13 % of acquisitions
+    (2Φ(−1.5)), so the truth must instead lie in the reported support; sigma = 0.7 Å
+    misses in 3 % and keeps the point criterion.
+    """
+    from tests.support import default_import_uncertainty
+
+    row = {"name": "backing.roughness_a", "value": 0.0, "truth": 3.0, "tolerance": 1.5, "passed": False}
+    measured = default_import_uncertainty.weak_interval_measurement(row, truth_sigma, (_roughness_support(),))
+
+    assert measured["passed"] is weak
+    assert ("criterion" in measured) is weak
 
 
 def _roughness_support():
