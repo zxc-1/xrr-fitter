@@ -260,7 +260,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-7` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-8` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -273,7 +273,10 @@ A budget-limited winner is stable only when a separate converged final candidate
 agrees within `sqrt(machine epsilon)` in unit coordinates and relative objective.
 Its budget stop remains in the evidence. Converged TRF results may be projected
 onto their reported active bounds only after evaluating the exact boundary and
-confirming that it improves the objective; this never upgrades a budget stop.
+confirming that it is feasible and no worse than the interior point; this never
+upgrades a budget stop. An exact tie means TRF's strict-interior offset changed
+nothing the model resolves (a Nevot–Croce factor at zero roughness rounds to one
+on both sides), so the bound itself is the converged value.
 
 Covariance retains finite entries for identifiable parameters and explicitly marks
 independent unidentifiable nuisance axes. Only those declared rows and columns can
@@ -293,6 +296,16 @@ objective delta below the published fit. A declared upper bound stays blocking.
 A fixed-Å probe that stops at the SLSQP iteration limit is still a feasible point
 and bounds the profile from above, so it counts as support at or below the closure
 threshold and never as a crossing.
+
+No geometry represents a roughness above the cap of the thickest admissible stack
+(every free neighbouring thickness at its declared upper bound, locked ones at
+their values). A support that stays inside the threshold until its probes pass that
+limit is therefore complete above the value even without a crossing: the roughness
+is weak over its whole representable range, its support interval is reported, and
+it is a notice rather than an unresolved profile, also at physical zero. Every
+probe between the value and the limit must be finite and inside the support, and a
+scan that never passed the limit resolves nothing. Such a support never clears a
+moving-cap hit, because the same cap then sets the published neighbour thickness.
 
 The manual `python tools/verify.py default-import` mode exercises filename import
 and `FitConfig.fast` without truth starts or bounds. `tools/default_import_corpus.py
@@ -703,6 +716,14 @@ L_C(Delta) = 2 C^2 (sqrt(1 + (Delta/C)^2) - 1)
 z_d = (log10(S_d) - log10(S_hat_d)) / tau_S,d       # only when active
 J_d = (sum_i w_di^2 L_C(Delta_di) + z_d^2) / N_d
 ```
+
+`Rfloor_d` is three times the robust high-angle noise: the median absolute
+deviation of adjacent steps over the last 20% of valid normalized points, divided
+by `0.674 sqrt(2)`. Counts quantize those steps, so in a sparse counting tail at
+least half of them can be equal and the median deviation is exactly zero while
+counting noise is not. The smallest nonzero deviation, one count for integer data,
+is then used, which equals the floor of a one-count median. A tail without any
+deviation uses the faintest positive intensity of the scan and the import warns.
 
 When the scale prior is inactive, the `z_d^2` term is omitted completely.
 Region weights remain outside the robust argument, so every data point enters

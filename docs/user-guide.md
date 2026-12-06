@@ -86,7 +86,10 @@ SiO2 自然氧化层；若相邻层已是精确 `SiO2`，则不重复插入。�
 不再由第一个临界边候选限制。
 
 导入会保留原始行、解析状态、重复角合并来源、原始字节 SHA-256、归一化、
-`r_floor` 和初始拟合掩码；不会用解析后的文本重新计算“等价”哈希。
+`r_floor` 和初始拟合掩码；不会用解析后的文本重新计算“等价”哈希。`r_floor` 取高角最后
+20% 有效点相邻差值的稳健噪声的 3 倍。计数很少的尾部有一半以上差值相同，中位偏差为零，
+这时改用最小的非零偏差（整数计数即一个计数）；尾部完全没有起伏时用扫描中最弱的正强度，
+并在导入告警里写明。
 
 ## 2. 项目格式与版本
 
@@ -94,12 +97,13 @@ SiO2 自然氧化层；若相邻层已是精确 `SiO2`，则不重复插入。�
 
 ```text
 SCHEMA_VERSION = 5
-ALGORITHM_VERSION = "xrr-fit-v2-poisson-7"
+ALGORITHM_VERSION = "xrr-fit-v2-poisson-8"
 ```
 
 加载器会拒绝不支持的 schema 或 algorithm version，不静默迁移成当前算法。
-本次标定分辨率、足迹搜索域与质量判定更新使用新的算法身份；旧项目和检查点会被明确拒绝，
-请从原始数据重新导入。本次不改变 schema=5，也不改默认噪声模式和拟合预算。
+本次收敛到精确边界时的取值、填满可表示范围的粗糙度剖面判定，以及稀疏计数尾部的
+`r_floor` 更新使用新的算法身份；旧项目和检查点会被明确拒绝，请从原始数据重新导入。
+本次不改变 schema=5，也不改默认噪声模式和拟合预算。
 项目根保存 `fit_config`、`input_angle_kind="two_theta_deg"`、`batch_mode`、
 ordered datasets、sharing rules 和 `ProjectUiState`。`base_directory` 仅在
 `load_project()` 后由项目文件所在目录赋值，是 runtime-only 字段，绝不写入
