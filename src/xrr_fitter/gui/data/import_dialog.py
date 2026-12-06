@@ -54,6 +54,9 @@ PREVIEW_ANGLE_THETA = "θ"
 PREVIEW_UNKNOWN = "—"
 PREVIEW_READY = "✓ 就绪"
 PREVIEW_DIRECT_BEAM = "ℹ 检查直射束"
+# 导入自己认出了直射束尖峰、并把它仍占计数的前几个点留在了默认拟合之外。提示里写着排除了
+# 哪几个点、怎么恢复；文件照样能导入，所以与「检查直射束」同用信息色。
+PREVIEW_DIRECT_BEAM_MASKED = "ℹ 已排除直射束"
 # 解析成功但有效点不足 30（或 qz 不单调）——文件是好的，只是拟合用不了。既不能报「就绪」
 # 骗人，也不该跟无数据列的坏文件同色，所以第三档信息色单独一行。
 PREVIEW_THIN = "ℹ 点数不足"
@@ -295,6 +298,22 @@ class ColumnMappingDialog(QDialog):
             return
         self.error_label.hide()
         super().accept()
+
+
+def _beam_notice(warnings: tuple[str, ...]) -> tuple[str, str]:
+    """Preview status for a fit-ready file and the warnings that explain it.
+
+    导入已排除直射束时先报这一条：那是导入替读者做了的事；只在零点附近测过、没认出
+    尖峰时，才退回「检查直射束」。
+    """
+    for prefix, status in (
+        ("direct_beam_excluded:", PREVIEW_DIRECT_BEAM_MASKED),
+        ("near_zero_incident_angle:", PREVIEW_DIRECT_BEAM),
+    ):
+        notices = tuple(value for value in warnings if value.startswith(prefix))
+        if notices:
+            return status, "；".join(notices)
+    return PREVIEW_READY, ""
 
 
 class ImportDialog(QDialog):
@@ -608,10 +627,8 @@ class ImportDialog(QDialog):
         # 归一过了，仍写 ``2θ`` 会把唯一能看出轴选错的地方也遮掉。
         label = PREVIEW_ANGLE_THETA if convention == "theta" else PREVIEW_ANGLE_TWO_THETA
         if data.fit_ready:
-            notices = tuple(value for value in data.warnings if value.startswith("near_zero_incident_angle:"))
-            if notices:
-                return rows, label, PREVIEW_DIRECT_BEAM, "；".join(notices), data.column_mapping
-            return rows, label, PREVIEW_READY, str(path), data.column_mapping
+            status, detail = _beam_notice(data.warnings)
+            return rows, label, status, detail or str(path), data.column_mapping
         detail = "；".join(data.warnings) or f"有效点不足，无法参与拟合：{path}"
         return rows, label, PREVIEW_THIN, detail, data.column_mapping
 
@@ -621,6 +638,7 @@ class ImportDialog(QDialog):
         colours = {
             PREVIEW_READY: tokens.ok,
             PREVIEW_DIRECT_BEAM: tokens.info,
+            PREVIEW_DIRECT_BEAM_MASKED: tokens.info,
             PREVIEW_THIN: tokens.info,
             PREVIEW_FAILED: tokens.error,
             PREVIEW_MEASUREMENT: tokens.error,

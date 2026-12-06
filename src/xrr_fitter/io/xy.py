@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from xrr_fitter.io.columns import infer_column_mapping
+from xrr_fitter.io.direct_beam import default_fit_mask
 from xrr_fitter.io.wavelength import declared_wavelength, validate_declared_wavelength
 from xrr_fitter.model.data import (
     ANGLE_CONVENTIONS,
@@ -346,27 +347,13 @@ def _noise_floor(
     return max(1e-12, floor), []
 
 
-def _incident_angle_warnings(two_theta: np.ndarray, offset: float) -> list[str]:
-    theta = two_theta / 2.0 + offset
-    angles = np.unique(theta[np.isfinite(theta)])
-    if angles.size < 2:
-        return []
-    half_spacing = 0.5 * float(np.median(np.diff(angles)))
-    if np.min(np.abs(angles)) > half_spacing:
-        return []
-    return [
-        "near_zero_incident_angle: 数据含入射角零点附近观测，请检查直射束尖峰；"
-        "如存在尖峰，建议对受影响的低角数据设置掩码。此提示不自动修改拟合掩码。"
-    ]
-
-
 def _derived_state(
     merged: _MergedRows,
     wavelength_a: float,
     angle_offset_deg: float,
     statuses: tuple[str, ...],
     noise_model: str,
-) -> tuple[np.ndarray, np.ndarray, float, float, np.ndarray, bool, list[str]]:
+) -> tuple[np.ndarray, np.ndarray, float, float, np.ndarray, np.ndarray, bool, list[str]]:
     qz, theta_positive = qz_from_two_theta(
         merged.two_theta,
         wavelength_a,
@@ -380,7 +367,6 @@ def _derived_state(
         normalization,
     )
     warnings.extend(floor_warnings)
-    warnings.extend(_incident_angle_warnings(merged.two_theta, angle_offset_deg))
     with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
         normalized = merged.intensity / normalization
     validation = (
@@ -388,7 +374,11 @@ def _derived_state(
     )
     if noise_model == "robust_log":
         validation &= log_domain_mask(normalized, r_floor)
-    ready = fit_ready(merged.two_theta, qz, validation)
+    fit_mask, beam_warnings = default_fit_mask(
+        merged.two_theta, merged.intensity, qz, merged.sigmas, validation, angle_offset_deg
+    )
+    warnings.extend(beam_warnings)
+    ready = fit_ready(merged.two_theta, qz, fit_mask)
     invalid_count = int(np.count_nonzero(~validation))
     if invalid_count:
         warnings.append(f"{invalid_count} 个派生点未通过校验")
@@ -396,7 +386,7 @@ def _derived_state(
         warnings.append("数据区包含无法解析的行")
     if not ready:
         warnings.append("有效唯一点不足 30 或 qz 跨度为零")
-    return qz, normalized, normalization, r_floor, validation, ready, warnings
+    return qz, normalized, normalization, r_floor, validation, fit_mask, ready, warnings
 
 
 def _optional_arrays(
@@ -479,7 +469,7 @@ def _prepare_xy(
         # ``"two_theta"`` 走的是同一条计算路径。行分组按角度相等切，×2 是单调的，
         # 不会改变分组结果。
         merged = replace(merged, two_theta=merged.two_theta * 2.0)
-    qz, normalized, normalization, r_floor, validation, ready, warnings = _derived_state(
+    qz, normalized, normalization, r_floor, validation, fit_mask, ready, warnings = _derived_state(
         merged,
         beam.effective_wavelength_a,
         import_angle_offset_deg,
@@ -511,7 +501,7 @@ def _prepare_xy(
         intensity_sigma_normalized=normalized_sigma,
         sigma_q_a_inv=sigma_q,
         validation_mask=validation,
-        fit_mask=validation,
+        fit_mask=fit_mask,
         normalization=normalization,
         r_floor=r_floor,
         fit_ready=ready,

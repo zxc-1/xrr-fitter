@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import periodictable
 import pytest
+from tests.support.direct_beam_scans import zero_start_scan
 from tests.support.model_cases import final_fit_result, simple_structure
 
 import xrr_fitter.api as api
@@ -35,6 +36,7 @@ from xrr_fitter.services.datasets import (
     _dataset_id as _allocate_dataset_id,
 )
 from xrr_fitter.services.datasets import (
+    _prepared_current,
     add_dataset,
     detect_angle_convention,
     preview_source_update,
@@ -346,6 +348,36 @@ def test_fit_mask_change_clears_only_derived_state_and_candidate_selection(
         dataset.dataset_id,
         (),
     )
+
+
+def test_prepared_fit_data_reports_beam_points_the_current_mask_puts_back(
+    tmp_path: Path,
+) -> None:
+    """The import's default mask leaves the beam out; a mask that restores it must say so.
+
+    Results inherit the prepared data's warnings, so the import-time sentence alone
+    would keep claiming an exclusion the reader has already undone.
+    """
+    angles, counts = zero_start_scan(direct_beam=True)
+    source = tmp_path / "zero-start.xy"
+    source.write_bytes(xy_bytes(angles, counts))
+    project = add_dataset(new_project(), source, _instrument())
+    dataset = project.datasets[0]
+    default = _prepared_current(project, dataset)
+    excluded = default.validation_mask & ~default.fit_mask
+    assert excluded.any()
+    assert not any(value.startswith("direct_beam_restored:") for value in default.warnings)
+
+    partial = default.fit_mask | (excluded & (angles >= angles[excluded][-2]))
+    restored_project = set_fit_mask(project, dataset.dataset_id, partial)
+    restored = _prepared_current(restored_project, restored_project.datasets[0])
+
+    notices = tuple(value for value in restored.warnings if value.startswith("direct_beam_restored:"))
+    assert len(notices) == 1
+    assert "2 个点" in notices[0]
+    assert f"2θ ≤ {angles[excluded][-1]:.3f}°" in notices[0]
+    # The import-time description of the detection stays alongside it.
+    assert any(value.startswith("direct_beam_excluded:") for value in restored.warnings)
 
 
 def test_automatic_fit_mask_change_clears_the_matching_fit_group(

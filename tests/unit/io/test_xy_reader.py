@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from tests.support.direct_beam_scans import zero_start_scan
 
 import xrr_fitter.api as api
 from xrr_fitter.io.xy import (
@@ -610,20 +611,56 @@ def test_the_scan_survives_a_file_the_reader_cannot_parse(tmp_path: Path) -> Non
     assert evidence.declared is True
 
 
-@pytest.mark.parametrize("direct_beam", (False, True))
-def test_near_zero_acquisition_warns_about_direct_beam_without_silent_masking(direct_beam):
-    angles = np.linspace(0.0, 6.0, 601)
-    intensity = np.minimum(angles / 0.6, 1.0) * np.exp(-angles) + 1e-7
-    if direct_beam:
-        intensity += 1.5 * np.exp(-0.5 * (angles / 0.02) ** 2)
-    content = xy_bytes(angles, intensity)
-    data = read_xy_bytes(content, source_path=Path("zero-start.xy"), beam=MONO)
-    notice = tuple(value for value in data.warnings if value.startswith("near_zero_incident_angle:"))
-    assert len(notice) == 1
-    assert "直射束" in notice[0] and "掩码" in notice[0]
-    np.testing.assert_array_equal(data.fit_mask, angles > 0.0)
-    np.testing.assert_array_equal(data.intensity_raw, intensity)
+def _zero_start_data(direct_beam: bool):
+    angles, counts = zero_start_scan(direct_beam=direct_beam)
+    content = xy_bytes(angles, counts)
+    return angles, counts, content, read_xy_bytes(content, source_path=Path("zero-start.xy"), beam=MONO)
+
+
+def test_a_direct_beam_spike_leaves_only_the_leading_points_out_of_the_default_fit():
+    angles, counts, content, data = _zero_start_data(direct_beam=True)
+
+    removed = data.validation_mask & ~data.fit_mask
+    assert removed.any()
+    first_kept = angles[data.fit_mask][0]
+    np.testing.assert_array_equal(removed, data.validation_mask & (angles < first_kept))
+    assert float(np.max(angles[removed])) <= 0.09
+    # Validity is a property of the data; only the default fit choice changes.
+    np.testing.assert_array_equal(data.validation_mask, angles > 0.0)
+    assert data.fit_ready
+    np.testing.assert_array_equal(data.intensity_raw, counts)
     assert data.source_sha256 == sha256(content).hexdigest()
+
+
+def test_the_direct_beam_warning_names_the_excluded_points_and_the_way_back():
+    angles, _, _, data = _zero_start_data(direct_beam=True)
+
+    removed = data.validation_mask & ~data.fit_mask
+    notices = tuple(value for value in data.warnings if value.startswith("direct_beam_excluded:"))
+    assert len(notices) == 1
+    assert f"{np.count_nonzero(removed)} 个点" in notices[0]
+    assert f"2θ ≤ {np.max(angles[removed]):.3f}°" in notices[0]
+    assert "恢复" in notices[0]
+    assert not any(value.startswith("near_zero_incident_angle:") for value in data.warnings)
+
+
+def test_near_zero_acquisition_without_a_spike_keeps_every_point_and_says_so():
+    _, _, _, data = _zero_start_data(direct_beam=False)
+
+    notices = tuple(value for value in data.warnings if value.startswith("near_zero_incident_angle:"))
+    assert len(notices) == 1
+    assert "直射束" in notices[0] and "掩码" in notices[0]
+    assert not any(value.startswith("direct_beam_") for value in data.warnings)
+    np.testing.assert_array_equal(data.fit_mask, data.validation_mask)
+
+
+def test_restoring_the_beam_points_is_a_valid_explicit_mask():
+    angles, _, _, data = _zero_start_data(direct_beam=True)
+
+    restored = with_fit_mask(data, data.validation_mask)
+
+    np.testing.assert_array_equal(restored.fit_mask, angles > 0.0)
+    assert restored.fit_ready
 
 
 def test_resolved_positive_start_does_not_claim_near_zero_acquisition():

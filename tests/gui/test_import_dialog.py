@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 from tests.gui.data_import_support import _panel, _write_curve, _write_headed_curve, api
+from tests.support.direct_beam_scans import zero_start_scan
 
 
 def test_import_dialog_requires_explicit_beam_choice(qtbot, tmp_path) -> None:
@@ -433,6 +434,21 @@ def test_import_preview_surfaces_near_zero_direct_beam_notice(qtbot, tmp_path):
     status = dialog.preview_table.item(0, 4)
     assert "直射束" in status.text()
     assert "掩码" in status.toolTip()
+    assert dialog.import_button().isEnabled()
+
+
+def test_import_preview_states_the_direct_beam_points_it_leaves_out(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import PREVIEW_DIRECT_BEAM_MASKED, ImportDialog
+
+    angles, counts = zero_start_scan(direct_beam=True)
+    source = tmp_path / "zero-start.xy"
+    source.write_text("\n".join(f"{angle:.4f} {count:.0f}" for angle, count in zip(angles, counts, strict=True)))
+    dialog = ImportDialog((source,))
+    qtbot.addWidget(dialog)
+    dialog.select_beam_kind("monochromatic")
+    status = dialog.preview_table.item(0, 4)
+    assert status.text() == PREVIEW_DIRECT_BEAM_MASKED
+    assert "个点" in status.toolTip() and "恢复" in status.toolTip()
     assert dialog.import_button().isEnabled()
 
 
