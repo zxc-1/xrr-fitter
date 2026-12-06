@@ -268,6 +268,8 @@ def _roughness_quality_case(monkeypatch, *, value=0.3, boundary=False):
     result.best_candidate.parameters = (SimpleNamespace(name=name, value=value),)
     result.uncertainty.covariance_evidence = CovarianceEvidence((name,), np.array([[4.0]]), "robust_sandwich_iid", 1)
     monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_dynamic_uppers", lambda *_: {name: 20.0})
+    # Every declared value stays representable, so a failed probe is never outside the domain.
+    monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_domain_uppers", lambda *_: {name: 20.0})
     return problem, result
 
 
@@ -388,6 +390,8 @@ def _moving_cap_case(monkeypatch, profile, *, value, cap):
     result.best_candidate.parameters = (SimpleNamespace(name=name, value=value),)
     result.uncertainty.profiles = (profile,)
     monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_dynamic_uppers", lambda *_: {name: cap})
+    # A thicker neighbour may raise the cap up to the declaration, so failed probes stay inside the domain.
+    monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_domain_uppers", lambda *_: {name: 20.0})
     return problem, result
 
 
@@ -437,3 +441,71 @@ def test_roughness_at_its_moving_geometry_cap_is_advisory_only_when_the_physical
     assert decision.passed is passed
     assert ("parameter boundary hit" in decision.reasons) is not passed
     assert result.uncertainty.boundary_hits == ("backing.roughness_a",)
+
+
+def _domain_case(monkeypatch, costs, *, value, boundary=False, values=(0, 3, 10, 20, 22.5, 23.75, 25, 50)):
+    """Backing roughness whose current cap is 6 Å and whose thickest admissible geometry allows 24.5 Å."""
+    name = "backing.roughness_a"
+    problem = _problem((name,))
+    problem.parameter_definitions = (SimpleNamespace(name=name, lower=0.0, upper=50.0),)
+    problem.config.confidence.boundary_fraction = 0.005
+    result = _result(boundaries=(name,) if boundary else ())
+    result.best_candidate.parameters = (SimpleNamespace(name=name, value=value),)
+    result.uncertainty.profiles = (_roughness_profile(values, costs, upper_closed=False),)
+    monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_dynamic_uppers", lambda *_: {name: 6.0})
+    monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_domain_uppers", lambda *_: {name: 24.5})
+    return problem, result
+
+
+INSIDE = (0.1005, 0.1, 0.1008, 0.1012, 0.1013, 0.1014)
+
+
+@pytest.mark.parametrize(
+    "costs, values, passed",
+    (
+        pytest.param((*INSIDE, np.inf, np.inf), None, True, id="support-reaches-the-domain"),
+        pytest.param((*INSIDE[:4], np.inf, 0.1014, np.inf, np.inf), None, False, id="failed-probe-inside-domain"),
+        pytest.param((*INSIDE[:3], np.inf, 0.2, 0.2, np.inf, np.inf), None, False, id="crossing-behind-failed-probe"),
+        pytest.param(INSIDE[:4], (0, 3, 10, 20), False, id="domain-not-reached"),
+        pytest.param((*INSIDE, 0.1015, np.inf), None, False, id="finite-probe-beyond-domain"),
+    ),
+)
+def test_roughness_support_bounded_only_by_the_representable_domain_is_advisory(monkeypatch, costs, values, passed):
+    """§3.3: a weak roughness whose support fills every representable value is reported, not blocked.
+
+    Probes above the thickest admissible geometry's cap cannot be represented by any
+    model, so they end the support without hiding an optimizer failure. Any failed
+    probe inside that domain, or a domain the scan never left, stays unresolved.
+    """
+    problem, result = _domain_case(monkeypatch, costs, value=3.0, **({} if values is None else {"values": values}))
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.passed is passed
+    assert decision.reasons == (() if passed else ("unresolved roughness profile: backing.roughness_a",))
+
+
+def test_zero_roughness_with_support_bounded_by_the_representable_domain_is_advisory(monkeypatch):
+    problem, result = _domain_case(monkeypatch, (0.1, *INSIDE[1:], np.inf, np.inf), value=0.0, boundary=True)
+
+    assert assess_automatic_quality(problem, result).passed
+
+
+def test_moving_cap_hit_still_needs_a_measured_crossing_when_support_reaches_the_domain(monkeypatch):
+    """At its moving cap the published roughness is set by the cap, which the domain limit shares.
+
+    The thickest-geometry tail then says nothing about the published neighbour
+    thickness, so only a finite crossing can show that the cap hid no better fit.
+    """
+    problem, result = _domain_case(
+        monkeypatch,
+        (0.1005, 0.1003, 0.1, *INSIDE[3:], np.inf, np.inf),
+        value=5.99,
+        boundary=True,
+        values=(0, 3, 5.99, 20, 22.5, 23.75, 25, 50),
+    )
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert not decision.passed
+    assert decision.reasons == ("parameter boundary hit",)

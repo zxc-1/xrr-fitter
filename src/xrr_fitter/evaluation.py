@@ -178,6 +178,9 @@ from xrr_fitter.evaluation_parameters import (
     encode_physical_vector as encode_physical_vector,
 )
 from xrr_fitter.evaluation_parameters import (
+    roughness_domain_uppers as roughness_domain_uppers,
+)
+from xrr_fitter.evaluation_parameters import (
     roughness_dynamic_uppers as roughness_dynamic_uppers,
 )
 from xrr_fitter.evaluation_priors import (

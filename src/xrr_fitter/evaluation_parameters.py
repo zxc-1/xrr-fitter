@@ -390,6 +390,26 @@ def roughness_dynamic_uppers(
     return _roughness_dynamic_uppers(problem, values)
 
 
+def roughness_domain_uppers(problem: FitEvaluationContext) -> dict[str, float]:
+    """Return the largest roughness any admissible geometry can represent.
+
+    Every cap is 49 percent of the thinnest neighbouring slab, so it grows with
+    each declared thickness. Free thicknesses at their declared upper bounds,
+    locked ones at their values, therefore bound the cap of every geometry the
+    problem admits; a roughness above this limit has no representable model.
+    """
+    values = _declared_values(problem)
+    values.update(
+        {
+            definition.name: definition.upper
+            for definition in problem.parameter_definitions
+            if definition.name.endswith(".thickness_a") and not definition.locked
+        }
+    )
+    uppers = {definition.name: definition.upper for definition in problem.parameter_definitions}
+    return {name: min(cap, uppers[name]) for name, cap in _roughness_dynamic_uppers(problem, values).items()}
+
+
 def _physical_parameter_pair(
     definition: ParameterDefinition,
     physical_values: dict[str, float],

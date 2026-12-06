@@ -13,6 +13,7 @@ from xrr_fitter.analysis.roughness_quality import (
     resolved_cap_roughness,
     resolved_roughness_profile,
     resolved_zero_roughness,
+    roughness_domain_limits,
     roughness_profile_names,
 )
 from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
@@ -98,10 +99,12 @@ def _unresolved_roughness_profiles(problem, best, report):
     profiles = _roughness_profiles(report)
     required = set(roughness_profile_names(problem, best, _roughness_spreads(report))) | set(profiles)
     values = {item.name: item.value for item in best.parameters}
+    domain = roughness_domain_limits(problem, profiles, values)
     return tuple(
         name
         for name in values
-        if name in required and (name not in profiles or not resolved_roughness_profile(profiles[name], values[name]))
+        if name in required
+        and (name not in profiles or not resolved_roughness_profile(profiles[name], values[name], domain.get(name)))
     )
 
 

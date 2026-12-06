@@ -2,7 +2,11 @@
 
 The profile solver reports fixed physical angstrom coordinates. A finite
 threshold crossing is different from an optimizer failure or the end of the
-feasible scan domain; only the former establishes a measured upper limit.
+representable domain; only the former establishes a measured upper limit. A
+support that runs out of representable models instead, every probe beyond the
+thickest admissible geometry's cap, is complete but unmeasured: the roughness is
+reported as weak over its whole representable range, never as a measured limit
+that could clear a moving-cap boundary hit.
 """
 
 from __future__ import annotations
@@ -10,20 +14,50 @@ from __future__ import annotations
 import numpy as np
 
 from xrr_fitter.analysis.profile_paths import profile_support_interval
-from xrr_fitter.evaluation import roughness_dynamic_uppers
+from xrr_fitter.evaluation import roughness_domain_uppers, roughness_dynamic_uppers
 
 
-def resolved_roughness_profile(profile, value):
+def resolved_roughness_profile(profile, value, domain_upper=None):
+    """Resolve the support by data, or above the value also by an exhausted domain."""
     if profile.interval_kind == "unavailable":
         return False
     bounds = profile_support_interval(profile)
     if bounds is None or not bounds[0] <= value <= bounds[1]:
         return False
-    if not profile.upper_closed or not _measured_profile_side(profile, value, 1):
+    measured = profile.upper_closed and _measured_profile_side(profile, value, 1)
+    if not measured and not _domain_limited_upper(profile, value, domain_upper):
         return False
     if profile.lower_closed:
         return _measured_profile_side(profile, value, -1)
     return bounds[0] == 0.0
+
+
+def _domain_limited_upper(profile, value, domain_upper):
+    """Accept an upper side whose support reaches every representable roughness.
+
+    A probe above ``domain_upper`` has no model in any admissible geometry, so its
+    missing objective is not an optimizer failure. Every probe in between must be
+    finite and inside the support; otherwise a failure or crossing may still hide
+    an unresolved solution, and a scan that never left the domain proves nothing.
+    """
+    if domain_upper is None:
+        return False
+    above = profile.values > value
+    outside = above & (profile.values > domain_upper)
+    inside = above & ~outside
+    objectives = profile.objectives
+    supported = np.isfinite(objectives[inside]) & (objectives[inside] < _profile_threshold(profile))
+    return bool(np.any(outside) and np.all(supported) and not np.any(np.isfinite(objectives[outside])))
+
+
+def roughness_domain_limits(problem, profiles, values):
+    """Compute representable roughness limits only when a profile ran out of models."""
+    exhausted = any(
+        np.any((profile.values > values[name]) & ~np.isfinite(profile.objectives))
+        for name, profile in profiles.items()
+        if name in values
+    )
+    return roughness_domain_uppers(problem) if exhausted else {}
 
 
 def _measured_profile_side(profile, value, direction):
@@ -48,18 +82,20 @@ def _profile_threshold(profile):
 
 def resolved_zero_roughness(problem, values, profiles):
     fraction = problem.config.confidence.boundary_fraction
+    domain = roughness_domain_limits(problem, profiles, values)
     return tuple(
         item.name
         for item in problem.parameter_definitions
         if item.name in profiles
         and item.lower == 0.0
         and values[item.name] <= fraction * item.upper
-        and _measured_zero_limit(profiles[item.name], values[item.name])
+        and _supported_zero_limit(profiles[item.name], values[item.name], domain.get(item.name))
     )
 
 
-def _measured_zero_limit(profile, value):
-    if profile.lower_closed or not resolved_roughness_profile(profile, value):
+def _supported_zero_limit(profile, value, domain_upper):
+    """A physical zero is a notice when its support is measured or fills the domain."""
+    if profile.lower_closed or not resolved_roughness_profile(profile, value, domain_upper):
         return False
     bounds = profile_support_interval(profile)
     return bounds is not None and bounds[0] == 0.0
