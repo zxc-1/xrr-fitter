@@ -377,3 +377,63 @@ def test_joint_profile_keeps_global_axis_and_resolves_only_its_local_owner(monke
     assert decision.passed
     assert decision.profile_names == ()
     assert result.uncertainty.profiles[0].name == axis
+
+
+def _moving_cap_case(monkeypatch, profile, *, value, cap):
+    name = "backing.roughness_a"
+    problem = _problem((name,))
+    problem.parameter_definitions = (SimpleNamespace(name=name, lower=0.0, upper=20.0),)
+    problem.config.confidence.boundary_fraction = 0.005
+    result = _result(boundaries=(name,))
+    result.best_candidate.parameters = (SimpleNamespace(name=name, value=value),)
+    result.uncertainty.profiles = (profile,)
+    monkeypatch.setattr("xrr_fitter.analysis.roughness_quality.roughness_dynamic_uppers", lambda *_: {name: cap})
+    return problem, result
+
+
+@pytest.mark.parametrize(
+    "value, cap, profile, passed",
+    (
+        pytest.param(
+            9.99,
+            10.0,
+            _roughness_profile([0, 5, 9.99, 15], [0.1015, 0.1005, 0.1, 0.2]),
+            True,
+            id="resolved-at-moving-cap",
+        ),
+        pytest.param(
+            9.99,
+            10.0,
+            _roughness_profile([0, 5, 9.99, 15], [0.1015, 0.1005, 0.1, np.inf], upper_closed=False),
+            False,
+            id="failed-probe-beyond-cap",
+        ),
+        pytest.param(
+            9.99,
+            10.0,
+            _roughness_profile([0, 5, 9.99, 12, 15], [0.1015, 0.1005, 0.1, 0.0975, 0.2]),
+            False,
+            id="better-fit-beyond-cap",
+        ),
+        pytest.param(
+            19.95, 30.0, _roughness_profile([0, 10, 19.95, 20], [0.1015, 0.1005, 0.1, 0.2]), False, id="declared-upper"
+        ),
+        pytest.param(
+            5.0,
+            10.0,
+            _roughness_profile([0, 5, 9.99, 15], [0.1015, 0.1, 0.1005, 0.2]),
+            False,
+            id="interior-active-limit",
+        ),
+    ),
+)
+def test_roughness_at_its_moving_geometry_cap_is_advisory_only_when_the_physical_profile_resolves_it(
+    monkeypatch, value, cap, profile, passed
+):
+    problem, result = _moving_cap_case(monkeypatch, profile, value=value, cap=cap)
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.passed is passed
+    assert ("parameter boundary hit" in decision.reasons) is not passed
+    assert result.uncertainty.boundary_hits == ("backing.roughness_a",)

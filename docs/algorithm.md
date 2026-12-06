@@ -284,9 +284,15 @@ are not combined into one interval; robust-loss support is not labeled a calibra
 95% likelihood interval.
 
 Roughness profiles hold the physical value in Å while the 49% geometric cap moves
-with the neighbouring thickness. A fixed-Å probe that stops at the SLSQP iteration
-limit is still a feasible point and bounds the profile from above, so it counts as
-support at or below the closure threshold and never as a crossing.
+with the neighbouring thickness. A roughness reported at physical zero or at that
+moving cap stays a visible boundary notice instead of a blocking hit only when its
+fixed-Å profile resolves it: the value lies in the support interval, the interval
+closes above the value with a measured crossing, and below it either closes the
+same way or reaches zero. At the cap, no profile point may lie more than one
+objective delta below the published fit. A declared upper bound stays blocking.
+A fixed-Å probe that stops at the SLSQP iteration limit is still a feasible point
+and bounds the profile from above, so it counts as support at or below the closure
+threshold and never as a crossing.
 
 The manual `python tools/verify.py default-import` mode exercises filename import
 and `FitConfig.fast` without truth starts or bounds. `tools/default_import_corpus.py

@@ -10,6 +10,7 @@ from xrr_fitter.analysis.bootstrap_samples import bootstrap_failure_blocks
 from xrr_fitter.analysis.boundaries import ZERO_NUISANCE_NAMES, advisory_boundary_hits
 from xrr_fitter.analysis.classification import converged_numerical_witness
 from xrr_fitter.analysis.roughness_quality import (
+    resolved_cap_roughness,
     resolved_roughness_profile,
     resolved_zero_roughness,
     roughness_profile_names,
@@ -69,14 +70,19 @@ def _nuisance_axis(report, name):
 
 
 def _blocking_boundaries(problem, best, report):
-    hits = tuple(local for name in report.boundary_hits for local in _owned_names(report, name))
-    values = {item.name: item.value for item in best.parameters}
+    hits = _local_boundary_hits(report)
     profiles = _roughness_profiles(report)
     if not ZERO_NUISANCE_NAMES.intersection(hits) and not profiles:
         return hits
-    advisory = advisory_boundary_hits(problem, values, hits)
-    resolved = resolved_zero_roughness(problem, values, profiles)
-    return tuple(name for name in hits if name not in (*advisory, *resolved))
+    values = {item.name: item.value for item in best.parameters}
+    cleared = (*advisory_boundary_hits(problem, values, hits), *resolved_zero_roughness(problem, values, profiles))
+    remaining = tuple(name for name in hits if name not in cleared)
+    capped = resolved_cap_roughness(problem, best, profiles, remaining)
+    return tuple(name for name in remaining if name not in capped)
+
+
+def _local_boundary_hits(report):
+    return tuple(local for name in report.boundary_hits for local in _owned_names(report, name))
 
 
 def _roughness_profiles(report):

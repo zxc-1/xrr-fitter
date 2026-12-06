@@ -65,6 +65,43 @@ def _measured_zero_limit(profile, value):
     return bounds is not None and bounds[0] == 0.0
 
 
+def resolved_cap_roughness(problem, best, profiles, hits):
+    """Clear a moving-cap boundary hit only where the fixed-Å profile resolves it.
+
+    The cap is 49 percent of the thinnest neighbouring layer, so it moves with
+    the fitted thicknesses, and the fixed-Å profile re-optimizes those
+    thicknesses while it holds the physical roughness. A measured crossing above
+    the value then bounds the interval by the data rather than by the cap, and a
+    profile minimum within one objective delta of the published fit shows that
+    the cap did not hide a materially better solution. A declared upper bound is
+    a box the profile cannot cross and stays blocking.
+    """
+    selected = tuple(item for item in problem.parameter_definitions if item.name in hits and item.name in profiles)
+    if not selected:
+        return ()
+    fraction = problem.config.confidence.boundary_fraction
+    values = {item.name: item.value for item in best.parameters}
+    caps = roughness_dynamic_uppers(problem, best.unit_vector)
+    return tuple(
+        item.name
+        for item in selected
+        if _at_moving_cap(item, values[item.name], caps.get(item.name, item.upper), fraction)
+        and _resolved_profile_minimum(profiles[item.name], values[item.name])
+    )
+
+
+def _at_moving_cap(definition, value, cap, fraction):
+    return cap < definition.upper and value - definition.lower >= (1.0 - fraction) * (cap - definition.lower)
+
+
+def _resolved_profile_minimum(profile, value):
+    if not resolved_roughness_profile(profile, value):
+        return False
+    # The closure threshold is the published objective plus one objective delta.
+    published = _profile_threshold(profile) - profile.objective_delta
+    return float(np.min(profile.objectives[np.isfinite(profile.objectives)])) >= published - profile.objective_delta
+
+
 def roughness_profile_names(problem, best, spreads):
     if not spreads:
         return ()
