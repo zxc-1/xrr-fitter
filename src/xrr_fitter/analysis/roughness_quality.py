@@ -13,8 +13,15 @@ from __future__ import annotations
 
 import numpy as np
 
-from xrr_fitter.analysis.profile_paths import profile_support_interval
+from xrr_fitter.analysis.profile_paths import (
+    measured_profile_side,
+    profile_support_interval,
+    profile_threshold,
+)
 from xrr_fitter.evaluation import roughness_domain_uppers, roughness_dynamic_uppers
+
+# Two-sided 95 % normal quantile of the covariance intervals the gate reads.
+NORMAL_95 = 1.96
 
 
 def resolved_roughness_profile(profile, value, domain_upper=None):
@@ -24,11 +31,11 @@ def resolved_roughness_profile(profile, value, domain_upper=None):
     bounds = profile_support_interval(profile)
     if bounds is None or not bounds[0] <= value <= bounds[1]:
         return False
-    measured = profile.upper_closed and _measured_profile_side(profile, value, 1)
+    measured = profile.upper_closed and measured_profile_side(profile, value, 1)
     if not measured and not _domain_limited_upper(profile, value, domain_upper):
         return False
     if profile.lower_closed:
-        return _measured_profile_side(profile, value, -1)
+        return measured_profile_side(profile, value, -1)
     return bounds[0] == 0.0
 
 
@@ -46,7 +53,7 @@ def _domain_limited_upper(profile, value, domain_upper):
     outside = above & (profile.values > domain_upper)
     inside = above & ~outside
     objectives = profile.objectives
-    supported = np.isfinite(objectives[inside]) & (objectives[inside] < _profile_threshold(profile))
+    supported = np.isfinite(objectives[inside]) & (objectives[inside] < profile_threshold(profile))
     return bool(np.any(outside) and np.all(supported) and not np.any(np.isfinite(objectives[outside])))
 
 
@@ -58,26 +65,6 @@ def roughness_domain_limits(problem, profiles, values):
         if name in values
     )
     return roughness_domain_uppers(problem) if exhausted else {}
-
-
-def _measured_profile_side(profile, value, direction):
-    """Require a finite threshold crossing before any failed probe on that side."""
-    distances = direction * (profile.values - value)
-    order = np.argsort(distances, kind="stable")
-    threshold = _profile_threshold(profile)
-    for index in order[distances[order] > 0.0]:
-        objective = profile.objectives[index]
-        if not np.isfinite(objective):
-            return False
-        if objective >= threshold:
-            return True
-    return False
-
-
-def _profile_threshold(profile):
-    if profile.objective_threshold is not None:
-        return profile.objective_threshold
-    return float(np.nanmin(profile.objectives) + profile.objective_delta)
 
 
 def resolved_zero_roughness(problem, values, profiles):
@@ -135,7 +122,7 @@ def _resolved_profile_minimum(profile, value):
     if not resolved_roughness_profile(profile, value):
         return False
     # The closure threshold is the published objective plus one objective delta.
-    published = _profile_threshold(profile) - profile.objective_delta
+    published = profile_threshold(profile) - profile.objective_delta
     return float(np.min(profile.objectives[np.isfinite(profile.objectives)])) >= published - profile.objective_delta
 
 
@@ -149,5 +136,5 @@ def roughness_profile_names(problem, best, spreads):
         for item in problem.parameter_definitions
         if item.name in spreads
         and min(values[item.name] - item.lower, min(item.upper, upper[item.name]) - values[item.name])
-        <= 1.96 * spreads[item.name]
+        <= NORMAL_95 * spreads[item.name]
     )

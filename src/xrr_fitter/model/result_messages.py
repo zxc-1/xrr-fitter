@@ -42,6 +42,7 @@ AUTOMATIC_REASON_LABELS = {
 AUTOMATIC_REASON_PREFIXES = {
     "analysis_failed:": "分析失败：",
     "unresolved roughness profile: ": "粗糙度剖面尚未解决：",
+    "unresolved parameter uncertainty: ": "层参数缺少数据支撑的不确定度区间：",
     "unidentifiable structural parameters: ": "无法辨识的层参数：",
 }
 

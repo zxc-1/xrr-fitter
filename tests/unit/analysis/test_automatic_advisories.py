@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from tests.unit.analysis.test_automatic_quality import _problem, _result
+from tests.unit.analysis.test_automatic_quality import _problem, _reported, _result
 
 from xrr_fitter.analysis.automatic import assess_automatic_quality
 from xrr_fitter.model.instrument import PhysicsDiagnostic
@@ -65,8 +65,11 @@ def test_joint_correlation_uses_owner_role_and_requests_local_parameters(first, 
     axes = ("first-shared", "second-shared")
     members = tuple((ParameterReference("left", name),) for name in local)
     result = _owned_result(axes, members, correlations=((*axes, 0.99),))
+    result.best_candidate.parameters = tuple(SimpleNamespace(name=name, value=1.0) for name in local)
+    problem = _problem(local)
+    problem.parameter_definitions = tuple(SimpleNamespace(name=name, lower=0.5, upper=1.1) for name in local)
 
-    decision = assess_automatic_quality(_problem(local), result)
+    decision = assess_automatic_quality(problem, result)
 
     assert decision.passed is passed
     assert decision.profile_names == (() if passed else local)
@@ -84,8 +87,11 @@ def test_joint_budget_stability_cannot_be_inferred_from_one_member_projection():
     other.candidate_id = "E-1"
     other.stop_reason = "`gtol` termination condition is satisfied."
     result.candidates = (*result.candidates, other)
+    result.best_candidate.parameters = (SimpleNamespace(name=name, value=80.0),)
+    problem = _problem((name,))
+    problem.parameter_definitions = (SimpleNamespace(name=name, lower=5.0, upper=500.0),)
 
-    decision = assess_automatic_quality(_problem((name,)), result)
+    decision = assess_automatic_quality(problem, result)
 
     assert not decision.passed and decision.search_upgrade
 
@@ -100,12 +106,18 @@ def test_structural_rank_deficiency_blocks_and_requests_owned_profile(joint):
     result.uncertainty.covariance_evidence = CovarianceEvidence(
         (axis,), None, "robust_sandwich_iid", 0, (axis,), "rank_deficient"
     )
+    result.best_candidate.parameters = (SimpleNamespace(name=local, value=80.0),)
+    problem = _problem((local,))
+    problem.parameter_definitions = (SimpleNamespace(name=local, lower=5.0, upper=500.0),)
 
-    decision = assess_automatic_quality(_problem((local,)), result)
+    decision = assess_automatic_quality(problem, result)
 
     assert not decision.passed
     assert decision.profile_names == (local,)
-    assert decision.reasons == ("unidentifiable structural parameters: " + local,)
+    assert decision.reasons == (
+        "unidentifiable structural parameters: " + local,
+        "unresolved parameter uncertainty: " + local,
+    )
     assert result.uncertainty.covariance_evidence.unidentifiable_names == (axis,)
 
 
@@ -136,7 +148,9 @@ def test_instrument_physical_zero_is_advisory(name):
 
 def test_nevot_croce_applicability_is_advisory():
     notice = PhysicsDiagnostic("nevot_croce_applicability_exceeded", "thin layer", ())
-    decision = assess_automatic_quality(_problem(("component.0.thickness_a",)), _result(diagnostics=(notice,)))
+    decision = assess_automatic_quality(
+        *_reported(_problem(("component.0.thickness_a",)), _result(diagnostics=(notice,)))
+    )
     assert decision.passed
 
 
@@ -148,13 +162,13 @@ def test_correlation_between_instrument_nuisances_is_advisory():
 
 @pytest.mark.parametrize("name", ("component.0.thickness_a", "component.0.density_scale", "component.0.roughness_a"))
 def test_film_physical_boundary_still_blocks(name):
-    decision = assess_automatic_quality(_problem((name,)), _result(boundaries=(name,)))
+    decision = assess_automatic_quality(*_reported(_problem((name,)), _result(boundaries=(name,))))
     assert not decision.passed
 
 
 def test_unresolved_multiple_solutions_still_block_even_without_other_diagnostics():
     decision = assess_automatic_quality(
-        _problem(("component.0.thickness_a",)), _result(evidence=("distinct_equivalent_clusters",))
+        *_reported(_problem(("component.0.thickness_a",)), _result(evidence=("distinct_equivalent_clusters",)))
     )
     assert not decision.passed
 
@@ -181,7 +195,10 @@ def test_identifiable_correlation_keeps_covariance_and_is_advisory():
     result.uncertainty.covariance_evidence = CovarianceEvidence(
         names, np.array([[1e-6, 0.99e-6], [0.99e-6, 1e-6]]), "robust_sandwich_iid", 2
     )
-    assert assess_automatic_quality(_problem(names), result).passed
+    result.best_candidate.parameters = (SimpleNamespace(name=names[0], value=0.95),)
+    problem = _problem(names)
+    problem.parameter_definitions = (SimpleNamespace(name=names[0], lower=0.5, upper=1.1),)
+    assert assess_automatic_quality(problem, result).passed
 
 
 def test_measured_upper_limit_for_zero_roughness_is_retained_as_an_advisory():
@@ -570,11 +587,17 @@ def _zero_rank_case(monkeypatch, profile, unidentified=("backing.roughness_a",))
     return problem, result
 
 
+UNREPORTED_THICKNESS = "unresolved parameter uncertainty: component.0.thickness_a"
+
+
 @pytest.mark.parametrize(
     "profile, unidentified, reasons",
     (
         pytest.param(
-            _roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]), ("backing.roughness_a",), (), id="profile-resolved-zero"
+            _roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]),
+            ("backing.roughness_a",),
+            (UNREPORTED_THICKNESS,),
+            id="profile-resolved-zero",
         ),
         pytest.param(
             _roughness_profile([0, 3, 6], [0.1, 0.101, np.inf], upper_closed=False),
@@ -583,25 +606,61 @@ def _zero_rank_case(monkeypatch, profile, unidentified=("backing.roughness_a",))
                 "parameter boundary hit",
                 "unidentifiable structural parameters: backing.roughness_a",
                 "unresolved roughness profile: backing.roughness_a",
+                UNREPORTED_THICKNESS,
             ),
             id="unresolved-zero",
         ),
         pytest.param(
             _roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]),
             ("backing.roughness_a", "component.0.thickness_a"),
-            ("unidentifiable structural parameters: component.0.thickness_a",),
+            ("unidentifiable structural parameters: component.0.thickness_a", UNREPORTED_THICKNESS),
             id="degenerate-with-thickness",
         ),
     ),
 )
-def test_rank_deficiency_at_a_profile_resolved_physical_zero_is_a_notice(monkeypatch, profile, unidentified, reasons):
-    """A roughness enters the reflectivity through σ², so its first-order information vanishes at σ = 0.
+def test_withheld_covariance_at_a_physical_zero_leaves_the_thickness_unreported(
+    monkeypatch, profile, unidentified, reasons
+):
+    """A resolved zero roughness no longer excuses a thickness published without uncertainty.
 
-    The local rank test then names it unidentifiable although its fixed-Å profile
-    measures the upper limit. That profile is the evidence for this coordinate;
-    an unresolved zero or any other unidentified structural axis still blocks.
+    The fixed-Å profile is the evidence for the roughness coordinate itself, but a
+    withheld matrix leaves every other layer parameter without an interval. The third
+    holdout's dense short-range H1 passed exactly so, with a 13.4 Å native oxide whose
+    truth-point sigma is 23 Å.
     """
     problem, result = _zero_rank_case(monkeypatch, profile, unidentified)
+
+    decision = assess_automatic_quality(problem, result)
+
+    assert decision.reasons == reasons
+    assert not decision.passed
+
+
+@pytest.mark.parametrize(
+    "profile, reasons",
+    (
+        pytest.param(_roughness_profile([0, 3, 6], [0.1, 0.101, 0.2]), (), id="profile-resolved-zero"),
+        pytest.param(
+            _roughness_profile([0, 3, 6], [0.1, 0.101, np.inf], upper_closed=False),
+            ("parameter boundary hit", "unresolved roughness profile: backing.roughness_a"),
+            id="unresolved-zero",
+        ),
+    ),
+)
+def test_zero_roughness_listed_beside_the_covariance_is_a_notice_once_its_profile_resolves_it(
+    monkeypatch, profile, reasons
+):
+    """A roughness enters the reflectivity through σ², so its first-order information vanishes at σ = 0.
+
+    The covariance lists it separately and keeps the other axes in the variance
+    coordinate; its fixed-Å profile is the evidence for the roughness itself.
+    """
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    problem, result = _zero_rank_case(monkeypatch, profile)
+    names = ("backing.roughness_a", "component.0.thickness_a")
+    matrix = np.array([[np.nan, np.nan], [np.nan, 1.0]])
+    result.uncertainty.covariance_evidence = CovarianceEvidence(names, matrix, "robust_sandwich_iid", 1, names[:1])
 
     decision = assess_automatic_quality(problem, result)
 

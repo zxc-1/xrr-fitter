@@ -25,6 +25,17 @@ def _sigma(evidence, name):
     return float(np.sqrt(evidence.matrix[evidence.names.index(name), evidence.names.index(name)]))
 
 
+def _layer_sigmas(evidence):
+    """Sigma of every axis other than the capped roughness and the instrument nuisances."""
+    return [
+        _sigma(evidence, name) for name in evidence.names if name != ROUGHNESS and not name.startswith("instrument.")
+    ]
+
+
+def _declared_upper(problem):
+    return next(item.upper for item in problem.parameter_definitions if item.name == ROUGHNESS)
+
+
 @pytest.fixture(scope="module")
 def cap_problem(tmp_path_factory):
     case, acquisition = DEVELOPMENT_CASES[0], Acquisition()
@@ -43,7 +54,6 @@ def test_roughness_at_its_moving_cap_is_listed_separately_and_the_other_axes_kee
     fit without an uncertainty; the fixed-Å profile still decides the roughness itself.
     """
     problem, truth, cap = cap_problem
-    declared = next(item.upper for item in problem.parameter_definitions if item.name == ROUGHNESS)
     unit = encode_physical_vector(problem, truth | {ROUGHNESS: cap})
     names = tuple(variable.name for variable in problem.variables)
     data, prior, meat = statistical_information(problem, unit)
@@ -53,13 +63,11 @@ def test_roughness_at_its_moving_cap_is_listed_separately_and_the_other_axes_kee
 
     evidence = problem_covariance(problem, unit, _residuals(problem))
 
-    assert cap < declared
+    assert cap < _declared_upper(problem)
     assert evidence.unavailable_reason is None
     assert ROUGHNESS in evidence.unidentifiable_names
     assert np.isnan(evidence.matrix[names.index(ROUGHNESS)]).all()
-    for name in names:
-        if name != ROUGHNESS and not name.startswith("instrument."):
-            assert _sigma(evidence, name) == pytest.approx(_sigma(marginal, name), rel=1e-12)
+    assert _layer_sigmas(evidence) == pytest.approx(_layer_sigmas(marginal), rel=1e-12)
 
 
 def test_roughness_at_a_declared_upper_bound_below_the_cap_still_withholds_the_covariance(cap_problem):

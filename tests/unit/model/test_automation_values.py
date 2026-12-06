@@ -22,6 +22,12 @@ def test_automatic_feedback_explains_status_and_preserves_raw_reasons():
     assert DatasetAutomation().reason_text is None
 
 
+def test_unreported_layer_uncertainty_is_explained_with_the_parameter_name():
+    reason = "unresolved parameter uncertainty: component.1.thickness_a"
+    value = DatasetAutomation(status=AutomaticStatus.REVIEW, reason=reason)
+    assert value.reason_text == "层参数缺少数据支撑的不确定度区间：component.1.thickness_a"
+
+
 def test_measurement_preset_owns_beam_instrument_and_angle_offset() -> None:
     preset = MeasurementPreset(
         "lab-cu-kalpha",

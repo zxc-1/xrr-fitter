@@ -36,6 +36,27 @@ def profile_support_interval(profile: ParameterProfile) -> tuple[float, float] |
     return float(lower), float(upper)
 
 
+def profile_threshold(profile: ParameterProfile) -> float:
+    """The objective level that closes a support: the recorded one, else minimum plus delta."""
+    if profile.objective_threshold is not None:
+        return profile.objective_threshold
+    return float(np.nanmin(profile.objectives) + profile.objective_delta)
+
+
+def measured_profile_side(profile: ParameterProfile, value: float, direction: int) -> bool:
+    """Require a finite threshold crossing before any failed probe on that side."""
+    distances = direction * (profile.values - value)
+    order = np.argsort(distances, kind="stable")
+    threshold = profile_threshold(profile)
+    for index in order[distances[order] > 0.0]:
+        objective = profile.objectives[index]
+        if not np.isfinite(objective):
+            return False
+        if objective >= threshold:
+            return True
+    return False
+
+
 def _support_crossing(x, y, inside, outside, threshold):
     if not np.isfinite(y[outside]):
         return x[inside]
