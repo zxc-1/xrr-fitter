@@ -189,15 +189,20 @@ def _constant_joint_analysis(results):
 
 
 def _joint_results_with_members(results, systematic_ids=()):
-    members = tuple(result.uncertainty.member_residuals[0] for result in results)
+    # Skipped or failed joint members have no uncertainty report; production
+    # publishes them unchanged, so the stub must not invent joint evidence.
+    owned = tuple(result for result in results if result.uncertainty is not None)
+    if not owned:
+        return tuple(results)
+    members = tuple(result.uncertainty.member_residuals[0] for result in owned)
     members = tuple(replace(member, systematic=member.dataset_id in systematic_ids) for member in members)
     report = replace(
-        results[0].uncertainty,
+        owned[0].uncertainty,
         member_residuals=members,
         systematic_residual=any(member.systematic for member in members),
         parameter_members=(),
     )
-    return tuple(replace(result, uncertainty=report) for result in results)
+    return tuple(result if result.uncertainty is None else replace(result, uncertainty=report) for result in results)
 
 
 class _JointProjectionHarness:

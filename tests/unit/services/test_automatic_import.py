@@ -27,6 +27,13 @@ def _curve(path: Path) -> Path:
     return path
 
 
+def _unnamed_curve(path: Path) -> Path:
+    # Without a header the angle column has no declared meaning, so the preset decides it.
+    _curve(path)
+    path.write_bytes(path.read_bytes().split(b"\n", 1)[1])
+    return path
+
+
 def _preset() -> MeasurementPreset:
     return MeasurementPreset(
         "cu-kalpha",
@@ -260,7 +267,7 @@ def test_batch_import_reads_the_angle_column_the_way_the_preset_declares(
     两个文件覆盖 ``_import_preview_row`` 的两条分支：文件名带材料栈的走
     ``_automatic_dataset``，不带的走无结构直读。
     """
-    paths = (_curve(tmp_path / "P1 Zr.xy"), _curve(tmp_path / "bare_run.xy"))
+    paths = (_unnamed_curve(tmp_path / "P1 Zr.xy"), _unnamed_curve(tmp_path / "bare_run.xy"))
     incident = replace(_preset(), angle_convention="theta")
 
     theta = import_dataset_batch(
@@ -279,6 +286,27 @@ def test_batch_import_reads_the_angle_column_the_way_the_preset_declares(
         assert incident_dataset.fit_range_two_theta_deg == tuple(
             2.0 * value for value in plain_dataset.fit_range_two_theta_deg
         )
+
+
+def test_batch_import_rejects_a_preset_convention_that_contradicts_the_named_axis(
+    tmp_path: Path,
+) -> None:
+    """``xy_bytes`` 的表头写明角度列是 2θ；按入射角预设读它是矛盾。
+
+    两条导入分支都必须把它报成导入失败，而不是把已声明的 2θ 再翻倍。
+    """
+    paths = (_curve(tmp_path / "P1 Zr.xy"), _curve(tmp_path / "bare_run.xy"))
+    incident = replace(_preset(), angle_convention="theta")
+
+    result = import_dataset_batch(
+        new_project(),
+        preview_import_batch(paths, incident, import_batch_id="batch-theta"),
+    )
+
+    assert result.imported_dataset_ids == ()
+    assert result.updated_project.datasets == ()
+    assert [failure.source_path for failure in result.failures] == [str(path) for path in paths]
+    assert all("angle_convention=theta" in failure.message for failure in result.failures)
 
 
 def test_the_default_preset_convention_stays_two_theta() -> None:
