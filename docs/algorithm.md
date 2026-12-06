@@ -260,7 +260,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-9` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-10` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -306,6 +306,32 @@ parameter uncertainties remain available. A roughness estimate compatible with
 physical zero receives a profile support interval. Disconnected profile islands
 are not combined into one interval; robust-loss support is not labeled a calibrated
 95% likelihood interval.
+
+A roughness resting on its physical zero or on its moving geometry cap is listed
+beside the covariance instead of withholding it. At zero its first-order information
+vanishes, because it enters the reflectivity through σ², so the information is taken
+with the roughness lifted to 1e-6 Å: the Nevot–Croce exponent stays below 2e-12 for
+every kz ≤ 1 Å⁻¹ while the analytic derivative still resolves the axis. The
+column-scaled inversion is invariant to that axis' scale, so the other marginals are
+those of the σ² coordinate with the roughness free. At the cap the information is
+regular and the roughness stays free the same way. Holding the roughness at its limit
+instead would drop its trade-off with the neighbouring thickness and report a precise
+native oxide the data cannot measure. The fixed-Å profile remains the interval of the
+listed roughness, a declared upper bound still withholds the matrix, and a structural
+name listed beside an available matrix is decided by its boundary evidence rather than
+read as rank deficiency.
+
+A result passes only when every free layer parameter other than a roughness
+(thickness, density scale, SLD) is published with an interval the evidence supports:
+a covariance σ whose 95% normal interval stays inside the declared bounds, or, where
+it reaches them, a fixed-value profile whose support closes on both sides by measured
+threshold crossings or reaches a physical zero below. A computed profile outranks
+the normal interval, and a support that runs into a declared bound is not a
+measurement. Otherwise the decision reports `unresolved parameter uncertainty` and
+requests that profile in the slots the other reasons leave free. When the matrix is
+withheld beside another blocking reason the result stays in review whatever a layer
+profile shows, so no layer profile is requested. Instrument nuisances keep their own
+rules.
 
 Roughness profiles hold the physical value in Å while the 49% geometric cap moves
 with the neighbouring thickness. A roughness reported at physical zero or at that

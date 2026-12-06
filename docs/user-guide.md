@@ -97,13 +97,14 @@ SiO2 自然氧化层；若相邻层已是精确 `SiO2`，则不重复插入。�
 
 ```text
 SCHEMA_VERSION = 5
-ALGORITHM_VERSION = "xrr-fit-v2-poisson-9"
+ALGORITHM_VERSION = "xrr-fit-v2-poisson-10"
 ```
 
 加载器会拒绝不支持的 schema 或 algorithm version，不静默迁移成当前算法。
-本次逐个坐标投影到精确边界、联合精修前只按阻断判定隔离预拟合，以及联合精修里按成员
-判定补算粗糙度剖面，都会改变保存结果的含义，因此使用新的算法身份；旧项目和检查点会被
-明确拒绝，请从原始数据重新导入。本次不改变 schema=5，也不改默认噪声模式和拟合预算。
+本次粗糙度停在物理零点或几何上限时协方差把它单独列出、其余参数照常给出不确定度，
+以及自动判定要求每个发布的层参数（厚度、密度、SLD）都有数据支撑的不确定度区间，
+都会改变保存结果的含义，因此使用新的算法身份；旧项目和检查点会被明确拒绝，请从原始
+数据重新导入。本次不改变 schema=5，也不改默认噪声模式和拟合预算。
 项目根保存 `fit_config`、`input_angle_kind="two_theta_deg"`、`batch_mode`、
 ordered datasets、sharing rules 和 `ProjectUiState`。`base_directory` 仅在
 `load_project()` 后由项目文件所在目录赋值，是 runtime-only 字段，绝不写入
