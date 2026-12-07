@@ -204,6 +204,13 @@ def _multiple_reason(
     return None
 
 
+# An approximation inside the forward model left its validated range at some points: the
+# Nevot-Croce roughness factor, or the adaptive Gauss-Hermite tolerance at its 65-point
+# ceiling. The prediction stays defined, so these limit trust to a correlated result
+# instead of condemning the fit; the automatic quality gate still sends them to review.
+ACCURACY_NOTICE_CODES = ("nevot_croce_applicability_exceeded", "gauss_hermite_unconverged")
+
+
 def _correlated_reasons(
     best_cluster: tuple[int, ...],
     boundary_hits: tuple[str, ...],
@@ -213,6 +220,7 @@ def _correlated_reasons(
     diagnostics: tuple[PhysicsDiagnostic, ...],
     covariance_available: bool,
 ) -> tuple[str, ...]:
+    present = {value.code for value in diagnostics}
     conditions = (
         (len(best_cluster) == 2, "two_seed_cluster_support"),
         (bool(boundary_hits), "boundary_hit"),
@@ -220,10 +228,7 @@ def _correlated_reasons(
         (not profiles_closed, "profile_interval_open"),
         (systematic_residual is None, "residual_diagnostics_not_executed"),
         (not covariance_available, "covariance_unavailable"),
-        (
-            any(value.code == "nevot_croce_applicability_exceeded" for value in diagnostics),
-            "nevot_croce_applicability_exceeded",
-        ),
+        *((code in present, code) for code in ACCURACY_NOTICE_CODES),
     )
     return tuple(reason for active, reason in conditions if active)
 
@@ -235,7 +240,7 @@ def _blocking_model_reasons(systematic_residual, residual_autocorrelation, diagn
         ("residual_autocorrelation", residual_autocorrelation),
     )
     reasons = tuple(name for name, present in residual_flags if present is True)
-    advisory = RESIDUAL_ADVISORY_CODES | {"nevot_croce_applicability_exceeded"}
+    advisory = RESIDUAL_ADVISORY_CODES | set(ACCURACY_NOTICE_CODES)
     physical = tuple(f"physical_diagnostic:{item.code}" for item in diagnostics if item.code not in advisory)
     return tuple(dict.fromkeys((*reasons, *physical)))
 

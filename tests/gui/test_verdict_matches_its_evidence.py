@@ -145,6 +145,7 @@ def test_every_code_the_classifier_emits_reads_in_chinese() -> None:
         "boundary_hit",
         "covariance_unavailable",
         "distinct_equivalent_clusters",
+        "gauss_hermite_unconverged",
         "insufficient_cluster_support",
         "invalid_candidate_evidence",
         "missing_candidate_clusters",

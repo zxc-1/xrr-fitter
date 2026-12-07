@@ -53,6 +53,7 @@ CLASSIFICATION_LABELS = {
     "bootstrap_failure_rate": "Bootstrap 失败率超过阈值",
     "boundary_hit": "参数触及边界",
     "distinct_equivalent_clusters": "存在相互分离的近等价候选簇",
+    "gauss_hermite_unconverged": "Gauss-Hermite 积分未收敛",
     "insufficient_cluster_support": "最佳聚类支持不足",
     "invalid_candidate_evidence": "候选证据无效",
     "missing_candidate_clusters": "缺少候选聚类证据",

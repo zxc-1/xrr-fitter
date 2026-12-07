@@ -561,16 +561,39 @@ def test_bootstrap_failure_veto_requires_an_interval_capable_attempt_count(attem
     assert len(sampling.failure_reasons) == failures
 
 
-@pytest.mark.parametrize("code", ("gauss_hermite_unconverged", "ideal_reflectivity_above_one"))
-def test_unreliable_physical_prediction_cannot_be_trusted_or_correlated(code):
-    diagnostic = PhysicsDiagnostic(code, "physical prediction is not reliable", (2, 5))
+def test_unreliable_physical_prediction_cannot_be_trusted_or_correlated():
+    diagnostic = PhysicsDiagnostic("ideal_reflectivity_above_one", "physical prediction is not reliable", (2, 5))
 
     confidence, reasons = classify_candidate_evidence_with_reasons(
         _supported_vectors(), np.full(4, 1.0), systematic_residual=False, diagnostics=(diagnostic,)
     )
 
     assert confidence is ConfidenceClass.UNTRUSTED
-    assert f"physical_diagnostic:{code}" in reasons
+    assert "physical_diagnostic:ideal_reflectivity_above_one" in reasons
+
+
+def test_unconverged_quadrature_limits_trust_without_condemning_the_fit():
+    """Reaching the 65-point ceiling at sharp multilayer features is an accuracy notice,
+    like Nevot-Croce applicability, not a failed prediction."""
+    diagnostic = PhysicsDiagnostic("gauss_hermite_unconverged", "65-point ceiling reached", (2, 5))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=False, diagnostics=(diagnostic,)
+    )
+
+    assert confidence is ConfidenceClass.CORRELATED
+    assert reasons == ("gauss_hermite_unconverged",)
+
+
+def test_unconverged_quadrature_does_not_hide_a_resolved_residual():
+    diagnostic = PhysicsDiagnostic("gauss_hermite_unconverged", "65-point ceiling reached", (2, 5))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=True, diagnostics=(diagnostic,)
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert reasons[0] == "systematic_residual"
 
 
 def test_reproducible_model_residual_is_not_misreported_as_parameter_correlation():

@@ -95,7 +95,9 @@ The ideal model is evaluated at `abs(q)` for nodes that cross the physical zero
 boundary, giving an even extension without dropping nodes or changing the
 Gauss–Hermite normalization. If 33→65 still fails, the 65-point value is returned and
 `GaussHermiteConvergenceWarning` plus a structured `PhysicsDiagnostic` records
-the affected point indices.
+the affected point indices. Confidence treats that diagnostic as an accuracy notice
+(see the manual-recovery rules below), and the automatic quality gate keeps it as a
+physical-diagnostic review reason.
 
 ## Beam And Instrument Model
 
@@ -379,8 +381,13 @@ For statistical runs of at least 200 attempts, the existing 20% gate remains.
 Budget-ended bootstrap replicates remain failures unless the objective strictly
 improves and both the bounded TRF optimality and last accepted step meet the
 original `1e-10` convergence scales. Infeasibility and objective increase keep
-separate failure reasons. Unconverged physical integration and resolved systematic
-residuals cannot produce a trusted or correlated manual result.
+separate failure reasons. An ideal reflectivity above one and resolved systematic
+residuals cannot produce a trusted or correlated manual result. Gauss–Hermite points
+left unconverged at the 65-point ceiling are an accuracy notice like Nevot–Croce
+applicability: the result is at most `可用但相关` with `gauss_hermite_unconverged` as
+its reason. The notice does not bound the error. On the nine statistical Mo/Si cases
+with 48–100 periods whose generating curves reach the ceiling, the 65-point values
+differ from a 257-point rule by between `1.7e-5` and `0.49` relative at single points.
 
 `python tools/manual_recovery_corpus.py --output /tmp/xrr-manual` runs the ten cases
 sequentially, saves checkpoints after each published search stage, and writes
