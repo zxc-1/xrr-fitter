@@ -381,8 +381,19 @@ For statistical runs of at least 200 attempts, the existing 20% gate remains.
 Budget-ended bootstrap replicates remain failures unless the objective strictly
 improves and both the bounded TRF optimality and last accepted step meet the
 original `1e-10` convergence scales. Infeasibility and objective increase keep
-separate failure reasons. An ideal reflectivity above one and resolved systematic
-residuals cannot produce a trusted or correlated manual result. Gauss–Hermite points
+separate failure reasons. An ideal reflectivity above one cannot produce a trusted or
+correlated manual result. A resolved systematic residual or residual ACF keeps the
+result at most `可用但相关` with `systematic_residual` or `residual_autocorrelation` as
+its reason, as the user guide's confidence section defines; it never reads as a
+parameter correlation, and a separated equivalent solution or a missing cluster
+still decides the class first. The statistical recovery corpus requires this: its
+noise-free exact fits under the weak scale prior and its curves with an unmodelled
+high-angle background are recovered, so the gate requires that they are not
+`不可信`. The automatic quality gate still sends every such result to review, and a
+manual negative control that misses a layer is accepted as `可用但相关` only when its
+evidence names the residual. The surface-spectrum screen, like the residual ACF,
+reports nothing for residuals whose centered amplitude is at most `1e-8`, because
+a rounding-level pattern says nothing about the model. Gauss–Hermite points
 left unconverged at the 65-point ceiling are an accuracy notice like Nevot–Croce
 applicability: the result is at most `可用但相关` with `gauss_hermite_unconverged` as
 its reason. The notice does not bound the error. On the nine statistical Mo/Si cases

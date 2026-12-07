@@ -64,6 +64,7 @@ CLASSIFICATION_LABELS = {
     "profile_path_merge_failed": "profile 路径合并失败",
     "strong_correlation": "参数强相关",
     "systematic_residual": "检出系统性残差",
+    "residual_autocorrelation": "检出残差自相关",
     "two_seed_cluster_support": "最佳聚类仅有两个种子支持",
     "covariance_unavailable": "协方差不可用",
     "residual_diagnostics_not_executed": "残差诊断未执行",
@@ -71,6 +72,8 @@ CLASSIFICATION_LABELS = {
 
 # ``FitResult.from_incomplete_search`` 拼的那句证据是英文句子而不是码，前缀固定，阶段列在后面。
 INCOMPLETE_SEARCH_PREFIX = "incomplete search: skipped stages "
+# 阻断置信度的物理诊断以「前缀:诊断码」报出，诊断码按下面的诊断表翻译。
+PHYSICAL_DIAGNOSTIC_PREFIX = "physical_diagnostic:"
 
 DIAGNOSTIC_LABELS = {
     "gauss_hermite_unconverged": "Gauss-Hermite 积分未收敛",
@@ -301,6 +304,9 @@ def classification_label(code: str) -> str:
     if code.startswith(INCOMPLETE_SEARCH_PREFIX):
         stages = code.removeprefix(INCOMPLETE_SEARCH_PREFIX).split(", ")
         return f"搜索未完成：跳过了阶段 {'、'.join(stages)}"
+    if code.startswith(PHYSICAL_DIAGNOSTIC_PREFIX):
+        diagnostic = code.removeprefix(PHYSICAL_DIAGNOSTIC_PREFIX)
+        return f"物理诊断：{DIAGNOSTIC_LABELS.get(diagnostic, diagnostic)}"
     return CLASSIFICATION_LABELS.get(code, code)
 
 

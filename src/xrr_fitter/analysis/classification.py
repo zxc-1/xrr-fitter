@@ -219,13 +219,26 @@ def _correlated_reasons(
     systematic_residual: bool | None,
     diagnostics: tuple[PhysicsDiagnostic, ...],
     covariance_available: bool,
+    residual_autocorrelation: bool | None = None,
 ) -> tuple[str, ...]:
+    """Name each reason that keeps an otherwise supported result from 可信.
+
+    A resolved systematic residual or residual ACF is reported under its own name, never
+    as a parameter correlation. It limits the result to 可用但相关 as docs/user-guide.md
+    section 9 defines, because the pattern shows that the model misses some feature of the
+    data, not that the published parameters are wrong: the statistical recovery corpus
+    recovers fits with an unmodelled high-angle background and exact noise-free fits
+    pulled by the weak scale prior, and requires them not to be 不可信. The automatic
+    quality gate still sends every such result to review.
+    """
     present = {value.code for value in diagnostics}
     conditions = (
         (len(best_cluster) == 2, "two_seed_cluster_support"),
         (bool(boundary_hits), "boundary_hit"),
         (bool(strong_correlations), "strong_correlation"),
         (not profiles_closed, "profile_interval_open"),
+        (systematic_residual is True, "systematic_residual"),
+        (residual_autocorrelation is True, "residual_autocorrelation"),
         (systematic_residual is None, "residual_diagnostics_not_executed"),
         (not covariance_available, "covariance_unavailable"),
         *((code in present, code) for code in ACCURACY_NOTICE_CODES),
@@ -233,16 +246,10 @@ def _correlated_reasons(
     return tuple(reason for active, reason in conditions if active)
 
 
-def _blocking_model_reasons(systematic_residual, residual_autocorrelation, diagnostics) -> tuple[str, ...]:
-    """A failed forward model or resolved model mismatch is not correlation."""
-    residual_flags = (
-        ("systematic_residual", systematic_residual),
-        ("residual_autocorrelation", residual_autocorrelation),
-    )
-    reasons = tuple(name for name, present in residual_flags if present is True)
+def _blocking_model_reasons(diagnostics) -> tuple[str, ...]:
+    """A failed forward model is not correlation: an ideal reflectivity above one blocks."""
     advisory = RESIDUAL_ADVISORY_CODES | set(ACCURACY_NOTICE_CODES)
-    physical = tuple(f"physical_diagnostic:{item.code}" for item in diagnostics if item.code not in advisory)
-    return tuple(dict.fromkeys((*reasons, *physical)))
+    return tuple(dict.fromkeys(f"physical_diagnostic:{item.code}" for item in diagnostics if item.code not in advisory))
 
 
 def classify_candidate_evidence_with_reasons(
@@ -270,7 +277,7 @@ def classify_candidate_evidence_with_reasons(
     values, objective, clusters, attempts = _validated_evidence(vectors, costs, clusters, valid, cluster_join_distance)
     if not clusters:
         return ConfidenceClass.UNTRUSTED, attempts
-    blocking = _blocking_model_reasons(systematic_residual, residual_autocorrelation, diagnostics)
+    blocking = _blocking_model_reasons(diagnostics)
     if blocking:
         return ConfidenceClass.UNTRUSTED, (*blocking, *attempts)
     representatives, _raw_best_position, _raw_best_cluster, best_objective, _raw_best_index = _cluster_representatives(
@@ -311,6 +318,7 @@ def classify_candidate_evidence_with_reasons(
         systematic_residual,
         tuple(diagnostics),
         covariance_available,
+        residual_autocorrelation,
     )
     confidence = ConfidenceClass.CORRELATED if reasons else ConfidenceClass.TRUSTED
     if "invalid_candidate_evidence" in attempts:

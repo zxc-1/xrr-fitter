@@ -154,12 +154,28 @@ def test_every_code_the_classifier_emits_reads_in_chinese() -> None:
         "primary_profile_open",
         "profile_interval_open",
         "profile_path_merge_failed",
+        "residual_autocorrelation",
         "residual_diagnostics_not_executed",
         "strong_correlation",
         "systematic_residual",
         "two_seed_cluster_support",
     }
     assert emitted - set(CLASSIFICATION_LABELS) == set()
+
+
+def test_a_blocking_physical_diagnostic_reads_in_chinese() -> None:
+    """阻断的物理诊断以 ``physical_diagnostic:码`` 报出，按诊断表翻译，不把机器码摆上屏。"""
+    from xrr_fitter.gui.results.uncertainty import classification_label
+
+    assert classification_label("physical_diagnostic:ideal_reflectivity_above_one") == "物理诊断：理想反射率超过 1"
+
+
+def test_a_residual_limited_verdict_says_it_is_not_a_correlation() -> None:
+    from xrr_fitter.gui.results.uncertainty import classification_summary
+
+    summary = classification_summary(_result(_report(), ("systematic_residual", "residual_autocorrelation")))
+
+    assert summary == "原因（非强相关）：检出系统性残差；检出残差自相关"
 
 
 def test_too_few_bootstrap_samples_are_not_reported_as_convergence(qtbot) -> None:

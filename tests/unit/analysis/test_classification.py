@@ -592,17 +592,35 @@ def test_unconverged_quadrature_does_not_hide_a_resolved_residual():
         _supported_vectors(), np.full(4, 1.0), systematic_residual=True, diagnostics=(diagnostic,)
     )
 
-    assert confidence is ConfidenceClass.UNTRUSTED
-    assert reasons[0] == "systematic_residual"
+    assert confidence is ConfidenceClass.CORRELATED
+    assert reasons == ("systematic_residual", "gauss_hermite_unconverged")
 
 
-def test_reproducible_model_residual_is_not_misreported_as_parameter_correlation():
+def test_resolved_model_residual_limits_trust_under_its_own_name():
+    """docs/user-guide.md section 9: systematic residual/ACF is a 可用但相关 reason.
+
+    The statistical recovery corpus recovers fits whose model leaves such a pattern
+    (an unmodelled high-angle background, an exact fit pulled by the weak scale prior)
+    and requires them not to be 不可信. The reason names the residual, never a
+    parameter correlation.
+    """
     confidence, reasons = classify_candidate_evidence_with_reasons(
         _supported_vectors(), np.full(4, 1.0), systematic_residual=True
     )
 
-    assert confidence is ConfidenceClass.UNTRUSTED
-    assert "systematic_residual" in reasons
+    assert confidence is ConfidenceClass.CORRELATED
+    assert reasons == ("systematic_residual",)
+
+
+def test_resolved_residual_does_not_hide_separated_equivalent_solutions():
+    vectors = np.vstack((_supported_vectors(), np.full((4, 1), 0.9)))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        vectors, np.full(8, 1.0), systematic_residual=True, residual_autocorrelation=True
+    )
+
+    assert confidence is ConfidenceClass.MULTIPLE
+    assert reasons == ("distinct_equivalent_clusters",)
 
 
 def test_unconfirmed_residual_pattern_does_not_override_calibrated_clean_evidence():
@@ -616,7 +634,7 @@ def test_unconfirmed_residual_pattern_does_not_override_calibrated_clean_evidenc
     assert reasons == ()
 
 
-def test_autocorrelated_residuals_block_manual_confidence_even_without_a_mean_trend():
+def test_autocorrelated_residuals_limit_manual_confidence_even_without_a_mean_trend():
     candidates = tuple(
         SimpleNamespace(unit_vector=np.array([0.1 + index * 1e-4]), objective=1.0, valid=True) for index in range(4)
     )
@@ -633,5 +651,5 @@ def test_autocorrelated_residuals_block_manual_confidence_even_without_a_mean_tr
 
     confidence, reasons = classify_result_with_evidence(SimpleNamespace(config=None), candidates, report)
 
-    assert confidence is ConfidenceClass.UNTRUSTED
-    assert "residual_autocorrelation" in reasons
+    assert confidence is ConfidenceClass.CORRELATED
+    assert reasons == ("residual_autocorrelation",)

@@ -432,7 +432,8 @@ stage graph、candidate order、seed ledger 和 joint layout fingerprints。任�
 - `多解`：存在目标值近等价且物理上分离的 candidate clusters，profile path
   无法合并，或关键 thickness/period profile 双侧开放；
 - `可用但相关`：没有触发多解，但存在 boundary hit、强相关、开放 profile、
-  systematic residual/ACF、Nevot-Croce 适用性告警，或最佳簇支持较弱；
+  systematic residual/ACF、Nevot-Croce 适用性告警、Gauss-Hermite 积分在 65 点上限未收敛，
+  或最佳簇支持较弱；残差类原因按自己的名字列出，不算参数相关；
 - `可信`：给定当前 structure model 与数据范围，多个标准 seeds 汇聚且关键
   profiles 闭合，没有上述降级证据。
 
