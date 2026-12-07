@@ -68,6 +68,29 @@ def test_residual_patterns_emit_actionable_model_diagnostics() -> None:
     assert "suspected_diffuse_background" not in {item.code for item in guarded_diffuse}
 
 
+def test_surface_spectrum_ignores_residuals_below_the_acf_noise_floor() -> None:
+    """A spectral peak of rounding-level residuals is not a surface layer.
+
+    The statistical recovery corpus fits noise-free curves exactly: double-12003 ends
+    with |r| <= 2.6e-14 decades, yet the spectrum of that rounding pattern still
+    peaked above median + 5 MAD. The ACF already ignores residuals whose centered
+    amplitude is at most 1e-8; the surface spectrum uses the same floor.
+    """
+    module = _api()
+    size = 400
+    qz = np.linspace(0.01, 1.0, size)
+    pattern = np.zeros(size)
+    pattern[size // 2 :] = np.sin(40.0 * qz[size // 2 :])
+
+    flagged = {
+        scale: "surface_thin_layer_residual"
+        in {item.code for item in module.diagnose_residual_patterns(*_residual_case(scale * pattern))}
+        for scale in (0.10, 1e-7, 1e-9, 1e-14)
+    }
+
+    assert flagged == {0.10: True, 1e-7: True, 1e-9: False, 1e-14: False}
+
+
 def test_finite_extreme_residual_trend_is_detected_without_overflow() -> None:
     maximum = np.finfo(float).max
     residual = np.zeros(120)

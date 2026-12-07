@@ -185,6 +185,10 @@ def _surface(data: _OrderedResiduals) -> PhysicsDiagnostic | None:
     if components is None:
         return None
     indices, spectrum, eligible = components
+    # Rounding-level residuals in the analysed high-q half hold no surface layer, however
+    # their spectrum peaks: below the same 1e-8 floor the ACF reports no pattern either.
+    if _normalized_centered_residuals(data.residual[-indices.size :]) is None:
+        return None
     nonzero = spectrum[1:]
     median = float(np.median(nonzero))
     mad = float(np.median(np.abs(nonzero - median)))
