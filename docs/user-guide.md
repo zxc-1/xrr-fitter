@@ -97,14 +97,16 @@ SiO2 自然氧化层；若相邻层已是精确 `SiO2`，则不重复插入。�
 
 ```text
 SCHEMA_VERSION = 5
-ALGORITHM_VERSION = "xrr-fit-v2-poisson-11"
+ALGORITHM_VERSION = "xrr-fit-v2-poisson-12"
 ```
 
 加载器会拒绝不支持的 schema 或 algorithm version，不静默迁移成当前算法。
-本次 Gauss-Hermite 分辨率积分在 65 点上限仍未收敛时，置信度不再判为不可信，而是和
-Nevot–Croce 适用范围超限一样作为精度提示，最多判为可用但相关并写明原因；这会改变
-保存结果的含义，因此使用新的算法身份；旧项目和检查点会被明确拒绝，请从原始数据重新
-导入。本次不改变 schema=5，也不改积分本身、默认噪声模式和拟合预算。
+本次已判定的系统性残差或残差自相关不再把结果判为不可信，而是按第 9 节作为可用但相关
+的原因、用自己的名字列出，多解和聚类支持仍然先判；理想反射率超过 1 仍判不可信，自动
+判定仍把这些结果送去复核。残差的中心化幅度不超过 1e-8 时，表面薄层频谱筛查和残差
+自相关一样不再报告。这会改变保存结果的含义，因此使用新的算法身份；旧项目和检查点会被
+明确拒绝，请从原始数据重新导入。本次不改变 schema=5，也不改模型、积分、默认噪声模式
+和拟合预算。
 项目根保存 `fit_config`、`input_angle_kind="two_theta_deg"`、`batch_mode`、
 ordered datasets、sharing rules 和 `ProjectUiState`。`base_directory` 仅在
 `load_project()` 后由项目文件所在目录赋值，是 runtime-only 字段，绝不写入

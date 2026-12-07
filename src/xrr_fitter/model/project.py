@@ -66,7 +66,7 @@ from xrr_fitter.model.project_parameter_graph import validate_project_parameter_
 from xrr_fitter.model.structure import StructureSpec
 
 SCHEMA_VERSION = 5
-ALGORITHM_VERSION = "xrr-fit-v2-poisson-11"
+ALGORITHM_VERSION = "xrr-fit-v2-poisson-12"
 
 
 def _sha256(value: str, field_name: str) -> None:

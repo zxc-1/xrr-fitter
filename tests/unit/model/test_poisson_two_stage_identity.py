@@ -13,7 +13,7 @@ from xrr_fitter.model.project import XrrProject
 def test_two_stage_runtime_has_one_strict_identity_without_changing_likelihood():
     project = XrrProject.new((), master_seed=7)
     assert project.schema_version == 5
-    assert project.algorithm_version == "xrr-fit-v2-poisson-11"
+    assert project.algorithm_version == "xrr-fit-v2-poisson-12"
     assert project.fit_config.objective_version == "2"
     assert project.fit_config.diagnostic_version == "poisson-refit-null-v4"
     calibration = DiagnosticCalibration("unavailable", 999, 7, "a" * 64, unavailable_reason="not_started")
@@ -47,7 +47,7 @@ def test_previous_project_algorithm_is_rejected_without_a_compatibility_branch()
 
 def test_old_reviewed_protocol_really_rejects_the_new_runtime(load_tool_module, monkeypatch):
     tool = load_tool_module("check_poisson_diagnostics")
-    assert tool.protocol.version_identity()["algorithm_version"] == "xrr-fit-v2-poisson-11"
+    assert tool.protocol.version_identity()["algorithm_version"] == "xrr-fit-v2-poisson-12"
     monkeypatch.setattr(
         tool.protocol,
         "EXPECTED_VERSIONS",
@@ -95,5 +95,13 @@ def test_previous_untrusted_quadrature_notice_version_is_rejected():
     """-10 stored an unconverged Gauss-Hermite ceiling as a 不可信 model failure."""
     payload = project_to_dict(XrrProject.new((), master_seed=7))
     payload["algorithm_version"] = "xrr-fit-v2-poisson-10"
+    with pytest.raises(ValueError, match="algorithm_version"):
+        project_from_dict(payload)
+
+
+def test_previous_blocking_residual_version_is_rejected():
+    """-11 stored a resolved systematic residual or residual ACF as a 不可信 model failure."""
+    payload = project_to_dict(XrrProject.new((), master_seed=7))
+    payload["algorithm_version"] = "xrr-fit-v2-poisson-11"
     with pytest.raises(ValueError, match="algorithm_version"):
         project_from_dict(payload)

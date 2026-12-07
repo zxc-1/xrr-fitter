@@ -146,7 +146,7 @@ def test_report_keeps_robust_representative_out_of_formal_group_statistics(load_
     assert report["robust_representative"]["interval"]["method"] == "robust_log_moving_block"
     assert report["robust_representative"]["coverage_calibration_claim"] is False
     assert report["protocol_complete"] is False
-    assert report["algorithm_version"] == "xrr-fit-v2-poisson-11"
+    assert report["algorithm_version"] == "xrr-fit-v2-poisson-12"
 
 
 def test_invalid_fit_never_gets_interval_success(load_tool_module, monkeypatch):

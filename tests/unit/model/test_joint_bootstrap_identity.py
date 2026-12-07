@@ -9,7 +9,7 @@ from xrr_fitter.io.project_codec import project_from_dict, project_to_dict
 def test_current_joint_contract_has_new_schema_and_algorithm_but_same_diagnostic_estimator():
     project = api.new_project()
     assert project.schema_version == 5
-    assert project.algorithm_version == "xrr-fit-v2-poisson-11"
+    assert project.algorithm_version == "xrr-fit-v2-poisson-12"
     assert project.fit_config.diagnostic_version == "poisson-refit-null-v4"
     assert project.fit_config.objective_version == "2"
 
