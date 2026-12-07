@@ -41,7 +41,7 @@ def _refracted_peaks(problem, qz, observed):
     The declared composition supplies a starting refraction correction. Keep
     uncorrected launches alongside it because the fitted density is still free.
     """
-    films = [layer for layer in problem.structure.components if layer.name != "SiO2 native oxide"]
+    films = _resolvable_films(problem)
     if len(films) != 1 or not isinstance(films[0], LayerSpec):
         return ()
     layer = films[0]
@@ -85,8 +85,8 @@ def _ordinary_thickness_names(problem: FitEvaluationContext) -> tuple[str, ...]:
 def _thickness_partition(problem: FitEvaluationContext, baseline: dict[str, float]) -> tuple[dict[str, float], float]:
     names = _ordinary_thickness_names(problem)
     variable_names = {coordinate.name for coordinate in problem.variables}
-    native = _native_thickness_names(problem)
-    free = {name: baseline[name] for name in names if name in variable_names and name not in native}
+    unresolved = _unresolved_thickness_names(problem)
+    free = {name: baseline[name] for name in names if name in variable_names and name not in unresolved}
     fixed_total = sum(baseline[name] for name in names) - sum(free.values())
     return free, fixed_total
 
@@ -97,6 +97,41 @@ def _native_thickness_names(problem):
         for index, layer in enumerate(problem.structure.components)
         if layer.name == "SiO2 native oxide"
     }
+
+
+def _unresolved_thickness_names(problem: FitEvaluationContext) -> set[str]:
+    """Layers without a spectral mode keep their declared thickness in feature starts.
+
+    The inserted native oxide is one. So is any declared ordinary layer thinner than one
+    Fourier bin, 2*pi/ptp(qz) of the fitted signal: its Kiessig mode cannot separate from
+    the zero-frequency term, so a spectral peak belongs to a resolvable film of the stack.
+    Without a resolvable free layer the modes have no other owner and are shared as before.
+    """
+    native = _native_thickness_names(problem)
+    resolution = _fourier_bin(problem)
+    if resolution is None:
+        return native
+    names = {name for name in _ordinary_thickness_names(problem) if name not in native}
+    thin = _declared_thinner_than(problem, names, resolution)
+    free = {coordinate.name for coordinate in problem.variables}
+    return native | thin if (names & free) - thin else native
+
+
+def _fourier_bin(problem: FitEvaluationContext) -> float | None:
+    qz, _observed = signal_feature_view(problem.data)
+    span = float(np.ptp(qz)) if qz.size > 1 else 0.0
+    return 2.0 * np.pi / span if span > 0.0 else None
+
+
+def _declared_thinner_than(problem: FitEvaluationContext, names: set[str], limit: float) -> set[str]:
+    initial = {definition.name: definition.initial for definition in problem.parameter_definitions}
+    return {name for name in names if initial[name] < limit}
+
+
+def _resolvable_films(problem: FitEvaluationContext) -> list[object]:
+    unresolved = _unresolved_thickness_names(problem)
+    components = enumerate(problem.structure.components)
+    return [layer for index, layer in components if f"component.{index}.thickness_a" not in unresolved]
 
 
 def native_interface_start(problem, baseline, defaults):
@@ -123,8 +158,9 @@ def thickness_feature_starts(problem: FitEvaluationContext, baseline: dict[str, 
 
     Use declared nuisance values rather than roughness proportional to a thick
     feature. Half a Fourier bin brackets finite-resolution thickness estimates.
-    Fixed layers retain their thickness; only independent ordinary-layer axes
-    share the remaining total in their declared proportions. Periodic structures
+    Fixed layers and layers without a spectral mode retain their thickness; only
+    independent resolvable ordinary-layer axes share the remaining total in their
+    declared proportions. Periodic structures
     use their separate period hypotheses in the existing geometry search.
     """
     free, fixed_total = _thickness_partition(problem, baseline)

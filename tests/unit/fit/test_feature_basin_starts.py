@@ -73,6 +73,60 @@ def test_multilayer_feature_launches_preserve_individual_and_sum_peak_assignment
     assert len(starts) <= 9
 
 
+def _statistical_case_problem(case_id):
+    from tests.support.synthetic_recovery import build_corpus
+    from tests.support.synthetic_recovery_runtime import _fit_config, _generate_case_intensity, _prepared_case_data
+
+    from xrr_fitter.fit.problem import compile_fit_problem
+
+    case = next(item for item in build_corpus() if item.case_id == case_id)
+    data = _prepared_case_data(case, _generate_case_intensity(case))
+    return case, compile_fit_problem(data, case.fit_structure, case.fit_instrument, _fit_config(case))
+
+
+def _fourier_bin(problem):
+    from xrr_fitter.fit.thickness_features import signal_feature_view
+
+    qz, _observed = signal_feature_view(problem.data)
+    return 2 * np.pi / np.ptp(qz)
+
+
+def test_a_layer_thinner_than_one_fourier_bin_keeps_its_declaration_in_feature_starts():
+    """A declared cap below one Fourier bin has no Kiessig mode; the resolvable film takes it.
+
+    oxide-cap-14004 of the statistical corpus declares a 14.2 Å SiO2 cap, named
+    ``native-oxide`` rather than the inserted ``SiO2 native oxide``, on a 230.9 Å Mo
+    film; one bin of its fitted range is 15.6 Å. Assigning spectral modes to the cap
+    (446.6/270.4 Å and similar) left no feature start near the generating 12.3/245.6 Å
+    geometry.
+    """
+    from xrr_fitter.fit.feature_starts import thickness_feature_starts
+
+    case, problem = _statistical_case_problem("oxide-cap-14004")
+    baseline = {item.name: item.initial for item in problem.parameter_definitions}
+    resolution = _fourier_bin(problem)
+    film = case.generating_structure.components[1].thickness_a
+    decoded = [values_by_name(problem, start) for start in thickness_feature_starts(problem, baseline)]
+
+    assert baseline["component.0.thickness_a"] < resolution < baseline["component.1.thickness_a"]
+    assert decoded
+    np.testing.assert_allclose(
+        [row["component.0.thickness_a"] for row in decoded], baseline["component.0.thickness_a"], rtol=1e-12
+    )
+    assert any(abs(row["component.1.thickness_a"] - film) < resolution / 2 for row in decoded)
+
+
+def test_a_lone_film_below_one_fourier_bin_still_owns_the_spectral_modes():
+    """Without a resolvable layer in the stack there is no other owner for a spectral mode."""
+    from xrr_fitter.fit.feature_starts import _unresolved_thickness_names
+
+    _case, problem = _statistical_case_problem("ambiguous-low-q-16000")
+    initial = {item.name: item.initial for item in problem.parameter_definitions}
+
+    assert initial["component.0.thickness_a"] < _fourier_bin(problem)
+    assert _unresolved_thickness_names(problem) == set()
+
+
 def test_refinement_restarts_the_native_interface_without_losing_the_resolved_film(tmp_path, monkeypatch):
     from tests.support.default_import_recovery import DEVELOPMENT_CASES, default_count_project
     from tests.unit.fit.test_stage_e_elite import _capture_local_starts
