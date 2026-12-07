@@ -249,8 +249,13 @@ spectral peaks must pass the existing structure-evidence threshold. Each peak
 is bracketed by half a Fourier bin, `π / (qmax - qmin)`, giving at most nine
 additional launches. Bilayers retain both assignments of individual thicknesses
 and thickness differences from interface-separation peaks. The native oxide has
-its own declaration and bounds, outside proportional film partitioning. Fixed
-parameters are preserved. Infeasible proposals are discarded before solving.
+its own declaration and bounds, outside proportional film partitioning. So does
+any declared ordinary layer thinner than one Fourier bin, `2π / (qmax - qmin)`,
+while another free layer of the stack is resolvable: such a layer has no Kiessig
+mode that separates from the zero-frequency term, so the spectral peaks belong to
+the resolvable films and the single-film refraction correction applies to a lone
+resolvable film. A stack without a resolvable free layer shares the peaks as
+before. Fixed parameters are preserved. Infeasible proposals are discarded before solving.
 One of the two existing local restart slots challenges native-interface geometry
 with the declared geometry while retaining the resolved films. Periodic structures
 retain their existing period hypotheses.
@@ -262,7 +267,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-12` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-13` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
