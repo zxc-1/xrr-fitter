@@ -213,7 +213,7 @@ def test_mode_selection_roundtrips_and_reprepares_only_the_persisted_mask(tmp_pa
 
     assert loaded == updated
     assert loaded.schema_version == 5
-    assert loaded.algorithm_version == "xrr-fit-v2-poisson-10"
+    assert loaded.algorithm_version == "xrr-fit-v2-poisson-11"
     assert loaded.fit_config.noise_model == mode
     assert prepared.problem.config.noise_model == mode
     assert loaded.datasets[0].fit_mask == value.datasets[0].fit_mask

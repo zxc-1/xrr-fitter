@@ -1,5 +1,5 @@
 {
-  "algorithm_version": "xrr-fit-v2-poisson-10",
+  "algorithm_version": "xrr-fit-v2-poisson-11",
   "batch_mode": "independent",
   "datasets": [
     {
