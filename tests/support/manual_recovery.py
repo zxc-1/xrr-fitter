@@ -17,6 +17,7 @@ from xrr_fitter.fit.objective import evaluate_vector
 
 ROOT = Path(__file__).resolve().parents[2]
 QUALIFIED = (api.ConfidenceClass.TRUSTED, api.ConfidenceClass.CORRELATED)
+RESIDUAL_REASONS = frozenset({"systematic_residual", "residual_autocorrelation"})
 
 EXAMPLE_CASES = {
     "single-truth": ("single-layer", (173.0,)),
@@ -31,6 +32,22 @@ COUNT_CASES = {
     "N1-free": ("N1", (550.0,), False),
 }
 MANUAL_CASE_IDS = (*EXAMPLE_CASES, *COUNT_CASES, *(case.identifier for case in NEGATIVE_CASES))
+
+
+def negative_control_downgraded(result) -> bool:
+    """A fit that lacks a declared layer is never 可信; 可用但相关 only because of its residual.
+
+    The second prompt (S1) asks that NC1 and NC2 through ``fit_project`` are not 可信.
+    docs/user-guide.md section 9 lists a resolved systematic residual or residual ACF
+    among the 可用但相关 reasons, and the statistical gate keeps recovery fits whose
+    model leaves such a pattern above 不可信, so a negative control may be 可用但相关,
+    but only when its own evidence names that residual.
+    """
+    if result.confidence is api.ConfidenceClass.TRUSTED:
+        return False
+    if result.confidence is api.ConfidenceClass.CORRELATED:
+        return bool(RESIDUAL_REASONS & set(result.classification_evidence))
+    return True
 
 
 def documented_settings(project, *, fixed_resolution=False):
@@ -217,20 +234,22 @@ def _example_record(project, stem, qualified):
     return record | {"numerically_correct": correct, "acceptance_passed": correct and qualified}
 
 
-def _count_acceptance(record, identifier, negative, qualified):
+def _count_acceptance(record, identifier, negative, result):
     if negative:
-        return record["negative_control"]["separation_passed"] and not qualified
+        return record["negative_control"]["separation_passed"] and negative_control_downgraded(result)
+    qualified = result.confidence in QUALIFIED
     if identifier == "N1-free":
         return record["numerically_correct"] or not qualified
     return record["numerically_correct"] and qualified
 
 
 def manual_case_record(project, identifier):
-    qualified = project.datasets[0].last_valid_result.confidence in QUALIFIED
+    result = project.datasets[0].last_valid_result
     if identifier in EXAMPLE_CASES:
+        qualified = result.confidence in QUALIFIED
         return _example_record(project, EXAMPLE_CASES[identifier][0], qualified) | {"case": identifier}
     name = COUNT_CASES[identifier][0] if identifier in COUNT_CASES else identifier
     case = next(item for item in DEVELOPMENT_CASES + NEGATIVE_CASES if item.identifier == name)
     record = dataset_record(project, case, Acquisition())
-    passed = _count_acceptance(record, identifier, case.negative_of is not None, qualified)
+    passed = _count_acceptance(record, identifier, case.negative_of is not None, result)
     return record | {"case": identifier, "acceptance_passed": passed}

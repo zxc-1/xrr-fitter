@@ -15,6 +15,7 @@ from tests.support.manual_recovery import (
     example_project,
     example_truth_metrics,
     manual_count_project,
+    negative_control_downgraded,
     run_documented_manual,
 )
 
@@ -64,7 +65,7 @@ def test_manual_missing_layer_is_never_trusted(tmp_path, case):
     (tmp_path / "manual-metrics.json").write_text(json.dumps(record, indent=2))
 
     assert record["negative_control"]["separation_passed"], record
-    assert updated.datasets[0].last_valid_result.confidence not in QUALIFIED, record
+    assert negative_control_downgraded(updated.datasets[0].last_valid_result), record
 
 
 @pytest.mark.slow

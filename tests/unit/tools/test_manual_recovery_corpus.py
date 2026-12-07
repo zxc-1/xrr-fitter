@@ -68,3 +68,26 @@ def test_matrix_keeps_order_summary_and_nonzero_status_for_failed_acceptance(tmp
     assert [row["acceptance_passed"] for row in rows] == [True, False]
     summary = (tmp_path / "results.md").read_text()
     assert "single-truth" in summary and "single-150" in summary and "FAIL" in summary
+
+
+@pytest.mark.parametrize(
+    ("confidence", "evidence", "downgraded"),
+    (
+        ("TRUSTED", (), False),
+        ("CORRELATED", ("boundary_hit", "profile_interval_open"), False),
+        ("CORRELATED", ("boundary_hit", "systematic_residual"), True),
+        ("CORRELATED", ("residual_autocorrelation",), True),
+        ("MULTIPLE", ("distinct_equivalent_clusters",), True),
+        ("UNTRUSTED", ("insufficient_cluster_support",), True),
+    ),
+)
+def test_a_negative_control_is_correlated_only_because_of_its_residual(confidence, evidence, downgraded):
+    from types import SimpleNamespace
+
+    from tests.support.manual_recovery import negative_control_downgraded
+
+    import xrr_fitter.api as api
+
+    result = SimpleNamespace(confidence=getattr(api.ConfidenceClass, confidence), classification_evidence=evidence)
+
+    assert negative_control_downgraded(result) is downgraded
