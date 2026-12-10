@@ -20,7 +20,7 @@ from xrr_fitter.model.structure import GradientLayerSpec, LayerSpec, PeriodicBlo
 from xrr_fitter.physics.materials import material_sld
 
 
-def _resolved_thickness_totals(problem: FitEvaluationContext) -> tuple[float, ...]:
+def _resolved_thickness_totals(problem: FitEvaluationContext, unresolved: set[str]) -> tuple[float, ...]:
     data = problem.data
     qz, observed = signal_feature_view(data)
     if qz.size < 16:
@@ -31,17 +31,17 @@ def _resolved_thickness_totals(problem: FitEvaluationContext) -> tuple[float, ..
     peaks = np.asarray(tuple(dict.fromkeys((*strongest, *peaks))))
     supported = structure_evidence(data, problem.structure).peak_positions_a
     half_bin = np.pi / float(np.ptp(qz))
-    corrected = _refracted_peaks(problem, qz, observed)
+    corrected = _refracted_peaks(problem, qz, observed, unresolved)
     return _bracket_supported_peaks(peaks, supported, half_bin, corrected)
 
 
-def _refracted_peaks(problem, qz, observed):
+def _refracted_peaks(problem, qz, observed, unresolved):
     """A single-film phase uses sqrt(q**2 - 16 pi rho), not vacuum q.
 
     The declared composition supplies a starting refraction correction. Keep
     uncorrected launches alongside it because the fitted density is still free.
     """
-    films = _resolvable_films(problem)
+    films = _resolvable_films(problem, unresolved)
     if len(films) != 1 or not isinstance(films[0], LayerSpec):
         return ()
     layer = films[0]
@@ -82,10 +82,11 @@ def _ordinary_thickness_names(problem: FitEvaluationContext) -> tuple[str, ...]:
     )
 
 
-def _thickness_partition(problem: FitEvaluationContext, baseline: dict[str, float]) -> tuple[dict[str, float], float]:
+def _thickness_partition(
+    problem: FitEvaluationContext, baseline: dict[str, float], unresolved: set[str]
+) -> tuple[dict[str, float], float]:
     names = _ordinary_thickness_names(problem)
     variable_names = {coordinate.name for coordinate in problem.variables}
-    unresolved = _unresolved_thickness_names(problem)
     free = {name: baseline[name] for name in names if name in variable_names and name not in unresolved}
     fixed_total = sum(baseline[name] for name in names) - sum(free.values())
     return free, fixed_total
@@ -99,20 +100,22 @@ def _native_thickness_names(problem):
     }
 
 
-def _unresolved_thickness_names(problem: FitEvaluationContext) -> set[str]:
+def _unresolved_thickness_names(problem: FitEvaluationContext, declared: dict[str, float]) -> set[str]:
     """Layers without a spectral mode keep their declared thickness in feature starts.
 
-    The inserted native oxide is one. So is any declared ordinary layer thinner than one
+    The inserted native oxide is one. So is any ordinary layer declared thinner than one
     Fourier bin, 2*pi/ptp(qz) of the fitted signal: its Kiessig mode cannot separate from
     the zero-frequency term, so a spectral peak belongs to a resolvable film of the stack.
     Without a resolvable free layer the modes have no other owner and are shared as before.
+    The declaration decides, not the context's initial values: a stage context carries its
+    parent's geometry there.
     """
     native = _native_thickness_names(problem)
     resolution = _fourier_bin(problem)
     if resolution is None:
         return native
     names = {name for name in _ordinary_thickness_names(problem) if name not in native}
-    thin = _declared_thinner_than(problem, names, resolution)
+    thin = {name for name in names if declared[name] < resolution}
     free = {coordinate.name for coordinate in problem.variables}
     return native | thin if (names & free) - thin else native
 
@@ -123,13 +126,7 @@ def _fourier_bin(problem: FitEvaluationContext) -> float | None:
     return 2.0 * np.pi / span if span > 0.0 else None
 
 
-def _declared_thinner_than(problem: FitEvaluationContext, names: set[str], limit: float) -> set[str]:
-    initial = {definition.name: definition.initial for definition in problem.parameter_definitions}
-    return {name for name in names if initial[name] < limit}
-
-
-def _resolvable_films(problem: FitEvaluationContext) -> list[object]:
-    unresolved = _unresolved_thickness_names(problem)
+def _resolvable_films(problem: FitEvaluationContext, unresolved: set[str]) -> list[object]:
     components = enumerate(problem.structure.components)
     return [layer for index, layer in components if f"component.{index}.thickness_a" not in unresolved]
 
@@ -163,14 +160,15 @@ def thickness_feature_starts(problem: FitEvaluationContext, baseline: dict[str, 
     declared proportions. Periodic structures
     use their separate period hypotheses in the existing geometry search.
     """
-    free, fixed_total = _thickness_partition(problem, baseline)
+    unresolved = _unresolved_thickness_names(problem, baseline)
+    free, fixed_total = _thickness_partition(problem, baseline, unresolved)
     if not free or len(problem.variables) == len(free):
         return ()
     if len(free) > 1:
-        return _layer_peak_starts(problem, baseline, free)
+        return _layer_peak_starts(problem, baseline, free, unresolved)
     free_total = sum(free.values())
     starts = []
-    for total in _resolved_thickness_totals(problem):
+    for total in _resolved_thickness_totals(problem, unresolved):
         values = dict(baseline)
         values.update((name, (total - fixed_total) * baseline[name] / free_total) for name in free)
         unit = _encode_feature(problem, values)
@@ -179,13 +177,13 @@ def thickness_feature_starts(problem: FitEvaluationContext, baseline: dict[str, 
     return tuple(starts)
 
 
-def _layer_peak_starts(problem, baseline, free):
+def _layer_peak_starts(problem, baseline, free, unresolved):
     """Keep individual-layer and interface-separation assignments in full refinement.
 
     Finite Fourier resolution groups equivalent oxide shifts before the bounded
     launch set is filled. The native layer retains its independent declaration.
     """
-    geometries = _layer_peak_geometries(problem, baseline, free)
+    geometries = _layer_peak_geometries(problem, baseline, free, unresolved)
     qz, _observed = signal_feature_view(problem.data)
     half_bin = np.pi / float(np.ptp(qz))
     selected, starts = [], []
@@ -204,14 +202,14 @@ def _layer_peak_starts(problem, baseline, free):
     return tuple(starts)
 
 
-def _layer_peak_geometries(problem, baseline, free):
+def _layer_peak_geometries(problem, baseline, free, unresolved):
     films = [
         (index, layer)
         for index, layer in enumerate(problem.structure.components)
         if f"component.{index}.thickness_a" in free
     ]
     fixed = tuple((name, baseline[name]) for name in _ordinary_thickness_names(problem) if name not in free)
-    peaks = _resolved_thickness_totals(problem)[::3]
+    peaks = _resolved_thickness_totals(problem, unresolved)[::3]
     return _individual_peak_geometries(films, peaks, fixed)
 
 

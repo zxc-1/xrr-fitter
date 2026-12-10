@@ -254,8 +254,10 @@ any declared ordinary layer thinner than one Fourier bin, `2π / (qmax - qmin)`,
 while another free layer of the stack is resolvable: such a layer has no Kiessig
 mode that separates from the zero-frequency term, so the spectral peaks belong to
 the resolvable films and the single-film refraction correction applies to a lone
-resolvable film. A stack without a resolvable free layer shares the peaks as
-before. Fixed parameters are preserved. Infeasible proposals are discarded before solving.
+resolvable film. The declaration decides in every stage: a Stage-E context carries
+its parent's geometry as initial values, and a parent with a film below one bin
+does not take that film's spectral modes away. A stack without a resolvable free
+layer shares the peaks as before. Fixed parameters are preserved. Infeasible proposals are discarded before solving.
 One of the two existing local restart slots challenges native-interface geometry
 with the declared geometry while retaining the resolved films. Periodic structures
 retain their existing period hypotheses.

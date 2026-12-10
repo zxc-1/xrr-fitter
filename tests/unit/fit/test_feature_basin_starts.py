@@ -124,7 +124,37 @@ def test_a_lone_film_below_one_fourier_bin_still_owns_the_spectral_modes():
     initial = {item.name: item.initial for item in problem.parameter_definitions}
 
     assert initial["component.0.thickness_a"] < _fourier_bin(problem)
-    assert _unresolved_thickness_names(problem) == set()
+    assert _unresolved_thickness_names(problem, initial) == set()
+
+
+def test_stage_e_feature_starts_follow_the_declaration_not_the_parent_geometry(tmp_path):
+    """A stage context carries its parent's values as initial values; feature starts must not read them.
+
+    B1 declares its SiO2 and Mo films at 100 Å. A Stage-D parent with the SiO2 film at 10 Å,
+    below one Fourier bin, made the below-resolution rule treat that film as unresolved in
+    Stage E, so Mo took every spectral mode and the default route lost the 40/180 Å basin.
+    """
+    from tests.support.default_import_recovery import DEVELOPMENT_CASES, default_count_project
+
+    from xrr_fitter.fit.feature_starts import thickness_feature_starts
+
+    case = next(case for case in DEVELOPMENT_CASES if case.identifier == "B1")
+    project = default_count_project(tmp_path, (case,))
+    problem = prepare_dataset_fit(project, project.datasets[0].dataset_id, project.master_seed).problem
+    declared = {item.name: item.initial for item in problem.parameter_definitions}
+    unit = encode_physical_vector(problem, {"component.0.thickness_a": 10.0, "component.1.thickness_a": 186.0})
+    parent = candidate_from_evaluation(problem, unit, evaluate_vector(problem, unit), "D-0-0", 0, "ftol", 1)
+    setup = _stage_e_setup(problem, (parent,))
+    names = ("component.0.thickness_a", "component.1.thickness_a", "component.2.thickness_a")
+
+    def thicknesses(context, starts):
+        return [[values_by_name(context, start)[name] for name in names] for start in starts]
+
+    assert 10.0 < _fourier_bin(problem) < declared["component.0.thickness_a"]
+    np.testing.assert_allclose(setup.full_problem.parameter_definitions[0].initial, 10.0, rtol=1e-12)
+    expected = thicknesses(problem, thickness_feature_starts(problem, declared))
+    assert expected
+    np.testing.assert_allclose(thicknesses(setup.full_problem, setup.feature_starts), expected, rtol=1e-12)
 
 
 def test_refinement_restarts_the_native_interface_without_losing_the_resolved_film(tmp_path, monkeypatch):
