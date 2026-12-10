@@ -269,7 +269,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-13` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-14` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding

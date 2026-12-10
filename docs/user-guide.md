@@ -97,7 +97,7 @@ SiO2 自然氧化层；若相邻层已是精确 `SiO2`，则不重复插入。�
 
 ```text
 SCHEMA_VERSION = 5
-ALGORITHM_VERSION = "xrr-fit-v2-poisson-13"
+ALGORITHM_VERSION = "xrr-fit-v2-poisson-14"
 ```
 
 加载器会拒绝不支持的 schema 或 algorithm version，不静默迁移成当前算法。
@@ -106,9 +106,9 @@ ALGORITHM_VERSION = "xrr-fit-v2-poisson-13"
 超过 1 仍判不可信，自动判定仍把这些结果送去复核；残差的中心化幅度不超过 1e-8 时，表面
 薄层频谱筛查和残差自相关一样不再报告。二是声明厚度小于拟合范围一个傅里叶分辨间隔
 （2π/Δq）的层，只要同一叠层里还有可分辨的自由膜层，就和自动插入的原生氧化层一样在厚度
-特征起点里保持声明值，频谱峰交给可分辨的膜层。因此使用新的算法身份；旧项目和检查点会被
-明确拒绝，请从原始数据重新导入。本次不改变 schema=5，也不改模型、积分、默认噪声模式和
-拟合预算。
+特征起点里保持声明值，频谱峰交给可分辨的膜层；每个搜索阶段都按声明厚度判断，不按上一阶段
+得到的几何判断。因此使用新的算法身份；旧项目和检查点会被明确拒绝，请从原始数据重新导入。
+本次不改变 schema=5，也不改模型、积分、默认噪声模式和拟合预算。
 项目根保存 `fit_config`、`input_angle_kind="two_theta_deg"`、`batch_mode`、
 ordered datasets、sharing rules 和 `ProjectUiState`。`base_directory` 仅在
 `load_project()` 后由项目文件所在目录赋值，是 runtime-only 字段，绝不写入
