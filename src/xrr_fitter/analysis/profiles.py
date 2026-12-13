@@ -191,8 +191,10 @@ def _profile_delta(center_objective: float, objective_delta: float | None) -> fl
 def _profile_grid(lower: float, upper: float, steps: int, center: float) -> np.ndarray:
     grid = np.linspace(lower, upper, int(steps))
     nearest = int(np.argmin(np.abs(grid - center)))
-    if abs(grid[nearest] - center) <= 1e-15:
-        # Even a nearly equal grid point can fall outside a physical constraint.
+    if grid[nearest] == center:
+        return grid
+    if 0 < nearest < grid.size - 1 and abs(grid[nearest] - center) <= 1e-15:
+        # Snap only interior samples. A physical endpoint needs its own evaluation.
         grid[nearest] = center
         return grid
     return np.sort(np.append(grid, center))
@@ -985,6 +987,7 @@ def profile_parameter(
     least_squares_max_nfev: int | None = None,
     cancelled: Callable[[], bool] | None = None,
     interval_options: Mapping[str, object] | None = None,
+    coordinate_solver: CoordinateSolver | None = None,
 ) -> ParameterProfile:
     """Build one profile without requesting a fitting continuation.
 
@@ -1010,6 +1013,7 @@ def profile_parameter(
         cancelled=cancelled,
         seek_basin=False,
         interval_options=interval_options,
+        coordinate_solver=coordinate_solver,
     )[0]
 
 

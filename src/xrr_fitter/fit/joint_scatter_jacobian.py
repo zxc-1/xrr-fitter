@@ -9,6 +9,7 @@ from xrr_fitter.fit.joint_constraints import (
     _definitions_by_reference,
     _ordered_rules,
 )
+from xrr_fitter.fit.joint_roughness import SHARED_ROUGHNESS_TRANSFORM
 from xrr_fitter.fit.joint_sharing import scatter_joint_vector
 from xrr_fitter.model.constraint_expression import (
     ConstraintArithmeticError,
@@ -180,6 +181,38 @@ def _analytic_constraint_jacobians(
     return tuple(unit_jacobians)
 
 
+def _shared_rows(problem, variable, derivatives, jacobians):
+    for reference in variable.members:
+        member = problem.dataset_ids.index(reference.dataset_id)
+        index = _local_coordinate_index(problem.problems[member], reference.parameter_name)
+        tangent = derivatives[member][reference.parameter_name]
+        yield jacobians[member][index], tangent[index], tangent @ jacobians[member]
+
+
+def _shared_roughness_jacobians(problem, baseline, jacobians):
+    """Differentiate the minimum cap, averaging only exactly tied owners.
+
+    All owners share the same lower bound. A limiting member's fraction
+    equals the global fraction, so its direct tangent is the common physical
+    tangent. Each other member must undo its own moving cap when re-encoding.
+    """
+    derivatives = tuple(
+        values_and_jacobians(member, local)[1] for member, local in zip(problem.problems, baseline, strict=True)
+    )
+    for variable in problem.global_variables:
+        if variable.transform != SHARED_ROUGHNESS_TRANSFORM:
+            continue
+        rows = tuple(_shared_rows(problem, variable, derivatives, jacobians))
+        minimum = min(span for _, span, _ in rows)
+        common = np.mean([direct for _, span, direct in rows if span == minimum], axis=0)
+        for row, span, direct in rows:
+            if span == 0.0:
+                row.fill(0.0)
+            else:
+                row += (common - direct) / span
+    return tuple(jacobians)
+
+
 def joint_scatter_jacobians(
     problem: object,
     global_unit: np.ndarray,
@@ -189,8 +222,10 @@ def joint_scatter_jacobians(
     baseline = scatter_joint_vector(problem, unit)
     width = unit.size
     jacobians = _raw_scatter_jacobians(problem, width)
-    if not any(variable.transform == "shared_roughness_physical" for variable in problem.global_variables):
+    if not any(variable.transform == SHARED_ROUGHNESS_TRANSFORM for variable in problem.global_variables):
         return _analytic_constraint_jacobians(problem, baseline, jacobians)
+    if not problem.joint_constraint_rules:
+        return _shared_roughness_jacobians(problem, baseline, jacobians)
     for global_index in range(width):
         _fill_scatter_column(
             problem,

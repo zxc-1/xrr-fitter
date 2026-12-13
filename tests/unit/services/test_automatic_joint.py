@@ -5,14 +5,13 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from tests.support.model_cases import dataset_project, prepared_data, simple_structure
+from tests.support.model_cases import dataset_project, prepared_data
 
 from xrr_fitter.evaluation import encode_physical_vector
 from xrr_fitter.fit.candidates import candidate_from_evaluation
 from xrr_fitter.fit.joint_candidates import consensus_joint_vector
 from xrr_fitter.fit.joint_pipeline import JointFitRequest
 from xrr_fitter.fit.joint_problem import compile_joint_problem
-from xrr_fitter.fit.joint_solvers import solve_joint
 from xrr_fitter.fit.local_search import SearchCancelled
 from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.problem import compile_fit_problem
@@ -24,7 +23,7 @@ from xrr_fitter.model.automation import (
 )
 from xrr_fitter.model.fitting import FitConfig, FitSearchResult
 from xrr_fitter.model.instrument import InstrumentSpec
-from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting, SharingRule
+from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting
 from xrr_fitter.services import fitting
 from xrr_fitter.services.fitting_phases import joint_execution, joint_selection, sharing
 from xrr_fitter.services.materials import automatic_structure
@@ -597,48 +596,6 @@ def test_joint_refinement_profiles_the_roughness_its_quality_decisions_request()
 
     assert requests == [(), (shared,)]
     assert all(decision.passed for decision in decisions)
-
-
-def _shared_backing_problem():
-    free = {"component.0.thickness_a", "backing.roughness_a"}
-    config = replace(FitConfig.fast(1701), local_workers=1, scale_prior_enabled=False)
-    initial = compile_fit_problem(prepared_data(), simple_structure(), InstrumentSpec(footprint_mode="none"), config)
-    settings = tuple(
-        ParameterSetting(
-            item.name,
-            item.initial,
-            item.lower,
-            item.upper,
-            freedom=ParameterFreedom.from_locked(item.name not in free),
-        )
-        for item in initial.parameter_definitions
-    )
-    member = compile_fit_problem(initial.data, initial.structure, initial.instrument, config, settings)
-    rule = SharingRule(
-        "shared-backing-roughness",
-        (ParameterReference("left", "backing.roughness_a"), ParameterReference("right", "backing.roughness_a")),
-    )
-    return compile_joint_problem(("left", "right"), (member, member), (rule,))
-
-
-def test_joint_roughness_profile_reports_physical_angstroms_from_the_joint_objective() -> None:
-    """共享粗糙度的联合 profile：横轴是物理 Å、最低点是精确的零，最小值就是联合最优目标。"""
-    problem = _shared_backing_problem()
-    solved = solve_joint(problem, np.full(len(problem.global_variables), 0.5), 200, None)
-    progress = []
-
-    (profile,) = fitting._joint_profiles(
-        problem, solved.unit_vector, names=("shared-backing-roughness",), progress=progress.append
-    )
-
-    member = fitting.scatter_joint_vector(problem, solved.unit_vector)[0]
-    physical = fitting.values_by_name(problem.problems[0], member)["backing.roughness_a"]
-    assert profile.name == "shared-backing-roughness"
-    assert profile.interval_kind == "loss_support"
-    assert np.min(profile.values) == 0.0
-    assert physical in profile.values
-    assert np.isclose(np.min(profile.objectives), solved.evaluation.objective, rtol=1e-6)
-    assert [(item.stage, item.completed, item.total) for item in progress] == [("profile", 0, 1), ("profile", 1, 1)]
 
 
 def test_passed_joint_decisions_request_no_joint_profile() -> None:

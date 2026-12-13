@@ -28,6 +28,7 @@ from xrr_fitter.analysis.profiles import profile_parameter, recover_profile_basi
 from xrr_fitter.analysis.report import AnalysisRequest, uncertainty_seed
 from xrr_fitter.analysis.report import run_analysis as _run_analysis
 from xrr_fitter.analysis.residual_calibration import calibrate_residuals, qualify_poisson_bootstrap
+from xrr_fitter.analysis.roughness_profiles import JointRoughnessCoordinate, fixed_roughness_options
 from xrr_fitter.evaluation import cached_least_squares_callbacks, values_by_name
 from xrr_fitter.fit.automatic import (
     continue_local_search,
@@ -649,19 +650,41 @@ def _joint_profile_options(problem):
     return {"objective_delta": None, "interval_options": metadata}
 
 
-def _joint_profiles(problem, vector, *, names, cancelled=None, progress=None):
-    """Profile global joint coordinates at one joint point, re-optimizing all others.
+def _joint_scan_options(problem, vector, index, maximum, cancelled):
+    variable = problem.global_variables[index]
+    objective = partial(_joint_objective_value, problem)
+    mapper = partial(_joint_physical_value, problem, index)
+    loss = joint_least_squares_loss(problem)
+    if variable.transform not in {"roughness_fraction", "shared_roughness_physical"}:
+        residual, jacobian = cached_least_squares_callbacks(partial(joint_least_squares_system, problem))
+        return dict(
+            objective=objective,
+            center_unit=vector,
+            value_mapper=mapper,
+            residual=residual,
+            residual_jacobian=jacobian,
+            residual_loss=loss,
+            least_squares_max_nfev=maximum,
+        )
+    owner = variable.members[0]
+    local = problem.problems[problem.dataset_ids.index(owner.dataset_id)]
+    definition = next(item for item in local.parameter_definitions if item.name == owner.parameter_name)
 
-    The scan holds the requested global unit coordinate and reports each probe's
-    physical value. A shared roughness is a fraction of the common geometric cap,
-    so its zero is exact while the cap moves with the re-optimized thicknesses.
-    """
+    def physical_jacobian(unit):
+        return joint_inference_layout(problem, unit)[2]
+
+    coordinate = JointRoughnessCoordinate(
+        problem, variable.name, index, definition.lower, definition.upper, mapper, physical_jacobian
+    )
+    return fixed_roughness_options(coordinate, vector, objective, joint_least_squares_system, loss, maximum, cancelled)
+
+
+def _joint_profiles(problem, vector, *, names, cancelled=None, progress=None):
+    """Hold physical roughness fixed even when the shared geometric cap moves."""
     variables = tuple(variable.name for variable in problem.global_variables)
     config = problem.problems[0].config
     maximum = max(config.budget.local_min_nfev, config.budget.local_nfev_per_parameter * max(1, len(variables)))
-    residual, jacobian = cached_least_squares_callbacks(partial(joint_least_squares_system, problem))
-    objective = partial(_joint_objective_value, problem)
-    center = objective(vector)
+    center = _joint_objective_value(problem, vector)
 
     def publish(completed, message):
         if progress is not None:
@@ -673,17 +696,11 @@ def _joint_profiles(problem, vector, *, names, cancelled=None, progress=None):
         index = variables.index(name)
         profiles.append(
             profile_parameter(
-                objective,
-                vector,
                 parameter_index=index,
                 name=name,
                 steps=config.profile_steps,
-                value_mapper=partial(_joint_physical_value, problem, index),
-                residual=residual,
-                residual_jacobian=jacobian,
-                residual_loss=joint_least_squares_loss(problem),
-                least_squares_max_nfev=maximum,
                 cancelled=cancelled,
+                **_joint_scan_options(problem, vector, index, maximum, cancelled),
                 **_joint_profile_options(problem),
             )
         )

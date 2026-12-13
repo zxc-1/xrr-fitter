@@ -193,6 +193,19 @@ def test_profile_keeps_the_feasible_center_next_to_an_invalid_grid_coordinate() 
     assert profile.upper_closed
 
 
+@pytest.mark.parametrize("bound, center", [(0.0, 4e-18), (1.0, np.nextafter(1.0, 0.0))])
+def test_profile_keeps_both_the_exact_endpoint_and_the_nearby_optimum(bound, center):
+    profile = profile_parameter(
+        lambda unit: float((unit[0] - center) ** 2),
+        np.array([center]),
+        parameter_index=0,
+        steps=5,
+        objective_delta=0.01,
+    )
+    assert np.any(profile.values == center)
+    assert np.any(profile.values == bound)
+
+
 def _roughness_slice_problem(name: str, *, narrow_background: bool = False):
     targets = (
         ("component.0.thickness_a", name, "instrument.background")
@@ -346,6 +359,36 @@ def test_physical_roughness_profile_scales_narrow_background_direction(monkeypat
     thickness = np.maximum(12.0 - 0.5 * sigma, sigma / 0.49)
     expected = 1.0 + 0.001 * (sigma**2 + (thickness + 0.5 * sigma - 12.0) ** 2)
     np.testing.assert_allclose(profile.objectives[finite], expected, atol=2e-6, rtol=0)
+
+
+def test_roughness_gradient_reuses_only_the_exact_initial_system(monkeypatch):
+    module = import_module("xrr_fitter.analysis.roughness_profiles")
+    name = "backing.roughness_a"
+    problem = _roughness_slice_problem(name)
+    index = next(i for i, variable in enumerate(problem.variables) if variable.name == name)
+    coordinate = module._RoughnessCoordinate(problem, name, index, 0.0, 50.0)
+    center = coordinate.encode(encode_physical_vector(problem, {}))
+    evaluations = []
+
+    def system(context, unit):
+        evaluations.append(unit.copy())
+        return unit.copy(), np.eye(unit.size)
+
+    def inspect_gradient(objective, start, *, jac, **kwargs):
+        first = jac(start)
+        moved = start.copy()
+        moved[index] = 1e-10
+        second = jac(moved)
+        assert second[index] != first[index]
+        return SimpleNamespace(success=True, x=start)
+
+    monkeypatch.setattr(module, "minimize", inspect_gradient)
+    solve = module._coordinate_solver(
+        coordinate, lambda unit: 0.0, system, lambda squared: (squared, np.ones_like(squared)), 20, lambda: None
+    )
+    assert solve(center, None, None) is not None
+    assert len(evaluations) == 2
+    assert evaluations[0][index] != evaluations[1][index]
 
 
 def test_physical_slice_restores_geometry_roundoff_without_clipping_reported_sigma(monkeypatch):

@@ -303,12 +303,28 @@ rejected by its own residual and multi-solution evidence.
 
 A joint member whose decision requests roughness profiles is assessed again with
 profiles of the matching global coordinates, computed at the joint winner on the
-joint objective. A shared roughness is a fraction of the common geometric cap:
-each probe holds that fraction, re-optimizes every other global coordinate and
-reports the resulting physical value in Å, so the scan contains the exact physical
-zero. The member decision applies the single-dataset closure rules to those
-values. The joint objective is the members' mean loss and has no likelihood-ratio
-calibration, so the intervals are loss support, not 95% likelihood intervals.
+joint objective. Each roughness probe fixes the physical value in Å while the
+neighboring thicknesses and their common geometric cap can move. A fixed fraction
+of a moving cap would change the measurement during optimization. Infeasible
+probes cannot establish a measured crossing. The member decision applies the
+single-dataset closure rules to those values. The joint objective has no
+likelihood-ratio calibration. Its intervals describe loss support.
+
+For joint stacks of ordinary layers without transitions or expression
+constraints, each neighbouring slab imposes a separate thickness minimum.
+The scan inverts the existing strict geometry cap for each thickness, taking
+the largest required lower bound on shared axes. Locked layers retain their
+declared values. Raising thickness to reach the requested slice preserves the
+other interfaces' initial physical roughness. The bounded dogleg solver then
+refits all remaining free coordinates using the joint residuals, loss and
+Jacobian with the fixed physical coordinate eliminated. Other layouts keep
+the physical equality constraint. A budget-limited probe can support a value
+inside the loss band but cannot establish a crossing above it.
+
+Without cross-dataset expressions, the derivative of shared roughness follows
+the member with the smallest effective cap. Exactly tied members contribute
+equal weights. The projection removes each member's own cap motion when
+encoding the same physical value in its local coordinates.
 
 Covariance retains finite entries for identifiable parameters and explicitly marks
 independent unidentifiable nuisance axes. Only those declared rows and columns can
