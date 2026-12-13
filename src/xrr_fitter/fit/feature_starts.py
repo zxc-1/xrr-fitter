@@ -44,15 +44,21 @@ def _refracted_peaks(problem, qz, observed, unresolved):
     films = _resolvable_films(problem, unresolved)
     if len(films) != 1 or not isinstance(films[0], LayerSpec):
         return ()
-    layer = films[0]
+    return _layer_refracted_peaks(problem, films[0], qz, observed, bilayer=False)
+
+
+def _layer_refracted_peaks(problem, layer, qz, observed, *, bilayer):
     rho = material_sld(layer.material, layer.density_scale, problem.data.beam.effective_wavelength_a).real
     critical_squared = max(0.0, 16.0 * np.pi * rho)
     selected = qz > np.sqrt(critical_squared)
     if np.count_nonzero(selected) < 16:
         return ()
     corrected = np.sqrt(qz[selected] ** 2 - critical_squared)
-    transformed = scaled_qz4_with_floor(qz[selected], observed[selected], problem.data.r_floor)
-    return tuple(spectral_thickness_candidates(corrected, transformed, max_candidates=3))
+    # Suppress the second film's critical edge when assigning a single mode
+    # to one layer. Preserve the original single-film envelope and bracketing.
+    envelope = corrected if bilayer else qz[selected]
+    transformed = scaled_qz4_with_floor(envelope, observed[selected], problem.data.r_floor)
+    return tuple(spectral_thickness_candidates(corrected, transformed, max_candidates=1 if bilayer else 3))
 
 
 def _bracket_supported_peaks(
@@ -210,7 +216,31 @@ def _layer_peak_geometries(problem, baseline, free, unresolved):
     ]
     fixed = tuple((name, baseline[name]) for name in _ordinary_thickness_names(problem) if name not in free)
     peaks = _resolved_thickness_totals(problem, unresolved)[::3]
-    return _individual_peak_geometries(films, peaks, fixed)
+    corrected = _bilayer_modes(problem, films, peaks)
+    return (*corrected, *_individual_peak_geometries(films, peaks, fixed))
+
+
+def _bilayer_modes(problem, films, peaks):
+    """A resolved film may have a neighbor whose own fringe is lost in the first bin.
+
+    Use each film's dispersion for its strongest mode and only keep a match
+    within one resolution element of an observed peak. These two proposals
+    share the nine-start cap with the uncorrected interface assignments.
+    """
+    if len(films) != 2 or not peaks:
+        return ()
+    qz, observed = signal_feature_view(problem.data)
+    resolution = 2.0 * np.pi / float(np.ptp(qz))
+    proposals = []
+    for index, layer in films:
+        if not isinstance(layer, LayerSpec):
+            continue
+        modes = _layer_refracted_peaks(problem, layer, qz, observed, bilayer=True)
+        if modes and any(abs(peak - modes[0]) <= resolution for peak in peaks):
+            proposals.append(
+                tuple((f"component.{i}.thickness_a", modes[0] if i == index else resolution) for i, _ in films)
+            )
+    return tuple(proposals)
 
 
 def _within_thickness_bounds(problem, values):

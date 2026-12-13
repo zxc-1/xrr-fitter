@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from tests.support.default_import_recovery import DEVELOPMENT_CASES, default_count_project
+from tests.support.default_import_recovery import DEVELOPMENT_CASES, Acquisition, default_count_project
 
 import xrr_fitter.api as api
 import xrr_fitter.fit.stages as stages
@@ -66,6 +66,25 @@ def test_bilayer_pool_contains_individual_layer_and_sum_hypotheses(tmp_path):
         and abs(values["component.1.thickness_a"] - 30.0) < 10.0
         and 2.0 <= values["component.2.thickness_a"] <= 50.0
         for values in geometries
+    )
+
+
+@pytest.mark.parametrize(
+    "acquisition",
+    [Acquisition(incident_counts=1e6, data_seed=8), Acquisition(points=1000, maximum_theta_deg=2.0, data_seed=9)],
+)
+def test_refraction_corrected_bilayer_starts_include_thin_neighbor(tmp_path, acquisition):
+    case = next(item for item in DEVELOPMENT_CASES if item.identifier == "C1")
+    project = default_count_project(tmp_path, (case,), acquisition)
+    problem = prepare_dataset_fit(project, project.datasets[0].dataset_id, acquisition.master_seed).problem
+    declared = {item.name: item.initial for item in problem.parameter_definitions}
+    proposals = [values_by_name(problem, unit) for unit in thickness_feature_starts(problem, declared)]
+    assert 0 < len(proposals) <= 9
+    assert all(p["component.2.thickness_a"] == pytest.approx(declared["component.2.thickness_a"]) for p in proposals)
+    assert any(
+        abs(p["component.0.thickness_a"] - case.films[0][1]) < 5
+        and abs(p["component.1.thickness_a"] - case.films[1][1]) < 10
+        for p in proposals
     )
 
 

@@ -247,8 +247,10 @@ uses the full measurement and a signal window selected from its noise floor;
 the coarse search grid does not decide which peaks exist. Up to three
 spectral peaks must pass the existing structure-evidence threshold. Each peak
 is bracketed by half a Fourier bin, `π / (qmax - qmin)`, giving at most nine
-additional launches. Bilayers retain both assignments of individual thicknesses
-and thickness differences from interface-separation peaks. The native oxide has
+additional launches. For a bilayer, two of those slots can pair the strongest
+refraction-corrected mode of one film with a neighbor one Fourier bin thick.
+The mode must agree with an observed peak within that resolution. Both orders
+of uncorrected thickness differences remain eligible. The native oxide has
 its own declaration and bounds, outside proportional film partitioning. So does
 any declared ordinary layer thinner than one Fourier bin, `2π / (qmax - qmin)`,
 while another free layer of the stack is resolvable: such a layer has no Kiessig
