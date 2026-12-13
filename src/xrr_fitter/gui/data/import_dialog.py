@@ -717,12 +717,9 @@ class ImportDialog(QDialog):
                 ("光束宽度", self.beam_width),
                 ("背景模型", self.background),
                 ("分辨率域", self.resolution_domain),
-                ("相对 σ 标定", self.relative_resolution),
             )
         ):
             _wrap2_field(instrument_grid, index, caption, field)
-        beam_box.setEnabled(self._preset is None)
-        instrument_box.setEnabled(self._preset is None)
         layout = QVBoxLayout(self)
         layout.setSpacing(theme.SPACE_XS)
         layout.addWidget(self.heading)
@@ -767,6 +764,9 @@ class ImportDialog(QDialog):
         settings_row.addWidget(beam_box)
         settings_row.addWidget(instrument_box)
         advanced.addLayout(settings_row)
+        # 标定值和上下界共用整行，避免展开后撑宽仪器栏或把导入按钮挤出窗口。
+        advanced.addWidget(self.relative_resolution)
+        self.advanced_box.setEnabled(self._preset is None)
         return self.advanced_box
 
     def _footer(self) -> QHBoxLayout:

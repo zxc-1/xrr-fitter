@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QComboBox, QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QWidget
 
 import xrr_fitter.api as api
 from xrr_fitter.gui.sizing import CompactDoubleSpinBox
@@ -31,17 +31,21 @@ class ResolutionCalibrationEditor(QWidget):
         self.lower = _value_editor("relativeResolutionLowerEditor", 0.0)
         self.upper = _value_editor("relativeResolutionUpperEditor", 0.1)
         self.details = QWidget()
-        grid = QGridLayout(self.details)
-        grid.setContentsMargins(0, 0, 0, 0)
-        for row, (text, editor) in enumerate((("σq/q", self.value), ("下界", self.lower), ("上界", self.upper))):
+        fields = QHBoxLayout(self.details)
+        fields.setContentsMargins(0, 0, 0, 0)
+        for text, editor in (("σq/q", self.value), ("下界", self.lower), ("上界", self.upper)):
             label = QLabel(text)
             label.setBuddy(editor)
-            grid.addWidget(label, row, 0)
-            grid.addWidget(editor, row, 1)
-        layout = QVBoxLayout(self)
+            fields.addWidget(label)
+            fields.addWidget(editor)
+        caption = QLabel("相对 σ 标定")
+        caption.setBuddy(self.mode)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(caption)
         layout.addWidget(self.mode)
         layout.addWidget(self.details)
+        layout.addStretch()
         self.mode.currentIndexChanged.connect(self._refresh)
         self._refresh()
 

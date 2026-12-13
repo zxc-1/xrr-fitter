@@ -88,9 +88,30 @@ def test_styled_import_keeps_its_controls_inside_a_laptop_dialog(qtbot, tmp_path
         dialog.beam_width,
         dialog.background,
         dialog.resolution_domain,
+        dialog.relative_resolution.mode,
         dialog.mapping_button,
     )
     for control in controls:
+        assert control.isVisibleTo(dialog)
+        bounds = control.rect().translated(control.mapTo(dialog, QPoint()))
+        assert dialog.rect().contains(bounds), (control.objectName(), bounds)
+
+
+@pytest.mark.parametrize("mode", ("fixed", "bounded"))
+def test_resolution_calibration_fits_in_small_folder_import(qtbot, tmp_path, startup_theme, mode):
+    dialog = ImportDialog((_write_curve(tmp_path / "sample.xy"),), folder_mode=True)
+    qtbot.addWidget(dialog)
+    dialog.resize(720, 640)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    editor = dialog.relative_resolution
+    editor.mode.setCurrentIndex(editor.mode.findData(mode))
+    qtbot.waitUntil(editor.value.isVisible)
+    assert dialog.width() <= 720
+    assert dialog.height() <= 640
+    assert dialog.layout().totalMinimumSize().width() <= 720
+    assert dialog.layout().totalMinimumSize().height() <= 640
+    for control in (editor.mode, editor.value, editor.lower, editor.upper, dialog.button_box):
         assert control.isVisibleTo(dialog)
         bounds = control.rect().translated(control.mapTo(dialog, QPoint()))
         assert dialog.rect().contains(bounds), (control.objectName(), bounds)
