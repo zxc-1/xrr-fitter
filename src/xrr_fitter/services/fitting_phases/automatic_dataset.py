@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 
 from xrr_fitter.model.analysis import ConfidenceClass, FitResult
-from xrr_fitter.model.fitting import FitCheckpoint, FitEvaluationContext, FitSearchResult
+from xrr_fitter.model.fitting import (
+    FitCheckpoint,
+    FitEvaluationContext,
+    FitProgress,
+    FitSearchResult,
+    candidate_selection_objective,
+)
 from xrr_fitter.model.provenance import residual_owner_sha256
 from xrr_fitter.model.search import evaluation_budget_exhausted
 from xrr_fitter.services.parallel import OrderedTaskRunner
@@ -62,7 +69,10 @@ def _completed_automatic_result(
     prepared: PreparedDatasetFit,
     fit_result: FitResult,
     decision: object,
+    cancelled: CancellationProbe | None,
 ) -> AutomaticPreparedResult:
+    if cancelled is not None and cancelled():
+        raise InterruptedError("cancelled")
     return AutomaticPreparedResult(
         prepared,
         fit_result,
@@ -81,7 +91,7 @@ def _cached_residual(prepared, search, previous_result):
     return members[0] if members[0].owner_sha256 == owner else None
 
 
-def _automatic_fast_analysis(
+def _automatic_analysis(
     prepared: PreparedDatasetFit,
     search: FitSearchResult,
     *,
@@ -91,13 +101,14 @@ def _automatic_fast_analysis(
     analysis_request: Callable,
     run_analysis: Callable,
     previous_result: FitResult | None = None,
+    profile_names: tuple[str, ...] = (),
 ) -> FitResult:
     return run_analysis(
         analysis_request(
             prepared.dataset_id,
             prepared.problem,
             search,
-            profile_names=(),
+            profile_names=profile_names,
             bootstrap_enabled=False,
             parameter_priors=prepared.updated_dataset.parameter_priors,
             residual_evidence=_cached_residual(prepared, search, previous_result),
@@ -106,6 +117,16 @@ def _automatic_fast_analysis(
         progress=progress,
         task_runner=task_runner,
     )
+
+
+def _recovery_event(prepared, candidate, progress, cancelled, completed, total, message):
+    if cancelled is not None and cancelled():
+        raise InterruptedError("cancelled")
+    if progress is not None:
+        objective = candidate_selection_objective(candidate)
+        progress(FitProgress(prepared.dataset_id, "basin-recovery", completed, total, objective, message))
+        if cancelled is not None and cancelled():
+            raise InterruptedError("cancelled")
 
 
 def _automatic_profile_recovery(
@@ -123,25 +144,52 @@ def _automatic_profile_recovery(
     candidate = search.best_candidate
     if candidate is None or search.terminated_early:
         return search
+    total = 1 + sum(v.name.endswith(".thickness_a") for v in prepared.problem.variables)
+    _recovery_event(prepared, candidate, progress, cancelled, 0, total, "checking profile basins")
     if evaluation_budget_exhausted(candidate.stop_reason):
         search = continue_local_search(prepared.problem, search, cancelled=cancelled)
         candidate = search.best_candidate
+
+    def scanning(position, count, name):
+        _recovery_event(prepared, candidate, progress, cancelled, position + 1, count + 1, f"checking {name}")
+
     decision = recover_profile_basin(
         prepared.problem,
         candidate,
         cancelled=cancelled,
+        progress=scanning,
     )
-    if decision is None:
-        return search
-    return continue_profile_basin(
-        prepared.problem,
-        search,
-        decision.unit_vector,
-        parameter_name=decision.parameter_name,
-        cancelled=cancelled,
-        checkpoint=checkpoint,
-        task_runner=task_runner,
-    )
+    if decision is not None:
+        search = continue_profile_basin(
+            prepared.problem,
+            search,
+            decision.unit_vector,
+            parameter_name=decision.parameter_name,
+            cancelled=cancelled,
+            checkpoint=checkpoint,
+            task_runner=task_runner,
+        )
+    _recovery_event(prepared, search.best_candidate, progress, cancelled, total, total, "basin recovery completed")
+    return search
+
+
+def _with_checkpoint(prepared, search, completed_search_checkpoint):
+    checkpoint = completed_search_checkpoint(prepared.problem, search)
+    return replace(prepared, updated_dataset=replace(prepared.updated_dataset, checkpoint=checkpoint))
+
+
+def _with_profiles(prepared, search, result, decision, analyze, assess):
+    if not decision.profile_names:
+        return result, decision
+    profiled = analyze(prepared, search, previous_result=result, profile_names=decision.profile_names)
+    return profiled, assess(prepared.problem, profiled)
+
+
+def _worker_count(prepared, local_workers):
+    workers = prepared.problem.config.local_workers if local_workers is None else local_workers
+    if local_workers is not None and local_workers > prepared.problem.config.local_workers:
+        raise ValueError("local_workers must fit within the configured worker budget")
+    return workers
 
 
 def fit_automatic_prepared_dataset(
@@ -161,9 +209,7 @@ def fit_automatic_prepared_dataset(
     task_runner_factory: Callable = OrderedTaskRunner,
 ) -> AutomaticPreparedResult:
     """Run the bounded automatic search, quality gates, and final report."""
-    workers = prepared.problem.config.local_workers if local_workers is None else local_workers
-    if local_workers is not None and local_workers > prepared.problem.config.local_workers:
-        raise ValueError("local_workers must fit within the configured worker budget")
+    workers = _worker_count(prepared, local_workers)
     with task_runner_factory(workers) as runner:
         search = run_fit_search(
             fit_search_request(
@@ -180,15 +226,15 @@ def fit_automatic_prepared_dataset(
         if failure is not None:
             return failure
         original_search = search
-        fast_result = _automatic_fast_analysis(
-            prepared,
-            search,
+        analyze = partial(
+            _automatic_analysis,
             progress=progress,
             cancelled=cancelled,
             task_runner=runner.run,
             analysis_request=analysis_request,
             run_analysis=run_analysis,
         )
+        fast_result = analyze(prepared, search)
         decision = assess_automatic_quality(prepared.problem, fast_result)
         if decision.search_upgrade:
             search = automatic_profile_recovery(
@@ -199,35 +245,13 @@ def fit_automatic_prepared_dataset(
                 checkpoint=checkpoint,
                 task_runner=runner.run,
             )
-            fast_result = _automatic_fast_analysis(
-                prepared,
-                search,
-                progress=progress,
-                cancelled=cancelled,
-                task_runner=runner.run,
-                analysis_request=analysis_request,
-                run_analysis=run_analysis,
-                previous_result=fast_result,
-            )
+        # Recovery returns the original immutable search when no new evidence was accepted.
+        if search is not original_search:
+            fast_result = analyze(prepared, search, previous_result=fast_result)
             decision = assess_automatic_quality(prepared.problem, fast_result)
-        if search is not original_search and search.stage_summaries[-1].stage == "E":
-            recovered_checkpoint = completed_search_checkpoint(prepared.problem, search)
-            prepared = replace(
-                prepared, updated_dataset=replace(prepared.updated_dataset, checkpoint=recovered_checkpoint)
-            )
-        final_result = run_analysis(
-            analysis_request(
-                prepared.dataset_id,
-                prepared.problem,
-                search,
-                profile_names=decision.profile_names,
-                bootstrap_enabled=False,
-                parameter_priors=prepared.updated_dataset.parameter_priors,
-                residual_evidence=_cached_residual(prepared, search, fast_result),
-            ),
-            cancelled=cancelled,
-            progress=progress,
-            task_runner=runner.run,
+            if search.stage_summaries[-1].stage == "E":
+                prepared = _with_checkpoint(prepared, search, completed_search_checkpoint)
+        fast_result, decision = _with_profiles(
+            prepared, search, fast_result, decision, analyze, assess_automatic_quality
         )
-        final_decision = assess_automatic_quality(prepared.problem, final_result)
-        return _completed_automatic_result(prepared, final_result, final_decision)
+        return _completed_automatic_result(prepared, fast_result, decision, cancelled)

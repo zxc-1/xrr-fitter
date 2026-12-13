@@ -46,8 +46,15 @@ def test_worker_probe_discards_skip_outside_search() -> None:
     assert probe() is True
 
 
-@pytest.mark.parametrize("automatic", [False, True])
-def test_service_search_consumes_skip_but_analysis_and_recovery_do_not(monkeypatch, automatic) -> None:
+@pytest.mark.parametrize(
+    ("automatic", "profiles", "expected"),
+    [
+        (False, (), ["recovery", "analysis"]),
+        (True, (), ["analysis"]),
+        (True, ("component.0.thickness_a",), ["analysis", "analysis"]),
+    ],
+)
+def test_service_search_consumes_skip_but_analysis_and_recovery_do_not(monkeypatch, automatic, profiles, expected):
     problem = _problem(seed=811)
     prepared = PreparedDatasetFit("curve", 0, dataset_project(), problem)
     cancellation, skip = Event(), Event()
@@ -75,13 +82,13 @@ def test_service_search_consumes_skip_but_analysis_and_recovery_do_not(monkeypat
     monkeypatch.setattr(
         fitting,
         "assess_automatic_quality",
-        lambda *_args: SimpleNamespace(passed=True, reasons=(), search_upgrade=False, profile_names=()),
+        lambda *_args: SimpleNamespace(passed=True, reasons=(), search_upgrade=False, profile_names=profiles),
     )
     run = fitting.fit_automatic_prepared_dataset if automatic else fitting.fit_prepared_dataset
     value = run(prepared, cancelled=probe, checkpoint=checkpoint)
     result = value.fit_result if automatic else value
     assert result.skipped_stages == ("C",)
-    assert phases == (["analysis", "analysis"] if automatic else ["recovery", "analysis"])
+    assert phases == expected
     assert not skip.is_set()
 
 

@@ -80,6 +80,38 @@ def _recover(prepared, search):
     )
 
 
+def test_automatic_retry_reports_start_and_completion_without_changing_solution():
+    prepared = _prepared(20)
+    search = _search(prepared.problem)
+    events = []
+    recovered = fitting._automatic_profile_recovery(
+        prepared, search, progress=events.append, cancelled=None, checkpoint=None, task_runner=None
+    )
+
+    assert [(e.dataset_id, e.stage, e.completed, e.total) for e in events] == [
+        ("curve", "basin-recovery", 0, 1),
+        ("curve", "basin-recovery", 1, 1),
+    ]
+    assert events[-1].best_objective < events[0].best_objective
+    assert recovered.provenance_sha256 == _recover(prepared, search).provenance_sha256
+
+
+def test_cancel_at_automatic_recovery_start_prevents_retry(monkeypatch):
+    prepared = _prepared(20)
+    search = _search(prepared.problem)
+    events = []
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("started a cancelled retry")
+
+    monkeypatch.setattr(fitting, "continue_local_search", unexpected)
+    with pytest.raises(InterruptedError, match="cancelled"):
+        fitting._automatic_profile_recovery(
+            prepared, search, progress=events.append, cancelled=lambda: bool(events), checkpoint=None, task_runner=None
+        )
+    assert [event.completed for event in events] == [0]
+
+
 def _assert_preserved_lineage(problem, original, recovered):
     baseline, winner = original.best_candidate, recovered.best_candidate
     assert recovered.candidates[0] is original.candidates[0]

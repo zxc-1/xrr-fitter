@@ -1102,11 +1102,19 @@ def build_problem_profile(
     )[0]
 
 
+def _start_basin_scan(progress, cancelled, position, total, name):
+    if progress is not None:
+        progress(position, total, name)
+    if cancelled is not None and cancelled():
+        raise InterruptedError("cancelled")
+
+
 def recover_profile_basin(
     problem: FitEvaluationContext,
     candidate: object,
     *,
     cancelled: Callable[[], bool] | None = None,
+    progress: Callable[[int, int, str], None] | None = None,
 ) -> ProfileBasinDecision | None:
     """Search thickness profiles for the first materially better basin.
 
@@ -1121,8 +1129,9 @@ def recover_profile_basin(
     trigger = max(1e-3, 100.0 * problem.config.confidence.equivalent_cost_floor)
     if candidate.objective <= trigger:
         return None
-    for name in (variable.name for variable in problem.variables if variable.name.endswith(".thickness_a")):
-        index = tuple(variable.name for variable in problem.variables).index(name)
+    axes = [(i, var.name) for i, var in enumerate(problem.variables) if var.name.endswith(".thickness_a")]
+    for position, (index, name) in enumerate(axes):
+        _start_basin_scan(progress, cancelled, position, len(axes), name)
 
         def objective(value: np.ndarray) -> float:
             try:

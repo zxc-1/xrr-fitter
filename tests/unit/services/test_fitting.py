@@ -389,16 +389,41 @@ def test_automatic_clean_evidence_skips_recovery_bootstrap_and_profiles() -> Non
     )
 
     assert result.passed is True
-    assert len(requests) == 2
+    assert result.fit_result is analyzed
+    assert len(requests) == 1
     assert all(request.bootstrap_enabled is False for request in requests)
     assert all(request.profile_names == () for request in requests)
     assert all(request.parameter_priors == priors for request in requests)
 
 
-def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
+@pytest.mark.parametrize("profiles", ((), ("component.0.thickness_a",)))
+def test_automatic_cancellation_at_last_analysis_prevents_publication(monkeypatch, profiles) -> None:
+    prepared = _automatic_prepared(_automatic_problem())
+    search = _stage_e_search(prepared.problem)
+    stopped = False
+
+    def analyze(request, **_kwargs):
+        nonlocal stopped
+        stopped = request.profile_names == profiles
+        return final_fit_result()
+
+    decision = SimpleNamespace(passed=True, search_upgrade=False, profile_names=profiles, reasons=())
+    monkeypatch.setattr(fitting, "run_fit_search", lambda *_args, **_kwargs: search)
+    monkeypatch.setattr(fitting, "run_analysis", analyze)
+    monkeypatch.setattr(fitting, "assess_automatic_quality", lambda *_args: decision)
+    with pytest.raises(InterruptedError, match="cancelled"):
+        fitting.fit_automatic_prepared_dataset(prepared, cancelled=lambda: stopped)
+
+
+@pytest.mark.parametrize(
+    ("changed", "analyses", "profile"),
+    [(False, 2, "component.0.sld_real_a2"), (True, 3, "component.0.thickness_a")],
+)
+def test_automatic_search_upgrade_runs_profile_recovery_at_most_once(changed, analyses, profile) -> None:
     problem = _automatic_problem()
     prepared = _automatic_prepared(problem)
     search = _stage_e_search(problem)
+    recovered = replace(search) if changed else search
     analyzed = final_fit_result()
     recovery_calls = []
     decisions = iter(
@@ -406,7 +431,7 @@ def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
             SimpleNamespace(
                 passed=False,
                 search_upgrade=True,
-                profile_names=(),
+                profile_names=("component.0.sld_real_a2",),
                 reasons=("distinct_equivalent_clusters",),
             ),
             SimpleNamespace(
@@ -431,7 +456,7 @@ def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
 
     def recover(*_args, **_kwargs):
         recovery_calls.append(True)
-        return search
+        return recovered
 
     _RecordingTaskRunner.reset()
     result = fit_automatic_prepared_dataset_phase(
@@ -448,10 +473,21 @@ def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
     )
 
     assert recovery_calls == [True]
-    assert len(requests) == 3
-    assert requests[-1].profile_names == ("component.0.thickness_a",)
+    assert len(requests) == analyses
+    assert requests[-1].search_result is recovered
+    assert requests[-1].profile_names == (profile,)
     assert result.passed is False
     assert result.reason == "distinct_equivalent_clusters"
+    _assert_recovery_checkpoint(result, prepared, search, recovered)
+
+
+def _assert_recovery_checkpoint(result, prepared, search, recovered):
+    checkpoint = result.prepared.updated_dataset.checkpoint
+    if recovered is not search:
+        assert checkpoint.stage == "E"
+        assert checkpoint.candidates == recovered.candidates
+    else:
+        assert checkpoint is prepared.updated_dataset.checkpoint
 
 
 def test_preflight_loads_current_sources_and_compiles_declared_structure(
