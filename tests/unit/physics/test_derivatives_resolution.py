@@ -53,9 +53,29 @@ def test_compose_batches_periodic_tangent_product_rule(monkeypatch) -> None:
     monkeypatch.setattr(np, "einsum", audited_einsum)
     actual = module._compose(left, left_tangent, right, right_tangent)
 
-    assert calls == ["qijp,qjk->qikp", "qij,qjkp->qikp"]
+    # The right derivative already has contiguous column and parameter axes.
+    # That half of the product rule needs one batched matmul, no einsum transpose.
+    assert calls == ["qijp,qjk->qikp"]
     np.testing.assert_allclose(actual[0], expected[0], rtol=1e-14, atol=1e-16)
     np.testing.assert_allclose(actual[1], expected[1], rtol=1e-14, atol=1e-16)
+
+
+def test_mobius_primal_and_tangent_share_one_scale_per_query(monkeypatch):
+    module = import_module("xrr_fitter.physics.derivatives")
+    matrix = np.array([[[1j, 2], [3, 4]], [[2e-80, 1j], [5j, 3]]])
+    tangent = np.broadcast_to(matrix[..., None], (2, 2, 2, 3)).copy()
+    calls = []
+    original = np.reciprocal
+
+    def reciprocal(values):
+        calls.append(values.shape)
+        return original(values)
+
+    monkeypatch.setattr(np, "reciprocal", reciprocal)
+    primal, derivative = module._normalize(matrix.copy(), tangent.copy())
+    assert calls == [(2,)]
+    np.testing.assert_array_equal(primal, matrix / np.array([4, 5])[:, None, None])
+    np.testing.assert_array_equal(derivative, tangent / np.array([4, 5])[:, None, None, None])
 
 
 def test_quadrature_jacobian_reuses_fine_tangent_values_for_order_selection() -> None:
