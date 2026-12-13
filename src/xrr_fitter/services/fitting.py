@@ -17,6 +17,7 @@ from time import sleep as _sleep
 from xrr_fitter.analysis import sld_bands as _bands
 from xrr_fitter.analysis.automatic import assess_automatic_quality
 from xrr_fitter.analysis.bootstrap_generation import poll_cancelled
+from xrr_fitter.analysis.count_sensitivity import requires_count_recovery
 from xrr_fitter.analysis.joint import analyze_joint_ensemble, analyze_joint_point
 from xrr_fitter.analysis.joint_bootstrap import bootstrap_joint_local
 from xrr_fitter.analysis.mcmc import (
@@ -32,6 +33,13 @@ from xrr_fitter.analysis.roughness_profiles import JointRoughnessCoordinate, fix
 from xrr_fitter.evaluation import cached_least_squares_callbacks, values_by_name
 from xrr_fitter.fit.automatic import (
     continue_local_search,
+)
+from xrr_fitter.fit.count_refinement import (
+    refine_count_search,
+    supports_count_refinement,
+)
+from xrr_fitter.fit.count_refinement import (
+    restore_count_weights as _restore_count_weights,
 )
 from xrr_fitter.fit.diagnostic_refit import refit_diagnostic_joint, refit_diagnostic_single
 from xrr_fitter.fit.initialization import structure_evidence
@@ -70,6 +78,7 @@ from xrr_fitter.fit.pipeline import (
 )
 from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
+from xrr_fitter.model.automation import AutomaticRole
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.joint_bootstrap_provenance import joint_bootstrap_owner_sha256
@@ -398,19 +407,29 @@ def effective_parameter_definitions(definitions, settings):
     return apply_parameter_settings(tuple(definitions), tuple(settings))
 
 
+def _count_recovery(prepared, search, result, reasons, *, cancelled):
+    problem = prepared.problem
+    if prepared.updated_dataset.automation.role != AutomaticRole.SINGLE or not supports_count_refinement(problem):
+        return None
+    if not requires_count_recovery(problem, search.best_candidate, result.uncertainty, reasons):
+        return None
+    return refine_count_search(problem, search, cancelled=cancelled)
+
+
 def _compile_dataset(
     project: XrrProject,
     dataset_id: str,
     *,
     master_seed: int,
 ) -> PreparedDatasetFit:
-    return _base._compile_dataset(
+    prepared = _base._compile_dataset(
         project,
         dataset_id,
         master_seed=master_seed,
         compile_fit_problem=compile_fit_problem,
         structure_evidence=structure_evidence,
     )
+    return replace(prepared, problem=_restore_count_weights(prepared.problem, prepared.updated_dataset))
 
 
 def prepare_dataset_fit(
@@ -419,13 +438,7 @@ def prepare_dataset_fit(
     seed: int,
 ) -> PreparedDatasetFit:
     """Parse and compile one dataset against its persisted source identity."""
-    return _base.prepare_dataset_fit(
-        project,
-        dataset_id,
-        seed,
-        compile_fit_problem=compile_fit_problem,
-        structure_evidence=structure_evidence,
-    )
+    return _compile_dataset(project, dataset_id, master_seed=seed)
 
 
 def validate_project_bootstrap_ownership(project: XrrProject) -> None:
@@ -508,6 +521,7 @@ def fit_automatic_prepared_dataset(
         run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         automatic_profile_recovery=_automatic_profile_recovery,
+        count_recovery=_count_recovery,
         completed_search_checkpoint=completed_search_checkpoint,
     )
 

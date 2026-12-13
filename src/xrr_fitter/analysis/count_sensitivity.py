@@ -7,13 +7,14 @@ from scipy.optimize import lsq_linear
 
 from xrr_fitter.analysis.covariance import RANK_RTOL
 from xrr_fitter.analysis.derivatives import physical_parameter_jacobian
-from xrr_fitter.analysis.roughness_quality import NORMAL_95
+from xrr_fitter.analysis.roughness_quality import NORMAL_95, at_moving_cap
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
     _scale_prior_jacobian,
     _scale_prior_residual,
     evaluate_model,
     evaluate_model_jacobian,
+    roughness_dynamic_uppers,
 )
 from xrr_fitter.model.data import has_count_observations
 from xrr_fitter.model.fitting import FitEvaluationContext
@@ -112,3 +113,34 @@ def count_weighting_concerns(problem: FitEvaluationContext, best, report) -> tup
     except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
         return (f"analysis_failed:count_weighting:{type(error).__name__}: {error}",)
     return tuple(_sensitive_axes(best, covariance, shifts))
+
+
+def _hits_moving_cap(problem, best, report):
+    hits = {name for name in report.boundary_hits if name.endswith(".roughness_a")}
+    if not hits:
+        return False
+    caps = roughness_dynamic_uppers(problem, best.unit_vector)
+    values = {item.name: item.value for item in best.parameters}
+    fraction = problem.config.confidence.boundary_fraction
+    return any(
+        at_moving_cap(item, values[item.name], caps[item.name], fraction)
+        for item in problem.parameter_definitions
+        if item.name in hits and item.name in caps
+    )
+
+
+def _has_count_concern(reasons):
+    return any(reason.startswith("count weighting sensitive: ") for reason in reasons)
+
+
+def requires_count_recovery(problem, best, report, reasons):
+    """A moving cap can mask a count shift. Re-estimate once and require every gate again."""
+    sensitive = "count weighting sensitive: "
+    allowed = ("optimizer evaluation budget exhausted", "parameter boundary hit")
+    if not reasons or any(reason not in allowed and not reason.startswith(sensitive) for reason in reasons):
+        return False
+    if _has_count_concern(reasons):
+        return True
+    if "parameter boundary hit" in reasons and _hits_moving_cap(problem, best, report):
+        return True
+    return _has_count_concern(count_weighting_concerns(problem, best, report))

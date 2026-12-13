@@ -31,6 +31,21 @@ def test_interior_and_unobservable_columns_preserve_the_minimum_norm_solution(mo
     assert sensitivity._physical_shifts(problem, best) == pytest.approx({"x": 0.125, "y": 0.0})
 
 
+def test_an_active_moving_roughness_cap_can_trigger_a_count_refit(monkeypatch):
+    from tests.unit.fit.test_count_refinement import _problem
+
+    problem = _problem()
+    name = "backing.roughness_a"
+    best = SimpleNamespace(parameters=(SimpleNamespace(name=name, value=4.0),), unit_vector=np.array([0.5]))
+    report = SimpleNamespace(boundary_hits=(name,), covariance_evidence=None, parameter_members=None)
+    reasons = ("parameter boundary hit",)
+    monkeypatch.setattr(sensitivity, "roughness_dynamic_uppers", lambda *args: {name: 4.0})
+    assert sensitivity.requires_count_recovery(problem, best, report, reasons)
+    assert not sensitivity.requires_count_recovery(problem, best, report, (*reasons, "systematic residual"))
+    best.parameters[0].value = 0.0
+    assert not sensitivity.requires_count_recovery(problem, best, report, reasons)
+
+
 def test_active_bound_does_not_revive_a_discarded_singular_direction():
     # The weak difference between y and z is below the information rank cutoff.
     matrix = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 1.0], [0.0, 3e-7, -3e-7]])

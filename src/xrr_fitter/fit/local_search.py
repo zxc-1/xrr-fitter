@@ -143,6 +143,7 @@ def solve_local(
     cancelled: Callable[[], bool] | None = None,
     iteration_callback: Callable[[np.ndarray, int, int, float | None], None] | None = None,
     callback_interval: int = 10,
+    method: str = "trf",
 ) -> LocalSearchResult:
     """Optimize one compiled start using its exact analytic Jacobian.
 
@@ -185,7 +186,7 @@ def solve_local(
         bounds=(0.0, 1.0),
         loss=_least_squares_loss(problem),
         max_nfev=max_nfev,
-        method="trf",
+        method=method,
         x_scale="jac",
         # Irreducible Poisson misfit must not hide resolvable absolute Q/KL differences.
         ftol=None if problem.config.noise_model == "poisson" else 1e-10,

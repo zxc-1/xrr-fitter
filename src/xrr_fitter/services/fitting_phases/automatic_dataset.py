@@ -206,6 +206,7 @@ def fit_automatic_prepared_dataset(
     assess_automatic_quality: Callable,
     automatic_profile_recovery: Callable,
     completed_search_checkpoint: Callable[[FitEvaluationContext, FitSearchResult], FitCheckpoint],
+    count_recovery: Callable | None = None,
     task_runner_factory: Callable = OrderedTaskRunner,
 ) -> AutomaticPreparedResult:
     """Run the bounded automatic search, quality gates, and final report."""
@@ -254,4 +255,18 @@ def fit_automatic_prepared_dataset(
         fast_result, decision = _with_profiles(
             prepared, search, fast_result, decision, analyze, assess_automatic_quality
         )
+        if count_recovery is not None and not decision.passed:
+            revised = count_recovery(prepared, search, fast_result, decision.reasons, cancelled=cancelled)
+            if revised is not None:
+                problem, search = revised
+                prepared = _with_checkpoint(replace(prepared, problem=problem), search, completed_search_checkpoint)
+                fast_result = analyze(prepared, search)
+                fast_result, decision = _with_profiles(
+                    prepared,
+                    search,
+                    fast_result,
+                    assess_automatic_quality(problem, fast_result),
+                    analyze,
+                    assess_automatic_quality,
+                )
         return _completed_automatic_result(prepared, fast_result, decision, cancelled)
