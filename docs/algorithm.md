@@ -271,7 +271,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-14` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-16` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -279,6 +279,40 @@ otherwise qualified measurements from joint refinement or uniformity statistics.
 Background uses a `log1p` coordinate relative to the data's noise floor when its
 zero boundary is assessed. Correlation alone does not invalidate an identifiable
 covariance subspace.
+
+For independent robust-log fits and prefits with unmerged raw integer observations,
+the final quality check estimates the local response to inverse-intensity weighting.
+The linearized system uses the model derivative in intensity units, variance
+`max(model, floor) / normalization` and the existing scale prior. A shift must exceed
+both 1.96 reported standard errors and the resolution target (the larger of 1 Å
+and 2% for thickness, 0.003° for angle offset) to request review. The linear
+step stays within the compiled unit box. At an active bound, solve again within
+the box using bounded-variable least squares (BVLS) with the same rank cutoff
+on the scaled system. A failed solve requires review even if an isolated retry
+with locked material parameters converges. The linear estimate is never
+published as a fit. Roughness profiles keep
+the exact physical endpoints even when the optimum is a few ulps away.
+
+An independent automatic single fit may use one additional local refinement
+on evidence of count sensitivity or a roughness hit at a moving geometric cap.
+Only boundary and budget flags may accompany the sensitivity flag. Other
+blocking evidence prevents this step. All fitted observations must be unmerged
+nonnegative integers consistent with the normalization and have no declared
+intensity uncertainties. This heuristic gives no coverage guarantee.
+
+For each fitted point, let `m` be the mean normalized intensity of its adjacent
+fitted observations, excluding itself and using one neighbour at an endpoint.
+Multiply the original region weight by `(m + floor) ** 0.25` and rescale the
+weights to preserve their sum of squares. This interpolates geometrically between
+equal log precision and the square-root count precision factor. The robust-log
+loss, scale prior and quality thresholds stay fixed. Scores across the two
+weightings are not comparable. Each final E candidate uses only its own unspent
+local and restart evaluations, capped by `local_min_nfev`. If any start lacks
+budget the original review stands. Earlier candidates are rescored at their
+original coordinates. The final analysis, profiles and gates run again. The
+optimizer records identify the weighting on resume. Joint refinement retains its
+own weights and covariance. Projects and checkpoints from `-15` require that
+version of the application. Reimport the original observations for `-16`.
 
 A budget-limited winner is stable only when a separate converged final candidate
 agrees within `sqrt(machine epsilon)` in unit coordinates and relative objective.
