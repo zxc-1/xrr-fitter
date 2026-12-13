@@ -701,6 +701,26 @@ def test_isolated_group_expands_qualified_joint_checkpoints_to_input_order() -> 
     ]
 
 
+def test_locked_retry_cannot_clear_a_failed_free_count_diagnostic() -> None:
+    prepared, prefits, joint_results = _quality_isolated_group()
+    reason = "analysis_failed:count_weighting:FloatingPointError: bounded count sensitivity did not converge"
+    prefits = (*prefits[:2], replace(prefits[2], reason=reason))
+
+    def retry(item, **_kwargs):
+        return fitting.AutomaticPreparedResult(item, _fit_result(item, 0.7), True, None)
+
+    results = _fit_joint_group(
+        prepared,
+        prefits,
+        run_joint_fit=_stub_joint_searches,
+        analyze_joint_searches=_constant_joint_analysis(joint_results),
+        fit_automatic_prepared_dataset=retry,
+    )
+    assert not results[2].passed
+    assert reason in results[2].reason
+    assert all(item.passed for item in results[:2])
+
+
 def test_isolated_retry_review_combines_isolation_and_quality_reasons() -> None:
     prepared, prefits, joint_results = _quality_isolated_group()
 

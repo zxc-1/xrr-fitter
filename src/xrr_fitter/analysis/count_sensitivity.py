@@ -1,0 +1,114 @@
+"""First-order intensity-weighting sensitivity of an independent robust-log fit."""
+
+from __future__ import annotations
+
+import numpy as np
+from scipy.optimize import lsq_linear
+
+from xrr_fitter.analysis.covariance import RANK_RTOL
+from xrr_fitter.analysis.derivatives import physical_parameter_jacobian
+from xrr_fitter.analysis.roughness_quality import NORMAL_95
+from xrr_fitter.evaluation import (
+    EvaluationConstraintError,
+    _scale_prior_jacobian,
+    _scale_prior_residual,
+    evaluate_model,
+    evaluate_model_jacobian,
+)
+from xrr_fitter.model.data import has_count_observations
+from xrr_fitter.model.fitting import FitEvaluationContext
+
+
+def _linear_system(problem, best):
+    data = problem.data
+    unit = best.unit_vector
+    prediction = best.model_normalized[data.fit_mask]
+    # Undo d log10(R + floor) / dR. The variance proxy stops shrinking below
+    # the measured floor. The count scale retains the original scale-prior row.
+    weights = np.sqrt(data.normalization / np.maximum(prediction, data.r_floor))
+    residual_jacobian = evaluate_model_jacobian(problem, unit)
+    matrix = residual_jacobian * (weights * (prediction + data.r_floor) * np.log(10.0))[:, None]
+    target = weights * (data.intensity_normalized[data.fit_mask] - prediction)
+    if problem.scale_prior_center is not None:
+        prior = _scale_prior_residual(problem, evaluate_model(problem, unit, fit_only=True))
+        matrix = np.vstack((matrix, _scale_prior_jacobian(problem, unit)))
+        target = np.append(target, -prior)
+    return matrix, target
+
+
+def _bounded_step(matrix, target, scale, unit):
+    """Use the same identifiable residual directions inside the box and on its faces."""
+    scaled = matrix / scale
+    proposal, _, rank, _ = np.linalg.lstsq(scaled, target, rcond=np.sqrt(RANK_RTOL))
+    lower, upper = -unit * scale, (1.0 - unit) * scale
+    if np.all((lower <= proposal) & (proposal <= upper)):
+        return proposal / scale
+    if rank < min(scaled.shape):
+        # Remove weak directions from the bounded solve too. Otherwise an arbitrarily
+        # small slope along a discarded axis can send a correlated pair to its limits.
+        left, singular, right = np.linalg.svd(scaled, full_matrices=False)
+        scaled = singular[:rank, None] * right[:rank]
+        target = left[:, :rank].T @ target
+    return _solve_at_limits(scaled, target, lower, upper) / scale
+
+
+def _solve_at_limits(scaled, target, lower, upper):
+    # A vanishing roughness derivative can put a bound a few ulps from zero.
+    # Solve this linear subproblem by active sets so it cannot stall other axes.
+    solved = lsq_linear(scaled, target, bounds=(lower, upper), method="bvls", tol=1e-11)
+    if not solved.success or not np.all(np.isfinite(solved.x)):
+        raise FloatingPointError("bounded count sensitivity did not converge")
+    return solved.x
+
+
+def _normalized_step(matrix, target, unit):
+    scale = np.linalg.norm(matrix, axis=0)
+    scale[scale == 0.0] = 1.0
+    return _bounded_step(matrix, target, scale, unit)
+
+
+def _physical_shifts(problem, best):
+    with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
+        matrix, target = _linear_system(problem, best)
+        # The rank cutoff is on the information matrix, whose eigenvalues
+        # are squared singular values of the column-normalized Jacobian.
+        step = _normalized_step(matrix, target, best.unit_vector)
+        shifts = physical_parameter_jacobian(problem, best.unit_vector) @ step
+    if not np.all(np.isfinite(shifts)):
+        raise FloatingPointError("nonfinite count weighting sensitivity")
+    return {v.name: delta for v, delta in zip(problem.variables, shifts, strict=True)}
+
+
+def _resolution(name, value):
+    """Require a practically meaningful shift as well as a statistical discrepancy."""
+    if name.endswith(".thickness_a"):
+        return max(1.0, 0.02 * abs(value))
+    if name == "instrument.angle_offset_deg":
+        return 0.003
+    return None
+
+
+def _sensitive_axes(best, covariance, shifts):
+    values = {item.name: item.value for item in best.parameters}
+    for name, variance in zip(covariance.names, np.diag(covariance.matrix), strict=True):
+        if name not in shifts or not np.isfinite(variance):
+            continue
+        tolerance = _resolution(name, values[name])
+        if tolerance is not None and abs(shifts[name]) > max(tolerance, NORMAL_95 * np.sqrt(variance)):
+            yield "count weighting sensitive: " + name
+
+
+def count_weighting_concerns(problem: FitEvaluationContext, best, report) -> tuple[str, ...]:
+    """Screen single fits and prefits, never compare local shifts to pooled errors."""
+    if report.parameter_members is not None or not isinstance(problem, FitEvaluationContext):
+        return ()
+    if problem.config.noise_model != "robust_log":
+        return ()
+    covariance = report.covariance_evidence
+    if covariance is None or covariance.matrix is None or not has_count_observations(problem.data):
+        return ()
+    try:
+        shifts = _physical_shifts(problem, best)
+    except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
+        return (f"analysis_failed:count_weighting:{type(error).__name__}: {error}",)
+    return tuple(_sensitive_axes(best, covariance, shifts))

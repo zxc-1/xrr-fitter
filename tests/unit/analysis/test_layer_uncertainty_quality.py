@@ -5,19 +5,98 @@ sigma 23 Å) passed at 13.4 Å with no reported uncertainty at all. A result is 
 usable when each free layer parameter carries an interval the evidence supports.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from tests.unit.analysis.covariance_cases import scale_problem
 from tests.unit.analysis.test_automatic_quality import _problem, _result
 
 from xrr_fitter.analysis.automatic import assess_automatic_quality
+from xrr_fitter.evaluation import encode_physical_vector, evaluate_model
+from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.analysis import ParameterProfile
 from xrr_fitter.model.inference import CovarianceEvidence
-from xrr_fitter.model.parameters import ParameterReference
+from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting
+from xrr_fitter.model.result_messages import automatic_reason_text
 
 OXIDE = "component.1.thickness_a"
 REASON = "unresolved parameter uncertainty: " + OXIDE
+
+
+def _count_case(axis, center, delta, sigma):
+    base = scale_problem()
+    settings = tuple(
+        ParameterSetting(
+            item.name, item.initial, item.lower, item.upper, freedom=ParameterFreedom.from_locked(item.name != axis)
+        )
+        for item in base.parameter_definitions
+    )
+    problem = compile_fit_problem(base.data, base.structure, base.instrument, base.config, settings)
+    unit = encode_physical_vector(problem, {axis: center})
+    shifted = encode_physical_vector(problem, {axis: center + delta})
+    fitted = evaluate_model(problem, unit).model_normalized
+    counts = np.rint(1e8 * evaluate_model(problem, shifted).model_normalized)
+    data = replace(
+        problem.data,
+        normalization=1e8,
+        intensity_raw=counts,
+        intensity_normalized=counts / 1e8,
+        intensity_sigma_normalized=None,
+        intensity_sigma_raw=None,
+    )
+    result = _result()
+    result.best_candidate.parameters = (SimpleNamespace(name=axis, value=center),)
+    result.best_candidate.unit_vector = unit
+    result.best_candidate.model_normalized = fitted
+    result.uncertainty.covariance_evidence = CovarianceEvidence(
+        (axis,), np.array([[sigma**2]]), "robust_sandwich_iid", 1
+    )
+    return replace(problem, data=data), result
+
+
+@pytest.mark.parametrize(
+    "axis, center, delta, sigma",
+    [("component.0.thickness_a", 30.0, 1.5, 0.2), ("instrument.angle_offset_deg", 0.0, 0.004, 0.0005)],
+)
+def test_count_sensitive_solution_requires_review_without_moving_fit(axis, center, delta, sigma):
+    problem, result = _count_case(axis, center, delta, sigma)
+    before = result.best_candidate.unit_vector.copy()
+    decision = assess_automatic_quality(problem, result)
+    assert not decision.passed
+    assert decision.reasons == ("count weighting sensitive: " + axis,)
+    assert axis in automatic_reason_text(decision.reasons[0])
+    assert "计数" in automatic_reason_text(decision.reasons[0])
+    assert not decision.search_upgrade and not decision.profile_names
+    np.testing.assert_array_equal(result.best_candidate.unit_vector, before)
+
+
+@pytest.mark.parametrize("delta, sigma", [(0.0, 0.2), (0.4, 0.01), (1.5, 1.0)])
+def test_count_check_requires_both_resolution_and_covariance_disagreement(delta, sigma):
+    assert assess_automatic_quality(*_count_case("component.0.thickness_a", 30.0, delta, sigma)).passed
+
+
+@pytest.mark.parametrize("variant", ["fractional", "merged", "poisson", "masked", "normalization"])
+def test_count_check_does_not_infer_noise_mode_or_use_excluded_observations(variant):
+    problem, result = _count_case("component.0.thickness_a", 30.0, 1.5, 0.2)
+    data = problem.data
+    if variant == "poisson":
+        problem = replace(problem, config=replace(problem.config, noise_model="poisson"))
+    elif variant == "merged":
+        groups = data.source_row_groups
+        data = replace(data, source_row_groups=((0, 1), *groups[1:]))
+    elif variant == "normalization":
+        data = replace(data, normalization=1e7)
+    elif variant == "masked":
+        mask = data.fit_mask.copy()
+        mask[0] = False
+        counts = np.rint(result.best_candidate.model_normalized * data.normalization)
+        counts[0] = 1e10
+        data = replace(data, fit_mask=mask, intensity_raw=counts, intensity_normalized=counts / data.normalization)
+    else:
+        data = replace(data, intensity_raw=data.intensity_raw + 0.5)
+    assert assess_automatic_quality(replace(problem, data=data), result).passed
 
 
 def _oxide_case(value=13.4, sigma=None, profile=None, *, lower=2.0, upper=50.0):

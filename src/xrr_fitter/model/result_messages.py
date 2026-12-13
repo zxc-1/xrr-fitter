@@ -41,6 +41,7 @@ AUTOMATIC_REASON_LABELS = {
 }
 
 AUTOMATIC_REASON_PREFIXES = {
+    "count weighting sensitive: ": "参数对计数权重敏感，需复核：",
     "analysis_failed:": "分析失败：",
     "unresolved roughness profile: ": "粗糙度剖面尚未解决：",
     "unresolved parameter uncertainty: ": "层参数缺少数据支撑的不确定度区间：",

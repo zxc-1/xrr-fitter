@@ -186,11 +186,14 @@ def _isolated_retry_result(
             False,
             reason,
         )
-    if result.passed:
+    # Locking material parameters changes the directions available to the count
+    # diagnostic. A successful constrained retry cannot certify a failed free check.
+    if result.passed and "analysis_failed:count_weighting:" not in isolation_reason:
         return result
     reasons = tuple(dict.fromkeys((isolation_reason, result.reason)))
     return replace(
         result,
+        passed=False,
         reason="; ".join(reason for reason in reasons if reason),
     )
 

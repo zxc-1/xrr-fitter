@@ -9,6 +9,7 @@ import numpy as np
 from xrr_fitter.analysis.bootstrap_samples import bootstrap_failure_blocks
 from xrr_fitter.analysis.boundaries import ZERO_NUISANCE_NAMES, advisory_boundary_hits
 from xrr_fitter.analysis.classification import converged_numerical_witness
+from xrr_fitter.analysis.count_sensitivity import count_weighting_concerns
 from xrr_fitter.analysis.profile_paths import measured_profile_side, profile_support_interval
 from xrr_fitter.analysis.roughness_quality import (
     NORMAL_95,
@@ -406,6 +407,8 @@ def assess_automatic_quality(
     budget_exhausted = _unstable_budget_limit(result)
     if budget_exhausted:
         reasons.append("optimizer evaluation budget exhausted")
+    if not reasons:
+        reasons.extend(count_weighting_concerns(problem, best, report))
     return AutomaticQualityDecision(
         not reasons,
         _search_upgrade(evidence, budget_exhausted),
