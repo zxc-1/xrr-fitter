@@ -22,6 +22,7 @@ AUTOMATIC_REASON_LABELS = {
     "parameter boundary hit": "层参数触及边界",
     "strong parameter correlation": "存在未消解的参数强相关",
     "systematic residual": "检出系统性残差",
+    "residual_autocorrelation": "检出残差自相关",
     "physical diagnostic": "物理模型诊断未通过",
     "residual diagnostics unavailable": "残差诊断不可用",
     "bootstrap failure rate exceeds 20%": "Bootstrap 失败率超过 20%",

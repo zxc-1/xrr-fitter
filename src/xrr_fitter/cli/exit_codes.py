@@ -34,17 +34,35 @@ def cancelled_exit_code() -> int:
     return NOT_CONVERGED
 
 
+def unpublished_automatic_issues(result: api.ProjectFitResult) -> tuple[api.DatasetProject, ...]:
+    """The CLI fits the whole project, but retries omit terminal failures."""
+    published = {item.dataset_id for item in result.datasets}
+    return tuple(
+        item
+        for item in result.updated_project.datasets
+        if item.dataset_id not in published
+        and item.automation.role is not api.AutomaticRole.MANUAL
+        and item.automation.status is not api.AutomaticStatus.PASSED
+    )
+
+
+def _automatic_exit_code(result: api.ProjectFitResult) -> int:
+    statuses = {item.dataset_id: item.automation.status for item in result.updated_project.datasets}
+    if any(statuses.get(item.dataset_id) is not api.AutomaticStatus.PASSED for item in result.datasets):
+        return NOT_CONVERGED
+    return NOT_CONVERGED if unpublished_automatic_issues(result) else SUCCESS
+
+
 def fit_exit_code(result: api.ProjectFitResult) -> int:
     """Derive the process exit code from a published project fit result."""
     if result.cancelled:
         return cancelled_exit_code()
+    if not result.datasets:
+        return NOT_CONVERGED
     if result.mode == "automatic":
-        datasets = {item.dataset_id: item for item in result.updated_project.datasets}
-        passed = bool(result.datasets) and all(
-            item.dataset_id in datasets and datasets[item.dataset_id].automation.status is api.AutomaticStatus.PASSED
-            for item in result.datasets
-        )
-        return SUCCESS if passed else NOT_CONVERGED
+        return _automatic_exit_code(result)
+    if any(item.residual_review_reasons for item in result.datasets):
+        return NOT_CONVERGED
     return worst_exit_code(item.fit_result.confidence for item in result.datasets)
 
 

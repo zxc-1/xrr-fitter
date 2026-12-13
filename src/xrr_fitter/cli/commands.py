@@ -105,7 +105,14 @@ def _fit_summary(result, item):
 
 
 def _print_fit_summaries(result, *, as_json):
+    if result.mode == "automatic":
+        for dataset in exit_codes.unpublished_automatic_issues(result):
+            state = dataset.automation
+            reason = f"（{state.reason_text}）" if state.reason_text else ""
+            print(f"{dataset.dataset_id}: 本次未发布，当前状态为{state.status_label}{reason}", file=sys.stderr)
     for item in result.datasets:
+        if result.mode != "automatic" and (message := item.residual_review_message):
+            print(f"{item.dataset_id}: {message}", file=sys.stderr)
         summary = _fit_summary(result, item)
         if as_json:
             print(json.dumps(summary, ensure_ascii=False, allow_nan=False), flush=True)
