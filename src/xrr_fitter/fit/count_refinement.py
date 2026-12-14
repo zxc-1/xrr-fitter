@@ -44,13 +44,25 @@ def _already_refined(search):
 
 
 def restore_count_weights(problem, dataset):
-    """Rebuild the saved objective from a fresh compilation and structured optimizer records."""
-    if dataset.automation.role != AutomaticRole.SINGLE:
+    """Rebuild the saved objective from optimizer records or a joint projection."""
+    if dataset.automation.role not in (AutomaticRole.SINGLE, AutomaticRole.JOINT):
         return problem
     source = dataset.checkpoint if dataset.checkpoint is not None else dataset.last_valid_result
-    if source is None or not _already_refined(source):
+    if source is None:
         return problem
-    return count_precision_problem(problem)
+    if _already_refined(source):
+        return count_precision_problem(problem)
+    if dataset.checkpoint is not None or dataset.automation.role != AutomaticRole.JOINT:
+        return problem
+    # Joint projection replaces independent optimizer lineages. Only accept a
+    # weighting that can be reconstructed exactly from this member's data.
+    if np.array_equal(problem.weights, source.region_weights):
+        return problem
+    if supports_count_refinement(problem):
+        revised = count_precision_problem(problem)
+        if np.array_equal(revised.weights, source.region_weights):
+            return revised
+    raise ValueError("joint result weights do not match the reconstructed objective")
 
 
 def count_precision_problem(problem):

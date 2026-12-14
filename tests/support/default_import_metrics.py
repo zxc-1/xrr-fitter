@@ -208,7 +208,12 @@ def _acceptance(record, problem, result, case, acquisition, dataset_id):
     rows = recovery_measurements(problem, best, case, acquisition)
     sigmas = truth_sigmas(problem, record["truth"])
     profiles = () if result.uncertainty is None else result.uncertainty.profiles
-    rows = [weak_interval_measurement(row, sigmas.get(row["name"]), profiles) for row in rows]
+    rows = [
+        weak_interval_measurement(
+            row, sigmas.get(row["name"]), profiles, report=result.uncertainty, dataset_id=dataset_id
+        )
+        for row in rows
+    ]
     dynamic_uppers = roughness_dynamic_uppers(problem, best.unit_vector)
     rows = [
         weak_covariance_measurement(

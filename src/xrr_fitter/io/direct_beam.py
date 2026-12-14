@@ -10,10 +10,9 @@ points, a trough, and then the footprint rise.
 The search only looks at points with qz below ``SUBCRITICAL_QZ_A_INV``, under the
 total-reflection edge of any dense film. There the specular part is a background
 plus a footprint rise that saturates at an unknown spill angle, so a Gaussian beam
-on top of that two-segment line is a complete local model, and a falling stretch
-can never be a critical edge in disguise. A beam is accepted only when the
-Gaussian is significant at the 5σ discovery level of an F test against the
-beam-free model; its share of the fitted intensity then decides which leading
+on top of that two-segment line is the local alternative. A beam must pass
+a search-adjusted test at a nominal 5σ threshold before its refined width
+and share of the fitted intensity decide which leading
 points the import leaves out of the default fit mask.
 
 The physics above is that of a raw, footprint-limited scan. A curve that has been
@@ -26,7 +25,7 @@ therefore named in the import warning and can be undone in the fit mask.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import sqrt
+from math import ceil, sqrt
 
 import numpy as np
 
@@ -45,9 +44,6 @@ SUBCRITICAL_QZ_A_INV = 0.015
 # knee. Two further points leave the F statistic two residual degrees of freedom.
 FULL_PARAMETERS = 6
 MINIMUM_POINTS = FULL_PARAMETERS + 2
-# The test charges the three beam parameters as four numerator degrees of freedom:
-# that keeps a closed-form F tail and only makes the test more conservative.
-NUMERATOR_DEGREES = 4
 # The rise after the trough, and the beam-free part of it, each need points of
 # their own rather than one or two readings.
 MINIMUM_RISE_POINTS = 3
@@ -158,9 +154,18 @@ def _knees(window: _Window) -> np.ndarray:
     return np.append(candidates, np.inf)
 
 
-def _beam_free_rss(window: _Window, knees: np.ndarray) -> float:
+def _beam_free_rss(window: _Window) -> float:
+    """Envelope of all possible spill knees, independent of the selected trough.
+
+    A clipped line with its knee between adjacent samples is a linear
+    combination of the two adjacent clipped lines. Allow both coefficients
+    to vary freely, including a straight rise at the final knot.
+    """
     ones = np.ones_like(window.x)
-    return min(_solve(np.column_stack((ones, np.minimum(window.x, knee))), window)[1] for knee in knees)
+    return min(
+        _solve(np.column_stack((ones, np.minimum(window.x, left), np.minimum(window.x, right))), window)[1]
+        for left, right in zip(window.x[:-1], window.x[1:], strict=True)
+    )
 
 
 def _batched(window: _Window, footprint: np.ndarray, gaussians: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -211,25 +216,35 @@ def _refined(window: _Window, fit: _Fit, widths: np.ndarray, index: int) -> _Fit
     return refined if refined.rss < fit.rss else fit
 
 
-def _beam_fit(window: _Window, knees: np.ndarray) -> _Fit | None:
+def _beam_fit(window: _Window, knees: np.ndarray) -> tuple[_Fit, float] | None:
     widths = np.geomspace(0.25 * window.spacing, float(window.x[-1]), WIDTH_GRID)
     found = _grid_fit(window, knees, widths)
     if found is None:
         return None
     fit, index = found
-    return _refined(window, fit, widths, index)
+    # The continuous width is only for estimating the mask, never for discovery.
+    p_value = _search_probability(window, fit.rss)
+    return _refined(window, fit, widths, index), p_value
 
 
-def _p_value(beam_free_rss: float, beam_rss: float, points: int) -> float:
-    """Upper tail of F(4, ν) at the observed improvement, in closed form."""
-    if beam_rss <= 0.0:
-        return 0.0
-    degrees = points - FULL_PARAMETERS
-    statistic = (beam_free_rss - beam_rss) / NUMERATOR_DEGREES / (beam_rss / degrees)
-    if statistic <= 0.0:
+def _search_probability(window: _Window, grid_rss: float) -> float:
+    """Bonferroni bound under independent Gaussian errors with fixed relative precision.
+
+    For the true knee interval the null has at most three columns. Adding
+    a fixed grid Gaussian and a different clipped rise adds at most two.
+    The joint five-column fit cannot have higher RSS than the grid fit,
+    and the best null RSS cannot exceed the true interval's RSS. Thus the
+    F(2, n-5) tail for their ratio is conservative. Count every possible
+    centre and knee before the data-dependent peak/trough restrictions.
+    Precision inferred from observed counts makes the bound approximate.
+    """
+    null_rss = _beam_free_rss(window)
+    if null_rss <= 0.0 or grid_rss >= null_rss:
         return 1.0
-    z = degrees / (degrees + NUMERATOR_DEGREES * statistic)
-    return float(z ** (0.5 * degrees) * (1.0 + 0.5 * degrees * (1.0 - z)))
+    centers = 1 + ceil((np.ptp(window.x) / window.spacing + 2.0) / CENTER_STEP)
+    trials = centers * WIDTH_GRID * (window.x.size + 1)
+    tail = (grid_rss / null_rss) ** (0.5 * (window.x.size - 5))
+    return min(1.0, float(trials * tail))
 
 
 def _beam(window: _Window, fit: _Fit) -> np.ndarray:
@@ -292,10 +307,10 @@ def detect_direct_beam(
     if window is None:
         return None
     knees = _knees(window)
-    fit = _beam_fit(window, knees)
-    if fit is None:
+    found = _beam_fit(window, knees)
+    if found is None:
         return None
-    p_value = _p_value(_beam_free_rss(window, knees), fit.rss, window.x.size)
+    fit, p_value = found
     cut = _cut(window, fit) if _accepted(window, fit, p_value) else None
     if cut is None:
         return None
@@ -308,7 +323,7 @@ def direct_beam_warning(beam: DirectBeam, removed_two_theta_deg: np.ndarray) -> 
     """Describe the detection and the import's own default mask decision."""
     found = (
         f"检测到 2θ≈{beam.center_deg:.3f}° 处的直射束尖峰（高斯宽度 σ={beam.width_deg:.4f}°，"
-        f"峰值≈{beam.peak_intensity:.3g}，显著性 p={beam.p_value:.1e}）"
+        f"峰值≈{beam.peak_intensity:.3g}，搜索校正后估计 p={beam.p_value:.1e}）"
     )
     if removed_two_theta_deg.size == 0:
         return f"{DIRECT_BEAM_DETECTED}: {found}；有效点上直射束占计数都不超过 0.1%，拟合掩码未改动。"

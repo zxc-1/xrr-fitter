@@ -115,13 +115,14 @@ def _unlocked_joint_prepared(
         best = prefit.fit_result.best_candidate
         if best is None or not best.valid:
             raise ValueError(f"joint prefit candidate is invalid: {item.dataset_id}")
-        values.append(
-            _recompiled_automatic_prepared(
-                _automatic_role_prepared(item, AutomaticRole.JOINT, None),
-                item.updated_dataset.parameter_settings,
-                compile_fit_problem=compile_fit_problem,
-            )
+        unlocked = _recompiled_automatic_prepared(
+            _automatic_role_prepared(item, AutomaticRole.JOINT, None),
+            item.updated_dataset.parameter_settings,
+            compile_fit_problem=compile_fit_problem,
         )
+        # The conflict check compares each member with its prefit on the same objective.
+        problem = replace(unlocked.problem, weights=prefit.prepared.problem.weights)
+        values.append(replace(unlocked, problem=problem))
     return tuple(values)
 
 

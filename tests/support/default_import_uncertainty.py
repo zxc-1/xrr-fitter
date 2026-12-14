@@ -45,11 +45,17 @@ def demonstrated_weak(truth_sigma, tolerance):
     return truth_sigma is not None and NORMAL_95 * truth_sigma > tolerance
 
 
-def weak_interval_measurement(row, truth_sigma, profiles):
+def weak_interval_measurement(row, truth_sigma, profiles, *, report=None, dataset_id=None):
     """Only a demonstrated weak parameter may replace point accuracy by support coverage."""
     if row["passed"] or not demonstrated_weak(truth_sigma, row["tolerance"]):
         return row
-    profile, bounds = _reported_support(row["name"], profiles)
+    name = row["name"]
+    if report is not None and report.parameter_members is not None:
+        axis = _member_axis(report, name, dataset_id)
+        if axis is None:
+            return row
+        name = report.correlation_names[axis]
+    profile, bounds = _reported_support(name, profiles)
     if bounds is None:
         return row
     return row | {
@@ -104,6 +110,11 @@ def _covariance_parameter_index(report, name, dataset_id):
     if report.parameter_members is None:
         names = report.covariance_evidence.names
         return names.index(name) if name in names else None
+    return _member_axis(report, name, dataset_id)
+
+
+def _member_axis(report, name, dataset_id):
+    """Resolve a local parameter by ownership, even without a covariance matrix."""
     return next(
         (
             index

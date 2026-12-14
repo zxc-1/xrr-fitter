@@ -131,6 +131,20 @@ def _with_density_setting(prepared, declaration):
     )
 
 
+def test_joint_consensus_retains_each_prefit_objective() -> None:
+    left, right = _sample(0, "left", 0.85), _sample(1, "right", 0.86)
+    weights = np.array(left.problem.weights, copy=True)
+    weights[left.problem.data.fit_mask] *= np.linspace(0.7, 1.3, left.problem.data.fit_mask.sum())
+    left = replace(left, problem=replace(left.problem, weights=weights))
+    prepared = (left, right)
+    prefits = tuple(_prefit(item, 80) for item in prepared)
+    rules = automatic_sharing_rules(prepared, GROUP, share_roughness=False)
+    joint = _unlocked_joint_prepared(prepared, prefits, rules, compile_fit_problem=compile_fit_problem)
+
+    for prior, revised in zip(prepared, joint, strict=True):
+        np.testing.assert_array_equal(prior.problem.weights, revised.problem.weights)
+
+
 def test_joint_consensus_keeps_explicit_range_only_declaration() -> None:
     declaration = ParameterSetting(DENSITY, 0.9, 0.7, 1.02, freedom=ParameterFreedom.RANGE_ONLY)
     left = _with_density_setting(_sample(0, "left", 0.85), declaration)

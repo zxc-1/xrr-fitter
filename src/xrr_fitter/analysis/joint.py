@@ -353,7 +353,9 @@ def analyze_joint_point(
         derived = derived_joint_boundary_hits(names, problems, scatter_maps, layout[0], layout[1])
         active = set(hits).union(derived)
         hits = tuple(name for name in names if name in active)
-        covariance = joint_covariance(names, hits, problems, layout, evidence)
+        covariance = joint_covariance(
+            names, hits, problems, layout, evidence, scatter_maps=scatter_maps, derived_hits=derived
+        )
     except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
         method = covariance_method(tuple(problem.config.noise_model for problem in problems))
         covariance = CovarianceEvidence(names, None, method, 0, (), f"{type(error).__name__}:{error}")

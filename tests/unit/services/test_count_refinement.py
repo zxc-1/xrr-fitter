@@ -18,7 +18,9 @@ def _prepared(problem, role=AutomaticRole.SINGLE, checkpoint=None):
     return SimpleNamespace(problem=problem, updated_dataset=dataset)
 
 
-@pytest.mark.parametrize("role", [AutomaticRole.JOINT, AutomaticRole.MANUAL, AutomaticRole.SINGLE])
+@pytest.mark.parametrize(
+    "role", [AutomaticRole.JOINT, AutomaticRole.MANUAL, AutomaticRole.SINGLE, AutomaticRole.ISOLATED_RETRY]
+)
 def test_count_recovery_scope_and_blocking_evidence(role):
     problem = _problem()
     prepared = _prepared(problem, role)
@@ -26,7 +28,12 @@ def test_count_recovery_scope_and_blocking_evidence(role):
     result = SimpleNamespace(uncertainty=None)
     reasons = ("count weighting sensitive: component.0.thickness_a",)
     refit = fitting._count_recovery(prepared, search, result, reasons, cancelled=None)
-    assert (refit is not None) == (role == AutomaticRole.SINGLE)
+    assert (refit is not None) == (role in (AutomaticRole.SINGLE, AutomaticRole.JOINT))
+    if role == AutomaticRole.JOINT:
+        revised, recovered = refit
+        checkpoint = completed_search_checkpoint(revised, recovered)
+        resumed = fitting._restore_count_weights(problem, _prepared(problem, role, checkpoint).updated_dataset)
+        np.testing.assert_array_equal(resumed.weights, revised.weights)
     for other in ("systematic residual", "distinct_equivalent_clusters", "analysis_failed:covariance"):
         assert fitting._count_recovery(prepared, search, result, (*reasons, other), cancelled=None) is None
 
@@ -55,6 +62,19 @@ def test_resume_uses_optimizer_evidence_not_translated_warnings():
     assert fitting._restore_count_weights(problem, manual) is problem
     result_only.last_valid_result = replace(_search(problem), warnings=(COUNT_REFINEMENT,))
     assert fitting._restore_count_weights(problem, result_only) is problem
+
+
+def test_projected_joint_result_recovers_only_reproducible_count_weights():
+    problem = _problem()
+    revised, _ = refine_count_search(problem, _search(problem))
+    dataset = _prepared(problem, AutomaticRole.JOINT).updated_dataset
+    # Joint projection replaces all independent optimizer lineages.
+    dataset.last_valid_result = _search(revised)
+    restored = fitting._restore_count_weights(problem, dataset)
+    np.testing.assert_array_equal(restored.weights, revised.weights)
+    dataset.last_valid_result = replace(dataset.last_valid_result, region_weights=2 * revised.weights)
+    with pytest.raises(ValueError, match="joint.*weights"):
+        fitting._restore_count_weights(problem, dataset)
 
 
 def test_refit_is_never_requested_for_an_incompatible_data_source():

@@ -71,7 +71,11 @@ def test_bilayer_pool_contains_individual_layer_and_sum_hypotheses(tmp_path):
 
 @pytest.mark.parametrize(
     "acquisition",
-    [Acquisition(incident_counts=1e6, data_seed=8), Acquisition(points=1000, maximum_theta_deg=2.0, data_seed=9)],
+    [
+        Acquisition(incident_counts=1e6, data_seed=8),
+        Acquisition(points=1000, maximum_theta_deg=2.0, data_seed=9),
+        Acquisition(data_seed=16, master_seed=2027),
+    ],
 )
 def test_refraction_corrected_bilayer_starts_include_thin_neighbor(tmp_path, acquisition):
     case = next(item for item in DEVELOPMENT_CASES if item.identifier == "C1")

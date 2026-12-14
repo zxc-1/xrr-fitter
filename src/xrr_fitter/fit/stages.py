@@ -266,7 +266,7 @@ def _unique_feature_ids(starts: tuple[CandidateStart, ...]) -> tuple[str, ...]:
 def _ensure_two_starts(starts: tuple[CandidateStart, ...]) -> tuple[CandidateStart, ...]:
     if not starts:
         raise ValueError("stage A produced no valid fitting candidates")
-    unique = {}
+    unique: dict[tuple[tuple[str, float], ...], CandidateStart] = {}
     for start in starts:
         unique.setdefault(start.values, start)
     return tuple(unique.values())[:2]
@@ -397,13 +397,13 @@ def _screen_stage_a(
         accepted = reviewed
         screen = replace(screen, warnings=screen.warnings + ("stage_a_expanded_geometry_after_screen_rejection",))
     feasible = tuple(item for item in expanded if item[1].valid)
-    distinct = {}
+    distinct: dict[tuple[tuple[str, float], ...], tuple[CandidateStart, FitCandidate]] = {}
     for start, candidate in (*accepted, *feasible):
         distinct.setdefault(start.values, (start, candidate))
     return tuple(distinct.values()), screen, screen_accepted_count, expanded
 
 
-def _expanded_feature_review(problem):
+def _expanded_feature_review(problem: FitEvaluationContext) -> tuple[tuple[CandidateStart, FitCandidate], ...]:
     baseline = {item.name: item.initial for item in problem.parameter_definitions}
     expanded = []
     for index, unit in enumerate(thickness_feature_starts(problem, baseline)):
@@ -417,7 +417,9 @@ def _expanded_feature_review(problem):
     return tuple(expanded)
 
 
-def _feature_review_evidence(problem, expanded):
+def _feature_review_evidence(
+    problem: FitEvaluationContext, expanded: tuple[tuple[CandidateStart, FitCandidate], ...]
+) -> SearchEvidence:
     identifiers = tuple(candidate.candidate_id for _start, candidate in expanded)
     costs = tuple(candidate.objective for _start, candidate in expanded)
     review = GridReview(
@@ -428,7 +430,11 @@ def _feature_review_evidence(problem, expanded):
     return SearchEvidence("observed-thickness-modes", problem.config.master_seed, (review,), (), status)
 
 
-def _select_stage_a_starts(scored, curves, expanded):
+def _select_stage_a_starts(
+    scored: tuple[tuple[float, CandidateStart], ...],
+    curves: dict[CandidateStart, np.ndarray],
+    expanded: tuple[tuple[CandidateStart, FitCandidate], ...],
+) -> tuple[CandidateStart, ...]:
     ranked = select_full_search_candidates(scored, curves, limit=8)
     # A wrong starting material can give a strong observed fringe basin a poor
     # initial cost. Protect that measured geometry until the material is free.
@@ -1215,7 +1221,9 @@ def _run_stage_e_locals(
 #
 # Stage e seed
 #
-def _stage_e_restart_starts(problem, setup, winner, seed):
+def _stage_e_restart_starts(
+    problem: FitEvaluationContext, setup: _StageESetup, winner: FitCandidate, seed: int
+) -> tuple[np.ndarray, ...]:
     values = _candidate_values(winner)
     starts = bounded_perturbations(encode_physical_vector(setup.full_problem, values), 2, seed=seed)
     interface = native_interface_start(

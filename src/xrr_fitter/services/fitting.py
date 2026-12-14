@@ -409,7 +409,9 @@ def effective_parameter_definitions(definitions, settings):
 
 def _count_recovery(prepared, search, result, reasons, *, cancelled):
     problem = prepared.problem
-    if prepared.updated_dataset.automation.role != AutomaticRole.SINGLE or not supports_count_refinement(problem):
+    if prepared.updated_dataset.automation.role not in (AutomaticRole.SINGLE, AutomaticRole.JOINT):
+        return None
+    if not supports_count_refinement(problem):
         return None
     if not requires_count_recovery(problem, search.best_candidate, result.uncertainty, reasons):
         return None

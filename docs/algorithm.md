@@ -249,7 +249,8 @@ spectral peaks must pass the existing structure-evidence threshold. Each peak
 is bracketed by half a Fourier bin, `π / (qmax - qmin)`, giving at most nine
 additional launches. For a bilayer, two of those slots can pair the strongest
 refraction-corrected mode of one film with a neighbor one Fourier bin thick.
-The mode must agree with an observed peak within that resolution. Both orders
+The observed peak must lie within one bin of the range between the high-q
+limit and the mid-band apparent thickness `d q / sqrt(q² - qc²)`. Both orders
 of uncorrected thickness differences remain eligible. The native oxide has
 its own declaration and bounds, outside proportional film partitioning. So does
 any declared ordinary layer thinner than one Fourier bin, `2π / (qmax - qmin)`,
@@ -271,7 +272,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-16` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-17` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -293,7 +294,7 @@ with locked material parameters converges. The linear estimate is never
 published as a fit. Roughness profiles keep
 the exact physical endpoints even when the optimum is a few ulps away.
 
-An independent automatic single fit may use one additional local refinement
+An independent automatic fit or a batch member's prefit may use one additional local refinement
 on evidence of count sensitivity or a roughness hit at a moving geometric cap.
 Only boundary and budget flags may accompany the sensitivity flag. Other
 blocking evidence prevents this step. All fitted observations must be unmerged
@@ -310,9 +311,16 @@ weightings are not comparable. Each final E candidate uses only its own unspent
 local and restart evaluations, capped by `local_min_nfev`. If any start lacks
 budget the original review stands. Earlier candidates are rescored at their
 original coordinates. The final analysis, profiles and gates run again. The
-optimizer records identify the weighting on resume. Joint refinement retains its
-own weights and covariance. Projects and checkpoints from `-15` require that
-version of the application. Reimport the original observations for `-16`.
+optimizer records identify the weighting on resume. Each qualified member retains
+its prefit weights in the joint solve, keeping conflict comparisons on the same
+objective. When a joint projection replaces its prefit history, reloading checks
+the saved weights against the original and the reconstructed count weights.
+An isolated material-locked retry cannot erase a failed prefit diagnostic.
+At a physical roughness limit, all direct owners must qualify before the axis
+is masked in the joint covariance. The other parameters retain the marginal
+uncertainty of the coupled fit. Active derived inequalities remain blocking.
+Projects and checkpoints from `-16` require that version of the application.
+Reimport the original observations for `-17`.
 
 A budget-limited winner is stable only when a separate converged final candidate
 agrees within `sqrt(machine epsilon)` in unit coordinates and relative objective.

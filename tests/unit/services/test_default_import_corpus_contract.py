@@ -128,6 +128,32 @@ def test_weak_thickness_accepts_an_interior_covariance_interval():
     assert not weak_covariance_measurement(reaching, 2.0, report, definitions, {}, "curve")["passed"]
 
 
+def test_joint_interval_requires_the_matching_member_and_parameter():
+    from types import SimpleNamespace
+
+    from tests.support.default_import_uncertainty import weak_interval_measurement
+
+    from xrr_fitter.model.parameters import ParameterReference
+
+    name = "backing.roughness_a"
+    row = dict(name=name, value=0.0, truth=3.0, tolerance=1.5, passed=False)
+    profile = replace(_roughness_support(), name="shared:substrate")
+    report = SimpleNamespace(
+        profiles=(profile,),
+        correlation_names=("other", profile.name),
+        parameter_members=(
+            (ParameterReference("other", name),),
+            (ParameterReference("a", name), ParameterReference("b", name)),
+        ),
+    )
+    for member in ("a", "b"):
+        measured = weak_interval_measurement(row, 2.0, report.profiles, report=report, dataset_id=member)
+        assert measured["passed"] and measured["criterion"] == "reported_support_interval"
+        assert not weak_interval_measurement(row, 0.1, report.profiles, report=report, dataset_id=member)["passed"]
+    for member in ("other", "absent"):
+        assert not weak_interval_measurement(row, 2.0, report.profiles, report=report, dataset_id=member)["passed"]
+
+
 def _roughness_support():
     from xrr_fitter.model.analysis import ParameterProfile
 

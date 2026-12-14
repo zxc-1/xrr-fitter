@@ -220,6 +220,20 @@ def _layer_peak_geometries(problem, baseline, free, unresolved):
     return (*corrected, *_individual_peak_geometries(films, peaks, fixed))
 
 
+def _bilayer_mode_supported(problem, layer, qz, peaks, mode, resolution):
+    """Compare a refracted thickness to modes measured on the vacuum q axis.
+
+    The local frequency of d * sqrt(q² - qc²) is d * q / sqrt(q² - qc²).
+    Use the mid-band frequency and its high-q limit to bracket a possible
+    observed mode without relying on the singular slope at the edge.
+    """
+    rho = material_sld(layer.material, layer.density_scale, problem.data.beam.effective_wavelength_a).real
+    critical = np.sqrt(max(0.0, 16.0 * np.pi * rho))
+    middle = 0.5 * (max(critical, qz[0]) + qz[-1])
+    apparent = mode * middle / np.sqrt(middle**2 - critical**2)
+    return any(mode - resolution <= peak <= apparent + resolution for peak in peaks)
+
+
 def _bilayer_modes(problem, films, peaks):
     """A resolved film may have a neighbor whose own fringe is lost in the first bin.
 
@@ -236,7 +250,7 @@ def _bilayer_modes(problem, films, peaks):
         if not isinstance(layer, LayerSpec):
             continue
         modes = _layer_refracted_peaks(problem, layer, qz, observed, bilayer=True)
-        if modes and any(abs(peak - modes[0]) <= resolution for peak in peaks):
+        if modes and _bilayer_mode_supported(problem, layer, qz, peaks, modes[0], resolution):
             proposals.append(
                 tuple((f"component.{i}.thickness_a", modes[0] if i == index else resolution) for i, _ in films)
             )

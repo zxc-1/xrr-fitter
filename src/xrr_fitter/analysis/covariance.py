@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 
-from xrr_fitter.analysis.boundaries import advisory_boundary_hits, problem_boundary_hits
+from xrr_fitter.analysis.boundaries import (
+    advisory_boundary_hits,
+    joint_limit_owners,
+    problem_boundary_hits,
+    shared_limits,
+)
 from xrr_fitter.analysis.derivatives import correlation_from_covariance, physical_parameter_jacobian
 from xrr_fitter.analysis.roughness_quality import at_moving_cap
 from xrr_fitter.evaluation import (
@@ -240,17 +245,21 @@ def joint_covariance(
     problems: tuple[FitEvaluationContext, ...],
     layout: tuple,
     residuals: tuple[ResidualEvidence, ...],
+    *,
+    scatter_maps: tuple[tuple[int, ...], ...] | None = None,
+    derived_hits: tuple[str, ...] = (),
 ) -> CovarianceEvidence:
     """Sum member score contributions after the complete global scatter map."""
     units, scatters, physical, multipliers = layout
     modes = tuple(problem.config.noise_model for problem in problems)
     method = covariance_method(modes)
     advisory, excluded, nuisances = _joint_zero_boundaries(names, problems, units, scatters)
-    blocking = tuple(name for name in boundary_hits if name not in advisory)
-    reason = _calibration_unavailable_reason(modes, blocking, residuals)
     data, prior, meat = (np.zeros((len(names), len(names))) for _ in range(3))
     try:
-        for problem, unit, scatter, alpha in zip(problems, units, scatters, multipliers, strict=True):
+        limits, points = _joint_roughness_limits(names, problems, units, scatter_maps, boundary_hits, derived_hits)
+        blocking = tuple(name for name in boundary_hits if name in derived_hits or name not in (*advisory, *limits))
+        reason = _calibration_unavailable_reason(modes, blocking, residuals)
+        for problem, unit, scatter, alpha in zip(problems, points, scatters, multipliers, strict=True):
             local_data, local_prior, local_meat = statistical_information(problem, unit)
             data += alpha * (scatter.T @ local_data @ scatter)
             prior += scatter.T @ local_prior @ scatter
@@ -263,11 +272,38 @@ def joint_covariance(
             physical,
             method=method,
             unavailable_reason=reason,
-            excluded_names=excluded,
+            excluded_names=(*excluded, *limits),
             nuisance_names=nuisances,
         )
-    except (StatisticalUnavailableError, FloatingPointError, np.linalg.LinAlgError) as error:
+    except (EvaluationConstraintError, StatisticalUnavailableError, FloatingPointError, np.linalg.LinAlgError) as error:
         return CovarianceEvidence(names, None, method, 0, (), f"{type(error).__name__}:{error}")
+
+
+def _joint_roughness_limits(names, problems, units, scatter_maps, hits, derived):
+    """Only direct roughness owners can share a limiting physical coordinate.
+
+    A scatter Jacobian also contains indirect thickness tangents. Use declared
+    ownership instead and keep active inequality constraints blocking.
+    """
+    if scatter_maps is None:
+        return (), units
+    owners = {name: [] for name in hits if name not in derived}
+    local = []
+    for problem, unit, mapping in zip(problems, units, scatter_maps, strict=True):
+        values = values_by_name(problem, unit)
+        active = problem_boundary_hits(problem, unit)
+        zero = zero_roughness_hits(problem, values, active)
+        capped = moving_cap_roughness_hits(problem, unit, values, active)
+        probes = joint_limit_owners(names, problem.variables, mapping, owners, zero, capped)
+        local.append((problem, unit, values, probes))
+    limits = shared_limits(owners)
+    points = tuple(_joint_variance_point(*item, limits) for item in local)
+    return limits, points
+
+
+def _joint_variance_point(problem, unit, values, probes, limits):
+    zero = tuple(name for name, axis in probes.items() if axis in limits)
+    return _variance_coordinate_point(problem, unit, values, zero)
 
 
 def _joint_zero_boundaries(names, problems, units, scatters):

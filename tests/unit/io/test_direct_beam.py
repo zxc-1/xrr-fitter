@@ -77,6 +77,14 @@ def test_shapes_without_a_fall_then_rise_below_the_critical_edge_are_not_a_beam(
     assert _detect(ANGLES, _counts(rate)) is None, label
 
 
+def test_borderline_grid_winner_cannot_mask_points_after_search_correction():
+    # A weak bump passes the former fixed-model F test after searching the grid.
+    baseline = 200.0 + 40.0 * ANGLES
+    noise = np.random.default_rng(123).normal(0.0, 1.0, ANGLES.size)
+    observed = baseline + noise + _beam(ANGLES, peak=20.0, width=0.015)
+    assert _detect(ANGLES, observed) is None
+
+
 def test_a_monotonically_falling_curve_is_not_a_beam() -> None:
     angles = np.arange(60) * 0.01
     assert _detect(angles, 1000.0 / (1.0 + np.arange(60))) is None

@@ -109,6 +109,23 @@ def _local_constraint_tangents(problem: FitEvaluationContext, unit: np.ndarray) 
     return tangents[slacks <= 32.0 * ulp(1.0)]
 
 
+def joint_limit_owners(names, variables, mapping, owners, zero, capped):
+    """Collect only direct owners. Scatter derivatives can also move thickness axes."""
+    probes = {}
+    for variable, index in zip(variables, mapping, strict=True):
+        if index < 0 or names[index] not in owners:
+            continue
+        owners[names[index]].append(variable.name in (*zero, *capped))
+        if variable.name in zero:
+            probes[variable.name] = names[index]
+    return probes
+
+
+def shared_limits(owners):
+    """Relax a global limit only when every direct owner qualifies."""
+    return tuple(name for name, flags in owners.items() if flags and all(flags))
+
+
 def joint_boundary_hits(
     names: tuple[str, ...],
     unit: np.ndarray,
