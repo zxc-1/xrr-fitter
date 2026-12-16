@@ -112,6 +112,41 @@ def _oxide_case(value=13.4, sigma=None, profile=None, *, lower=2.0, upper=50.0):
     return problem, result
 
 
+@pytest.mark.parametrize("sigma, delta, review", [(2.0, 1.5, True), (2.0, 0.4, False), (1.0, 1.5, False)])
+def test_imprecise_native_oxide_with_resolved_count_shift_gets_one_refit(sigma, delta, review):
+    from xrr_fitter.fit.count_refinement import count_precision_problem
+
+    name = "component.0.thickness_a"
+    problem, result = _count_case(name, 30.0, delta, sigma)
+    layer = replace(problem.structure.components[0], name="SiO2 native oxide")
+    problem = replace(problem, structure=replace(problem.structure, components=(layer,)))
+    decision = assess_automatic_quality(problem, result)
+    assert decision.passed is not review
+    assert decision.reasons == (("count weighting sensitive: " + name,) if review else ())
+    assert assess_automatic_quality(count_precision_problem(problem), result).passed
+    declared = replace(problem.data, intensity_sigma_raw=np.ones_like(problem.data.intensity_raw))
+    assert assess_automatic_quality(replace(problem, data=declared), result).passed
+
+
+@pytest.mark.parametrize("sigma, sensitive", [(2.0, False), (0.2, True)])
+def test_unidentified_roughness_preserves_the_original_count_discrepancy_test(sigma, sensitive):
+    from xrr_fitter.analysis.count_sensitivity import count_weighting_concerns
+
+    name = "component.0.thickness_a"
+    problem, result = _count_case(name, 30.0, 1.5, sigma)
+    layer = replace(problem.structure.components[0], name="SiO2 native oxide")
+    problem = replace(problem, structure=replace(problem.structure, components=(layer,)))
+    result.uncertainty.covariance_evidence = CovarianceEvidence(
+        (name, "backing.roughness_a"),
+        np.array([[sigma**2, np.nan], [np.nan, np.nan]]),
+        "robust_sandwich_iid",
+        1,
+        ("backing.roughness_a",),
+    )
+    reasons = count_weighting_concerns(problem, result.best_candidate, result.uncertainty)
+    assert reasons == (("count weighting sensitive: " + name,) if sensitive else ())
+
+
 def _profile(values, costs, lower_closed=True, upper_closed=True, name=OXIDE):
     return ParameterProfile(
         name,

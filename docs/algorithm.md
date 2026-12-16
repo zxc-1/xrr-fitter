@@ -272,7 +272,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-17` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-18` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -284,10 +284,16 @@ covariance subspace.
 For independent robust-log fits and prefits with unmerged raw integer observations,
 the final quality check estimates the local response to inverse-intensity weighting.
 The linearized system uses the model derivative in intensity units, variance
-`max(model, floor) / normalization` and the existing scale prior. A shift must exceed
+`max(model, floor) / normalization` and the existing scale prior. Normally a shift must exceed
 both 1.96 reported standard errors and the resolution target (the larger of 1 Å
-and 2% for thickness, 0.003° for angle offset) to request review. The linear
-step stays within the compiled unit box. At an active bound, solve again within
+and 2% for thickness, 0.003° for angle offset) to request review.
+For native oxide on original region weights without declared uncertainties,
+a thickness shift above the resolution target also requests a count review
+when the normal half-width exceeds 3 Å and all free roughness axes have
+identifiable covariance rows. A wide interval alone cannot trigger this
+check. The original discrepancy test still applies at roughness limits and
+to the revised fit. The linear step stays within the compiled unit box.
+At an active bound, solve again within
 the box using bounded-variable least squares (BVLS) with the same rank cutoff
 on the scaled system. A failed solve requires review even if an isolated retry
 with locked material parameters converges. The linear estimate is never
@@ -319,8 +325,8 @@ An isolated material-locked retry cannot erase a failed prefit diagnostic.
 At a physical roughness limit, all direct owners must qualify before the axis
 is masked in the joint covariance. The other parameters retain the marginal
 uncertainty of the coupled fit. Active derived inequalities remain blocking.
-Projects and checkpoints from `-16` require that version of the application.
-Reimport the original observations for `-17`.
+Projects and checkpoints from `-17` require that version of the application.
+Reimport the original observations for `-18`.
 
 A budget-limited winner is stable only when a separate converged final candidate
 agrees within `sqrt(machine epsilon)` in unit coordinates and relative objective.

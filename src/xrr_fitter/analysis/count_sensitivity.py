@@ -14,6 +14,7 @@ from xrr_fitter.evaluation import (
     _scale_prior_residual,
     evaluate_model,
     evaluate_model_jacobian,
+    region_weights,
     roughness_dynamic_uppers,
 )
 from xrr_fitter.model.data import has_count_observations
@@ -89,13 +90,37 @@ def _resolution(name, value):
     return None
 
 
-def _sensitive_axes(best, covariance, shifts):
+def _native_oxide_review_axes(problem, covariance):
+    """Use a normal half-width only with identifiable structural coordinates."""
+    # A zero or capped roughness needs its physical profile. Its unavailable
+    # covariance row cannot describe the coupled oxide/roughness trade-off.
+    if any(name.endswith(".roughness_a") for name in covariance.unidentifiable_names):
+        return set()
+    data = problem.data
+    if data.intensity_sigma_raw is not None or data.intensity_sigma_normalized is not None:
+        return set()
+    mask = data.fit_mask
+    if not np.array_equal(problem.weights[mask], region_weights(problem.region_labels[mask])):
+        return set()
+    return {
+        f"component.{index}.thickness_a"
+        for index, layer in enumerate(problem.structure.components)
+        if layer.name == "SiO2 native oxide"
+    }
+
+
+def _sensitive_axes(best, covariance, shifts, oxide_axes):
     values = {item.name: item.value for item in best.parameters}
     for name, variance in zip(covariance.names, np.diag(covariance.matrix), strict=True):
         if name not in shifts or not np.isfinite(variance):
             continue
         tolerance = _resolution(name, values[name])
-        if tolerance is not None and abs(shifts[name]) > max(tolerance, NORMAL_95 * np.sqrt(variance)):
+        if tolerance is None or abs(shifts[name]) <= tolerance:
+            continue
+        radius = NORMAL_95 * np.sqrt(variance)
+        # A broad normal interval can conceal a practically resolved shift.
+        # Recheck weak native oxide estimates against the 3 Å precision target.
+        if abs(shifts[name]) > radius or (name in oxide_axes and radius > 3.0):
             yield "count weighting sensitive: " + name
 
 
@@ -112,7 +137,7 @@ def count_weighting_concerns(problem: FitEvaluationContext, best, report) -> tup
         shifts = _physical_shifts(problem, best)
     except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
         return (f"analysis_failed:count_weighting:{type(error).__name__}: {error}",)
-    return tuple(_sensitive_axes(best, covariance, shifts))
+    return tuple(_sensitive_axes(best, covariance, shifts, _native_oxide_review_axes(problem, covariance)))
 
 
 def _hits_moving_cap(problem, best, report):
