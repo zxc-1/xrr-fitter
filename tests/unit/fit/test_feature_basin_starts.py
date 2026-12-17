@@ -91,6 +91,38 @@ def _fourier_bin(problem):
     return 2 * np.pi / np.ptp(qz)
 
 
+def test_single_resolved_mode_preserves_both_brackets_and_peak(tmp_path):
+    from xrr_fitter.fit.feature_starts import _resolved_thickness_totals
+
+    project = default_film_project(tmp_path, "Mo", 800.0)
+    problem, setup = _setup(project)
+    starts = [values_by_name(setup.full_problem, unit) for unit in setup.feature_starts]
+    assert len(starts) <= 9
+    assert all(np.isclose(row["component.1.thickness_a"], 10.0) for row in starts)
+    peaks = _resolved_thickness_totals(problem, {"component.1.thickness_a"})
+    assert peaks
+    assert len(starts) == len(peaks)
+    np.testing.assert_allclose([row["component.0.thickness_a"] + 10.0 for row in starts], peaks)
+
+
+def test_first_bin_challenges_the_first_seed_once_within_two_restart_slots(tmp_path):
+    from xrr_fitter.fit.stages import _stage_e_restart_starts
+
+    project = default_film_project(tmp_path, "Mo", 800.0)
+    problem, setup = _setup(project)
+    unit = encode_physical_vector(problem, {"component.0.thickness_a": 265.0})
+    resolution = _fourier_bin(problem)
+    for seed in range(2):
+        winner = candidate_from_evaluation(problem, unit, evaluate_vector(problem, unit), f"E-{seed}", seed, "ftol", 1)
+        starts = _stage_e_restart_starts(problem, setup, winner, 101 + seed)
+        assert len(starts) == 2
+        decoded = [values_by_name(setup.full_problem, u) for u in starts]
+        low = [x for x in decoded if np.isclose(x["component.0.thickness_a"], resolution)]
+        assert len(low) == int(seed == 0)
+        if low:
+            assert np.isclose(low[0]["component.1.thickness_a"], 10.0)
+
+
 def test_a_layer_thinner_than_one_fourier_bin_keeps_its_declaration_in_feature_starts():
     """A declared cap below one Fourier bin has no Kiessig mode; the resolvable film takes it.
 

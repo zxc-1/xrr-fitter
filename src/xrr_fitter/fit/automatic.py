@@ -6,11 +6,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from math import isfinite
 
+import numpy as np
+
 import xrr_fitter.evaluation as evaluation
 from xrr_fitter.fit.candidates import (
     best_candidate_index,
     candidate_from_evaluation,
 )
+from xrr_fitter.fit.count_refinement import supports_count_refinement
 from xrr_fitter.fit.local_budget import optimizer_evidence
 from xrr_fitter.fit.local_search import LocalSearchResult, SearchCancelled, solve_local
 from xrr_fitter.fit.objective import evaluate_vector
@@ -136,6 +139,16 @@ def _final_stage_index(search: FitSearchResult) -> int | None:
     return next((index for index in indices if search.stage_summaries[index].stage in {"E", "stage-e"}), None)
 
 
+def _retry_method(problem, unit):
+    """Use a box step when a count background stalls at the nonnegative limit."""
+    for axis, value in zip(problem.variables, unit, strict=True):
+        if axis.name == "instrument.background" and value <= np.sqrt(np.finfo(float).eps):
+            definition = problem.parameter_definitions[axis.parameter_index]
+            if definition.lower == 0.0 and supports_count_refinement(problem):
+                return "dogbox"
+    return "trf"
+
+
 def continue_local_search(
     problem: FitEvaluationContext,
     search: FitSearchResult,
@@ -152,7 +165,8 @@ def continue_local_search(
     if search.provenance_sha256 != fit_search_provenance_sha256(problem, search):
         raise ValueError("search_result provenance does not match context")
     maximum = problem.config.budget.local_min_nfev
-    trial = solve_local(problem, winner.unit_vector, max_nfev=maximum, cancelled=cancelled)
+    method = _retry_method(problem, winner.unit_vector)
+    trial = solve_local(problem, winner.unit_vector, max_nfev=maximum, cancelled=cancelled, method=method)
     if cancelled is not None and cancelled():
         raise SearchCancelled("search cancelled")
     return _with_retry(problem, search, _retry_candidate(problem, winner, trial, maximum), stage_index)

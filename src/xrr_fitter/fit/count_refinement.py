@@ -96,9 +96,53 @@ def _unused(candidate):
     )
 
 
+def _resolution_probes(problem, unit):
+    # Symmetric broadening has zero first derivative at zero width. A step of
+    # eps**(1/4) resolves a second-order change of order sqrt(eps) in unit space.
+    step = np.finfo(float).eps ** 0.25
+    for index, axis in enumerate(problem.variables):
+        if axis.name != "instrument.relative_sigma":
+            continue
+        for change in (step, -step):
+            probe = unit.copy()
+            probe[index] += change
+            if 0.0 <= probe[index] <= 1.0:
+                yield probe
+
+
+def _poll(cancelled):
+    if cancelled is not None and cancelled():
+        raise SearchCancelled("search cancelled")
+
+
+def _improving_probe(problem, solved, probes, cancelled):
+    start, best = None, solved.evaluation.objective
+    for probe in probes:
+        _poll(cancelled)
+        point = evaluate_vector(problem, probe)
+        _poll(cancelled)
+        if point.valid and point.objective < best:
+            start, best = probe, point.objective
+    return start, best
+
+
+def _solve_count(problem, unit, maximum, cancelled):
+    solved = solve_local(problem, unit, max_nfev=maximum, cancelled=cancelled, method="dogbox")
+    probes = tuple(_resolution_probes(problem, solved.unit_vector))
+    spent = solved.nfev + len(probes)
+    if not probes or spent >= maximum or not solved.evaluation.valid:
+        return solved
+    start, best = _improving_probe(problem, solved, probes, cancelled)
+    if start is None:
+        return replace(solved, nfev=spent)
+    trial = solve_local(problem, start, max_nfev=maximum - spent, cancelled=cancelled, method="dogbox")
+    chosen = trial if trial.evaluation.valid and trial.evaluation.objective <= best else solved
+    return replace(chosen, stop_reason="resolution_probe:" + chosen.stop_reason, nfev=spent + trial.nfev)
+
+
 def _refine(problem, old, cancelled):
     maximum = min(_unused(old), problem.config.budget.local_min_nfev)
-    solved = solve_local(problem, old.unit_vector, max_nfev=maximum, cancelled=cancelled, method="dogbox")
+    solved = _solve_count(problem, old.unit_vector, maximum, cancelled)
     rounds = (item.round_index for item in _allocations(old))
     name = old.candidate_id
     evidence = optimizer_evidence(
@@ -171,8 +215,7 @@ def refine_count_search(problem, search, *, cancelled=None):
     revised = count_precision_problem(problem)
     candidates = []
     for item in search.candidates:
-        if cancelled is not None and cancelled():
-            raise SearchCancelled("search cancelled")
+        _poll(cancelled)
         if item.candidate_id in ids:
             candidates.append(_refine(revised, item, cancelled))
         else:

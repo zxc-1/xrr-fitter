@@ -11,11 +11,13 @@ from xrr_fitter.analysis.boundaries import (
     shared_limits,
 )
 from xrr_fitter.analysis.derivatives import correlation_from_covariance, physical_parameter_jacobian
+from xrr_fitter.analysis.profile_paths import unresolved_spill
 from xrr_fitter.analysis.roughness_quality import at_moving_cap
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
     StatisticalUnavailableError,
     encode_physical_vector,
+    evaluate_model,
     roughness_dynamic_uppers,
     statistical_information,
     values_by_name,
@@ -197,6 +199,17 @@ def _variance_coordinate_point(problem, unit_vector, values, zero):
     return encode_physical_vector(problem, values | {name: max(values[name], ZERO_ROUGHNESS_PROBE_A) for name in zero})
 
 
+def _unsupported_spill(problem, names, unit):
+    if problem.config.noise_model != "robust_log":
+        return ()
+
+    def objective(point):
+        evaluation = evaluate_model(problem, point, fit_only=True)
+        return evaluation.objective if evaluation.valid else np.inf
+
+    return unresolved_spill(names, (problem,), (range(len(names)),), unit, objective)
+
+
 def problem_covariance(
     problem: FitEvaluationContext,
     unit_vector: np.ndarray,
@@ -233,7 +246,7 @@ def problem_covariance(
             physical,
             method=method,
             unavailable_reason=reason,
-            excluded_names=(*excluded, *limits),
+            excluded_names=(*excluded, *limits, *_unsupported_spill(problem, names, unit_vector)),
         )
     except (EvaluationConstraintError, StatisticalUnavailableError, FloatingPointError, np.linalg.LinAlgError) as error:
         return CovarianceEvidence(names, None, method, 0, (), f"{type(error).__name__}:{error}")
@@ -248,6 +261,7 @@ def joint_covariance(
     *,
     scatter_maps: tuple[tuple[int, ...], ...] | None = None,
     derived_hits: tuple[str, ...] = (),
+    unsupported_spill: tuple[str, ...] = (),
 ) -> CovarianceEvidence:
     """Sum member score contributions after the complete global scatter map."""
     units, scatters, physical, multipliers = layout
@@ -272,7 +286,7 @@ def joint_covariance(
             physical,
             method=method,
             unavailable_reason=reason,
-            excluded_names=(*excluded, *limits),
+            excluded_names=(*excluded, *limits, *unsupported_spill),
             nuisance_names=nuisances,
         )
     except (EvaluationConstraintError, StatisticalUnavailableError, FloatingPointError, np.linalg.LinAlgError) as error:

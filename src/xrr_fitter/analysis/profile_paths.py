@@ -14,6 +14,46 @@ from xrr_fitter.model.analysis import ParameterProfile
 Scalar = Callable[[np.ndarray], float]
 
 
+def loss_support_delta(center_objective: float) -> float:
+    """Display-objective tolerance for profiles without likelihood calibration."""
+    return max(0.02 * abs(center_objective), 1e-5)
+
+
+def _spill_axes(problems, mappings, unit):
+    owners = {}
+    for problem, mapping in zip(problems, mappings, strict=True):
+        for variable, index in zip(problem.variables, mapping, strict=True):
+            if index >= 0:
+                definition = problem.parameter_definitions[variable.parameter_index]
+                owners.setdefault(index, []).append(
+                    variable.name == "instrument.footprint_spill_angle_deg" and definition.lower == 0.0
+                )
+    return [index for index, flags in owners.items() if all(flags) and unit[index] > 0.0]
+
+
+def unresolved_spill(names, problems, mappings, unit, objective):
+    """Test the physical no-spill hypothesis with all other coordinates fixed.
+
+    A single affected angle can give a large local derivative even though the
+    loss supports the entire flat region below the first angle. A feasible
+    zero already within tolerance cannot be excluded by profiling. A failed
+    probe supplies no evidence. Shared axes use the complete joint objective.
+    """
+    axes = _spill_axes(problems, mappings, unit)
+    if not axes:
+        return ()
+    center = objective(unit)
+    if not isfinite(center):
+        return ()
+    excluded = []
+    for index in axes:
+        probe = unit.copy()
+        probe[index] = 0.0
+        if objective(probe) <= center + loss_support_delta(center):
+            excluded.append(names[index])
+    return tuple(excluded)
+
+
 def profile_support_interval(profile: ParameterProfile) -> tuple[float, float] | None:
     """Report only the connected support component containing the profile minimum."""
     order = np.argsort(profile.values, kind="stable")

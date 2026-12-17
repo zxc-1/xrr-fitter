@@ -261,7 +261,7 @@ def test_three_modes_fit_save_load_export_and_refit_keep_the_same_evidence(tmp_p
     )
 
     assert loaded.fit_config.noise_model == noise_model
-    assert loaded.algorithm_version == "xrr-fit-v2-poisson-18"
+    assert loaded.algorithm_version == "xrr-fit-v2-poisson-19"
     assert loaded.schema_version == 5
     for dataset in loaded.datasets:
         _assert_export_matches_saved_result(manifest, dataset)

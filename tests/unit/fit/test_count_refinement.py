@@ -109,3 +109,112 @@ def test_count_refit_cannot_spend_one_allocation_twice():
     row = _search(problem).candidates[0]
     duplicate = replace(row, search_evidence=row.search_evidence * 2)
     assert count_refinement._unused(duplicate) == count_refinement._unused(row)
+
+
+def _instrument_problem(name):
+    from xrr_fitter.fit.problem import compile_fit_problem
+    from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
+
+    p = _problem()
+    settings = tuple(
+        ParameterSetting(d.name, d.initial, d.lower, d.upper, ParameterFreedom.from_locked(d.locked and d.name != name))
+        for d in p.parameter_definitions
+    )
+    return compile_fit_problem(p.data, p.structure, p.instrument, p.config, settings)
+
+
+@pytest.mark.parametrize("width", [0.0, 0.015])
+def test_count_refit_distinguishes_zero_width_from_a_stationary_maximum(width):
+    from xrr_fitter.evaluation import encode_physical_vector, values_by_name
+
+    name = "instrument.relative_sigma"
+    problem = _instrument_problem(name)
+    truth = encode_physical_vector(problem, {"instrument.scale": 0.5, name: width})
+    model = evaluate_model(problem, truth).model_normalized
+    counts = np.rint(1e12 * model)
+    data = replace(problem.data, normalization=1e12, intensity_raw=counts, intensity_normalized=counts / 1e12)
+    p = replace(problem, data=data)
+    before = _search(p, unused=50)
+    revised, after = count_refinement.refine_count_search(p, before)
+    for old, new in zip(before.candidates, after.candidates, strict=True):
+        assert values_by_name(revised, old.unit_vector)[name] == 0.0
+        assert values_by_name(revised, new.unit_vector)[name] == pytest.approx(width, abs=1e-5)
+        (allocation,) = new.search_evidence[-1].budget_allocations
+        assert 0 < new.nfev - old.nfev == allocation.nfev <= allocation.max_nfev <= 50
+
+
+def test_count_retry_switches_solver_at_zero_background_only(monkeypatch):
+    from xrr_fitter.fit import automatic
+
+    methods = []
+    original = automatic.solve_local
+
+    def capture(*args, **kwargs):
+        methods.append(kwargs.get("method", "trf"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(automatic, "solve_local", capture)
+    for problem in (_problem(), _instrument_problem("instrument.background")):
+        base = _search(problem)
+        candidates = tuple(replace(c, stop_reason="max_nfev") for c in base.candidates)
+        search = replace(base, candidates=candidates, stage_summaries=(_summary("E", candidates),))
+        search = replace(search, provenance_sha256=fit_search_provenance_sha256(problem, search))
+        result = automatic.continue_local_search(problem, search)
+        assert result.best_candidate.objective <= search.best_candidate.objective
+    assert methods == ["trf", "dogbox"]
+
+
+@pytest.mark.parametrize("width", [0.002, 0.03])
+def test_count_width_probe_challenges_premature_interior_stops_within_budget(monkeypatch, width):
+    from xrr_fitter.evaluation import encode_physical_vector
+    from xrr_fitter.fit.local_search import LocalSearchResult
+
+    name = "instrument.relative_sigma"
+    p = _instrument_problem(name)
+    truth = encode_physical_vector(p, {name: 0.01, "instrument.scale": 0.5})
+    counts = np.rint(1e12 * evaluate_model(p, truth).model_normalized)
+    data = replace(p.data, normalization=1e12, intensity_raw=counts, intensity_normalized=counts / 1e12)
+    p = count_refinement.count_precision_problem(replace(p, data=data))
+    start = encode_physical_vector(p, {name: width, "instrument.scale": 0.5})
+    point = evaluate_model(p, start)
+    stopped = LocalSearchResult(start, point, "xtol", 3)
+    original = count_refinement.solve_local
+    budgets = []
+
+    def solve(*args, **kwargs):
+        budgets.append(kwargs["max_nfev"])
+        return stopped if len(budgets) == 1 else original(*args, **kwargs)
+
+    monkeypatch.setattr(count_refinement, "solve_local", solve)
+    result = count_refinement._solve_count(p, start, 40, None)
+    assert result.evaluation.objective < point.objective
+    assert budgets == [40, 35]
+    assert 5 < result.nfev <= 40
+
+
+def test_resolution_probe_polls_cancellation_after_last_evaluation(monkeypatch):
+    from xrr_fitter.fit.local_search import LocalSearchResult
+
+    p = _instrument_problem("instrument.relative_sigma")
+    start = scale_candidate(p).unit_vector
+    original = count_refinement.evaluate_vector
+    stopped = LocalSearchResult(start, original(p, start), "xtol", 3)
+    monkeypatch.setattr(count_refinement, "solve_local", lambda *_args, **_kwargs: stopped)
+    seen = []
+
+    def record(problem, unit):
+        seen.append(unit)
+        return replace(original(problem, unit), objective=stopped.evaluation.objective + 1.0)
+
+    monkeypatch.setattr(count_refinement, "evaluate_vector", record)
+    with pytest.raises(SearchCancelled):
+        count_refinement._solve_count(p, start, 40, lambda: bool(seen))
+
+
+def test_width_check_cannot_exceed_the_last_evaluation(monkeypatch):
+    p = _instrument_problem("instrument.relative_sigma")
+    start = scale_candidate(p).unit_vector
+    monkeypatch.setattr(count_refinement, "evaluate_vector", lambda *_: pytest.fail("unexpected probe"))
+    result = count_refinement._solve_count(p, start, 1, None)
+    assert result.nfev == 1
+    assert result.stop_reason.endswith("max_nfev")

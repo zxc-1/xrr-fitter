@@ -17,6 +17,7 @@ from xrr_fitter.analysis.classification import (
 )
 from xrr_fitter.analysis.covariance import covariance_method, covariance_summary, joint_covariance
 from xrr_fitter.analysis.diagnostics import aggregate_residual_flag, build_residual_evidence
+from xrr_fitter.analysis.profile_paths import unresolved_spill
 from xrr_fitter.analysis.residual_calibration import validate_residual_owner
 from xrr_fitter.evaluation import EvaluationConstraintError
 from xrr_fitter.model.analysis import ConfidenceClass, CovarianceEvidence, ResidualEvidence, UncertaintyReport
@@ -335,6 +336,7 @@ def analyze_joint_point(
     inference_layout: Callable,
     *,
     scatter_maps: tuple[tuple[int, ...], ...],
+    joint_objective: Callable | None = None,
     residual_evidence: tuple[ResidualEvidence, ...] | None = None,
     layout_fingerprint: str | None = None,
 ) -> JointPointEvidence:
@@ -353,8 +355,20 @@ def analyze_joint_point(
         derived = derived_joint_boundary_hits(names, problems, scatter_maps, layout[0], layout[1])
         active = set(hits).union(derived)
         hits = tuple(name for name in names if name in active)
+        spill = (
+            ()
+            if joint_objective is None
+            else unresolved_spill(names, problems, scatter_maps, unit_vector, joint_objective)
+        )
         covariance = joint_covariance(
-            names, hits, problems, layout, evidence, scatter_maps=scatter_maps, derived_hits=derived
+            names,
+            hits,
+            problems,
+            layout,
+            evidence,
+            scatter_maps=scatter_maps,
+            derived_hits=derived,
+            unsupported_spill=spill,
         )
     except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
         method = covariance_method(tuple(problem.config.noise_model for problem in problems))

@@ -57,6 +57,7 @@ import numpy as np
 from scipy.optimize import least_squares, minimize, minimize_scalar
 
 from xrr_fitter.analysis.profile_paths import default_profile_path_merge as default_profile_path_merge
+from xrr_fitter.analysis.profile_paths import loss_support_delta
 from xrr_fitter.analysis.profile_paths import profile_covers_value as profile_covers_value
 from xrr_fitter.analysis.profile_selection import (
     _degeneracy_profile_names,  # noqa: F401
@@ -182,7 +183,7 @@ def _validate_profile_callbacks(callbacks: _Callbacks) -> None:
 
 
 def _profile_delta(center_objective: float, objective_delta: float | None) -> float:
-    delta = max(0.02 * abs(center_objective), 1e-5) if objective_delta is None else float(objective_delta)
+    delta = loss_support_delta(center_objective) if objective_delta is None else float(objective_delta)
     if not isfinite(delta) or delta <= 0.0:
         raise ValueError("profile objective_delta must be positive and finite")
     return delta

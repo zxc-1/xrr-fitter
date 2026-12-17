@@ -210,6 +210,44 @@ def test_resolved_footprint_keeps_local_and_shared_covariance():
     assert joint.covariance is not None
 
 
+def _weak_footprint():
+    p = _footprint_problem(0.005001)
+    model = evaluate_model(p, encode_physical_vector(p, {})).model_normalized
+    observed = model * np.exp(np.random.default_rng(42).normal(0, 0.02, model.size))
+    data = replace(
+        p.data,
+        intensity_normalized=observed,
+        intensity_raw=observed * p.data.normalization,
+        intensity_sigma_normalized=None,
+        intensity_sigma_raw=None,
+    )
+    return replace(p, data=data, config=replace(p.config, noise_model="robust_log"))
+
+
+def test_footprint_can_have_a_local_slope_without_distinguishing_zero():
+    p = _weak_footprint()
+    u = encode_physical_vector(p, {})
+    fit = evaluate_model(p, u)
+    zero = evaluate_model(p, np.zeros_like(u))
+    assert np.count_nonzero(fit.model_normalized != zero.model_normalized) == 1
+    assert abs(fit.objective - zero.objective) < 0.02 * fit.objective
+    report = _single_report(p)
+    assert report.boundary_hits == ()
+    assert report.covariance_evidence.unidentifiable_names == ("instrument.footprint_spill_angle_deg",)
+    assert report.covariance is None
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+def test_shared_spill_uses_joint_zero_support_and_owner_mapping(resolved):
+    name = "instrument.footprint_spill_angle_deg"
+    members = (_weak_footprint(), _footprint_problem(0.005001) if resolved else _weak_footprint())
+    shared = SharingRule("beam", tuple(ParameterReference(dataset, name) for dataset in ("left", "right")))
+    problem = compile_joint_problem(("left", "right"), members, (shared,))
+    report = _joint_report(problem, encode_physical_vector(members[0], {}))
+    assert report.covariance_evidence.unidentifiable_names == (() if resolved else ("beam",))
+    assert (report.covariance is not None) == resolved
+
+
 @pytest.mark.parametrize("value", (0.0, 90.0))
 def test_physical_footprint_endpoints_remain_boundary_evidence(value):
     problem = _footprint_problem(value)

@@ -66,7 +66,7 @@ from xrr_fitter.fit.candidates import (
     select_coarse_candidates,
     select_full_search_candidates,
 )
-from xrr_fitter.fit.feature_starts import native_interface_start, thickness_feature_starts
+from xrr_fitter.fit.feature_starts import first_bin_start, native_interface_start, thickness_feature_starts
 from xrr_fitter.fit.footprint_sampling import footprint_population
 from xrr_fitter.fit.global_search import (
     GlobalSearchResult,
@@ -1226,10 +1226,14 @@ def _stage_e_restart_starts(
 ) -> tuple[np.ndarray, ...]:
     values = _candidate_values(winner)
     starts = bounded_perturbations(encode_physical_vector(setup.full_problem, values), 2, seed=seed)
-    interface = native_interface_start(
-        setup.full_problem, values, {item.name: item.initial for item in problem.parameter_definitions}
-    )
-    return starts if interface is None else (starts[0], interface)
+    declared = {item.name: item.initial for item in problem.parameter_definitions}
+    interface = native_interface_start(setup.full_problem, values, declared)
+    first, second = starts
+    if winner.seed_index == 0 and setup.feature_starts:
+        low = first_bin_start(setup.full_problem, declared)
+        if low is not None and low.tobytes() not in setup.local_candidates:
+            first = low
+    return first, second if interface is None else interface
 
 
 def _stage_e_seed(

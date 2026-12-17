@@ -578,6 +578,7 @@ def _joint_point_evidence(problem, vector, *, cancelled=None, progress=None, tas
         evaluation.local_evaluations,
         lambda: joint_inference_layout(problem, vector),
         scatter_maps=problem.scatter_maps,
+        joint_objective=partial(_joint_objective_value, problem),
         residual_evidence=residuals,
         layout_fingerprint=problem.layout_fingerprint,
     )

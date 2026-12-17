@@ -244,7 +244,7 @@ def test_residual_decoder_rejects_calibration_from_a_different_owner(owner):
 def test_current_file_identity_and_diagnostic_configuration_are_explicit():
     payload = project_to_dict(project())
     assert payload["schema_version"] == 5
-    assert payload["algorithm_version"] == "xrr-fit-v2-poisson-18"
+    assert payload["algorithm_version"] == "xrr-fit-v2-poisson-19"
     assert payload["fit_config"]["objective_version"] == "2"
     assert payload["fit_config"]["diagnostic_version"] == "poisson-refit-null-v4"
     assert payload["fit_config"]["budget"]["diagnostic_samples"] == 999

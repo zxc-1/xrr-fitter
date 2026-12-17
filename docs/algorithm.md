@@ -272,7 +272,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-18` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-19` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -280,6 +280,23 @@ otherwise qualified measurements from joint refinement or uniformity statistics.
 Background uses a `log1p` coordinate relative to the data's noise floor when its
 zero boundary is assessed. Correlation alone does not invalidate an identifiable
 covariance subspace.
+
+For a single free resolvable film with spectral starts, one of the first
+seed's two restarts tests one oscillation across the fitted q range. The other
+parameters retain their declarations. All spectral brackets remain available.
+An exhausted raw-count robust-log
+winner with a nonnegative background within `sqrt(eps)` of zero in unit
+space uses dogbox for its existing local retry. A count refit with spare
+evaluations tests relative resolution at feasible offsets of `eps**(1/4)`
+in unit space. This detects second-order improvement at zero width. Only
+strict improvement triggers another solve within that same allocation.
+
+For robust-log and joint fits, the covariance check evaluates zero spill
+at fixed remaining coordinates whenever all direct owners permit it. If
+the complete objective stays within the profile loss-support tolerance,
+the local slope cannot justify a two-sided interval for spill. Its row and
+column are withheld after inversion so other axes retain their trade-offs.
+This test does not claim a measured zero or a calibrated interval.
 
 For independent robust-log fits and prefits with unmerged raw integer observations,
 the final quality check estimates the local response to inverse-intensity weighting.

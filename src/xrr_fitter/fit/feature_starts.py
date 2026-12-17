@@ -183,6 +183,18 @@ def thickness_feature_starts(problem: FitEvaluationContext, baseline: dict[str, 
     return tuple(starts)
 
 
+def first_bin_start(problem, baseline):
+    """Test a film making one oscillation, without discarding a spectral bracket."""
+    unresolved = _unresolved_thickness_names(problem, baseline)
+    free, _fixed = _thickness_partition(problem, baseline, unresolved)
+    if len(free) != 1:
+        return None
+    resolution = _fourier_bin(problem)
+    if resolution is None:
+        return None
+    return _encode_feature(problem, baseline | {next(iter(free)): resolution})
+
+
 def _layer_peak_starts(problem, baseline, free, unresolved):
     """Keep individual-layer and interface-separation assignments in full refinement.
 
