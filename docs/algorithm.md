@@ -272,7 +272,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-19` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-20` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -287,9 +287,18 @@ parameters retain their declarations. All spectral brackets remain available.
 An exhausted raw-count robust-log
 winner with a nonnegative background within `sqrt(eps)` of zero in unit
 space uses dogbox for its existing local retry. A count refit with spare
-evaluations tests relative resolution at feasible offsets of `eps**(1/4)`
-in unit space. This detects second-order improvement at zero width. Only
-strict improvement triggers another solve within that same allocation.
+evaluations probes relative resolution and near-zero free roughness at
+feasible offsets of `eps**(1/4)` in unit space. Both widths enter the model
+quadratically. For a zero lower bound the count solver uses squared width
+above that step and a tangent continuation down to zero, with the Jacobian
+transformed by the chain rule. The starting RMS column sensitivities set
+the scale. For a free roughness with zero lower bound starting within
+`sqrt(eps)` of its unit upper bound and at least four evaluations,
+the first solve can use half the allocation rounded up. If
+that solve exhausts its share, the remaining evaluations can retry the
+same start in unit coordinates. The lower valid objective wins and retains
+its own stop reason. Both solves and the probes consume the same allocation.
+A probe must improve the objective strictly to request another solve.
 
 For robust-log and joint fits, the covariance check evaluates zero spill
 at fixed remaining coordinates whenever all direct owners permit it. If
@@ -297,6 +306,22 @@ the complete objective stays within the profile loss-support tolerance,
 the local slope cannot justify a two-sided interval for spill. Its row and
 column are withheld after inversion so other axes retain their trade-offs.
 This test does not claim a measured zero or a calibrated interval.
+
+A free spill angle can use a spare automatic profile slot after structural
+diagnostics. Robust-log scans retain both physical endpoints and concentrate
+samples around the first unmasked incident angle (including the fitted offset)
+and the fitted spill angle. A joint axis uses only its direct owners and the
+full joint objective. A feasible point below the threshold establishes support.
+An outer crossing requires a finite, converged nuisance fit if other coordinates
+are free. An open upper side or a lower side that reaches neither a crossing nor
+physical zero yields `spill_support_not_bracketed` and no profile interval.
+
+When all four slots are occupied, a passed independent fit without parameter
+constraints can still document the exact plateau from zero to the first retained
+angle if zero is supported at fixed remaining coordinates. The
+`flat_footprint_at_fixed_parameters` record has both sides open. Its endpoint
+describes the sampling geometry. It gives no measured upper limit. Neither
+form of robust-log support has a calibrated confidence level.
 
 For independent robust-log fits and prefits with unmerged raw integer observations,
 the final quality check estimates the local response to inverse-intensity weighting.
@@ -320,7 +345,13 @@ the exact physical endpoints even when the optimum is a few ulps away.
 An independent automatic fit or a batch member's prefit may use one additional local refinement
 on evidence of count sensitivity or a roughness hit at a moving geometric cap.
 Only boundary and budget flags may accompany the sensitivity flag. Other
-blocking evidence prevents this step. All fitted observations must be unmerged
+blocking evidence prevents this step. A passing single-curve fit on the original
+region weights may also request it if a free roughness has a connected loss support
+wider than 3 Å, twice the 1.5 Å point precision target. This extra trigger is
+disabled for a reported strong correlation between background and any free
+roughness, since count weighting reduces high-angle leverage. A passing joint
+prefit keeps its weights because the shared axis gains information from other members. The ordinary
+sensitivity and boundary checks still apply. All fitted observations must be unmerged
 nonnegative integers consistent with the normalization and have no declared
 intensity uncertainties. This heuristic gives no coverage guarantee.
 
@@ -338,7 +369,8 @@ optimizer records identify the weighting on resume. Each qualified member retain
 its prefit weights in the joint solve, keeping conflict comparisons on the same
 objective. When a joint projection replaces its prefit history, reloading checks
 the saved weights against the original and the reconstructed count weights.
-An isolated material-locked retry cannot erase a failed prefit diagnostic.
+An isolated material-locked retry cannot clear a failed count diagnostic
+or resolve a multiple-solution classification from the free prefit.
 At a physical roughness limit, all direct owners must qualify before the axis
 is masked in the joint covariance. The other parameters retain the marginal
 uncertainty of the coupled fit. Active derived inequalities remain blocking.
@@ -425,7 +457,10 @@ withheld beside another blocking reason the result stays in review whatever a la
 profile shows, so no layer profile is requested. Instrument nuisances keep their own
 rules.
 
-Roughness profiles hold the physical value in Å while the 49% geometric cap moves
+At the moving cap the solver can adjust geometry within its scaled equality
+tolerance of `1e-9` and decode the original target again. A larger violation
+leaves the point infeasible. Roughness profiles hold the physical value in Å
+while the 49% geometric cap moves
 with the neighbouring thickness. A roughness reported at physical zero or at that
 moving cap stays a visible boundary notice instead of a blocking hit only when its
 fixed-Å profile resolves it: the value lies in the support interval, the interval

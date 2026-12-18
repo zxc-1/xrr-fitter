@@ -7,6 +7,7 @@ from scipy.optimize import lsq_linear
 
 from xrr_fitter.analysis.covariance import RANK_RTOL
 from xrr_fitter.analysis.derivatives import physical_parameter_jacobian
+from xrr_fitter.analysis.profile_paths import profile_support_interval
 from xrr_fitter.analysis.roughness_quality import NORMAL_95, at_moving_cap
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
@@ -90,6 +91,11 @@ def _resolution(name, value):
     return None
 
 
+def _regional_weights(problem):
+    mask = problem.data.fit_mask
+    return np.array_equal(problem.weights[mask], region_weights(problem.region_labels[mask]))
+
+
 def _native_oxide_review_axes(problem, covariance):
     """Use a normal half-width only with identifiable structural coordinates."""
     # A zero or capped roughness needs its physical profile. Its unavailable
@@ -99,8 +105,7 @@ def _native_oxide_review_axes(problem, covariance):
     data = problem.data
     if data.intensity_sigma_raw is not None or data.intensity_sigma_normalized is not None:
         return set()
-    mask = data.fit_mask
-    if not np.array_equal(problem.weights[mask], region_weights(problem.region_labels[mask])):
+    if not _regional_weights(problem):
         return set()
     return {
         f"component.{index}.thickness_a"
@@ -158,11 +163,38 @@ def _has_count_concern(reasons):
     return any(reason.startswith("count weighting sensitive: ") for reason in reasons)
 
 
+def _broad_support(profile):
+    """A support wider than twice the 1.5 Å precision target cannot resolve a single estimate."""
+    bounds = profile_support_interval(profile)
+    return bounds is not None and bounds[1] - bounds[0] > 2.0 * 1.5
+
+
+def _background_coupled(report, free):
+    # Reweighting reduces high-angle leverage. Keep it when the background
+    # already trades off with the fitted interfaces.
+    for first, second, _ in report.strong_correlations:
+        pair = {first, second}
+        if "instrument.background" in pair and pair & free:
+            return True
+    return False
+
+
+def _weak_roughness(problem, report):
+    if report is None or report.parameter_members is not None or not _regional_weights(problem):
+        return False
+    free = {v.name for v in problem.variables if v.transform == "roughness_fraction"}
+    if _background_coupled(report, free):
+        return False
+    return any(_broad_support(p) for p in report.profiles if p.name in free and p.interval_kind == "loss_support")
+
+
 def requires_count_recovery(problem, best, report, reasons):
     """A moving cap can mask a count shift. Re-estimate once and require every gate again."""
     sensitive = "count weighting sensitive: "
     allowed = ("optimizer evaluation budget exhausted", "parameter boundary hit")
-    if not reasons or any(reason not in allowed and not reason.startswith(sensitive) for reason in reasons):
+    if not reasons:
+        return _weak_roughness(problem, report)
+    if any(reason not in allowed and not reason.startswith(sensitive) for reason in reasons):
         return False
     if _has_count_concern(reasons):
         return True

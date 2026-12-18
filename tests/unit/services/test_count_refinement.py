@@ -83,3 +83,43 @@ def test_refit_is_never_requested_for_an_incompatible_data_source():
     modified = replace(problem, data=data)
     reasons = ("count weighting sensitive: component.0.thickness_a",)
     assert fitting._count_recovery(_prepared(modified), _search(modified), None, reasons, cancelled=None) is None
+
+
+@pytest.mark.parametrize("width, expected", [(1.0, False), (3.0, False), (5.0, True)])
+def test_count_recovery_probes_weak_roughness_only_with_usable_evidence(width, expected):
+    from tests.unit.fit.test_count_refinement import _instrument_problem
+
+    from xrr_fitter.model.analysis import ParameterProfile
+
+    name = "component.0.roughness_a"
+    problem = _instrument_problem(name)
+    search = _search(problem)
+    profile = ParameterProfile(
+        name,
+        np.array([0.0, width, width + 1]),
+        np.array([0.1, 0.102, 0.11]),
+        False,
+        True,
+        delta_total=1.2,
+        objective_point_count=600,
+        objective_threshold=0.102,
+    )
+    report = SimpleNamespace(parameter_members=None, profiles=(profile,), strong_correlations=())
+    result = SimpleNamespace(uncertainty=report)
+
+    def recover(reasons=(), role=AutomaticRole.SINGLE):
+        return fitting._count_recovery(_prepared(problem, role), search, result, reasons, cancelled=None)
+
+    assert (recover() is not None) == expected
+    assert recover(role=AutomaticRole.JOINT) is None
+    assert recover(("systematic residual",)) is None
+    report.strong_correlations = ((name, "instrument.background", -0.999),)
+    assert recover() is None
+    assert recover(("count weighting sensitive: component.0.thickness_a",)) is not None
+    assert recover(("count weighting sensitive: component.0.thickness_a",), AutomaticRole.JOINT) is not None
+    report.strong_correlations = ()
+    report.parameter_members = ((),)
+    assert recover() is None
+    report.parameter_members = None
+    report.profiles = (replace(profile, name="instrument.scale"),)
+    assert recover() is None

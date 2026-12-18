@@ -391,7 +391,8 @@ def test_roughness_gradient_reuses_only_the_exact_initial_system(monkeypatch):
     assert evaluations[0][index] != evaluations[1][index]
 
 
-def test_physical_slice_restores_geometry_roundoff_without_clipping_reported_sigma(monkeypatch):
+@pytest.mark.parametrize("gap", [0.0, 1e-10])
+def test_physical_slice_restores_geometry_roundoff_without_clipping_reported_sigma(monkeypatch, gap):
     module = import_module("xrr_fitter.analysis.roughness_profiles")
     name = "backing.roughness_a"
     problem = _roughness_slice_problem(name)
@@ -403,7 +404,7 @@ def test_physical_slice_restores_geometry_roundoff_without_clipping_reported_sig
     original[index] = 1.0
     cap = values_by_name(problem, original)[name]
     transformed = coordinate.encode(original)
-    transformed[index] = np.nextafter(transformed[index], np.inf)
+    transformed[index] = np.nextafter(transformed[index] + gap, np.inf)
     target = coordinate.reported(transformed)
     assert target > cap
     monkeypatch.setattr(module, "minimize", lambda _fun, start, **_kwargs: SimpleNamespace(success=True, x=start))
@@ -423,6 +424,18 @@ def test_physical_slice_restores_geometry_roundoff_without_clipping_reported_sig
 
     assert values_by_name(problem, decoded)[name] == target
     assert values_by_name(problem, decoded)[THICKNESS] > values_by_name(problem, original)[THICKNESS]
+
+
+def test_large_slice_errors_cannot_be_repaired_as_equality_roundoff():
+    module = import_module("xrr_fitter.analysis.roughness_profiles")
+    name = "backing.roughness_a"
+    problem = _roughness_slice_problem(name)
+    index = next(i for i, axis in enumerate(problem.variables) if axis.name == name)
+    coordinate = module._RoughnessCoordinate(problem, name, index, 0.0, 50.0)
+    unit = encode_physical_vector(problem, {THICKNESS: 12.0}).copy()
+    unit[index] = 1.0
+    target = coordinate.physical(unit) + 1e-6
+    assert module._verified_slice(coordinate, unit, target, index, target / 50) is None
 
 
 @pytest.mark.parametrize("error_type", [EvaluationConstraintError, RuntimeError])

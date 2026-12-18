@@ -10,7 +10,12 @@ from xrr_fitter.analysis.bootstrap_samples import bootstrap_failure_blocks
 from xrr_fitter.analysis.boundaries import ZERO_NUISANCE_NAMES, advisory_boundary_hits
 from xrr_fitter.analysis.classification import converged_numerical_witness
 from xrr_fitter.analysis.count_sensitivity import count_weighting_concerns
-from xrr_fitter.analysis.profile_paths import measured_profile_side, profile_support_interval
+from xrr_fitter.analysis.profile_paths import (
+    SPILL_ANGLE,
+    flat_spill_support,
+    measured_profile_side,
+    profile_support_interval,
+)
 from xrr_fitter.analysis.roughness_quality import (
     NORMAL_95,
     resolved_cap_roughness,
@@ -20,7 +25,7 @@ from xrr_fitter.analysis.roughness_quality import (
     roughness_profile_names,
 )
 from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
-from xrr_fitter.model.fitting import candidate_selection_objective
+from xrr_fitter.model.fitting import FitEvaluationContext, candidate_selection_objective
 from xrr_fitter.model.search import evaluation_budget_exhausted
 
 SEARCH_UPGRADE_EVIDENCE = frozenset(
@@ -34,6 +39,7 @@ SEARCH_UPGRADE_EVIDENCE = frozenset(
     }
 )
 PROFILE_REVIEW_EVIDENCE = frozenset({"primary_profile_open"})
+AUTOMATIC_PROFILE_LIMIT = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +340,27 @@ def _with_layer_profiles(names, primary, uncertain, report, reasons, limit):
     return (*primary, *extra)[:limit]
 
 
+def _with_spill_profile(problem, names, profiles, report, limit):
+    """A free footprint can use a spare slot without displacing structural diagnostics."""
+    if not isinstance(problem, FitEvaluationContext) or problem.config.noise_model != "robust_log":
+        return profiles
+    if len(profiles) >= limit or SPILL_ANGLE not in names or SPILL_ANGLE in profiles:
+        return profiles
+    if _owned_profiles(report, lambda name: name == SPILL_ANGLE):
+        return profiles
+    return (*profiles, SPILL_ANGLE)
+
+
+def saturated_spill_support(problem, result):
+    """A physical plateau needs no additional nuisance optimization."""
+    report = result.uncertainty
+    if report is None or len(report.profiles) < AUTOMATIC_PROFILE_LIMIT or report.parameter_members is not None:
+        return None
+    if any(p.name == SPILL_ANGLE for p in report.profiles):
+        return None
+    return flat_spill_support(problem, result.best_candidate.unit_vector)
+
+
 def _search_upgrade(evidence: tuple[str, ...], budget_exhausted: bool) -> bool:
     return budget_exhausted or any(code in SEARCH_UPGRADE_EVIDENCE for code in evidence)
 
@@ -375,7 +402,7 @@ def _converged_witness(candidates, winner):
 def assess_automatic_quality(
     problem: object,
     result: object,
-    profile_limit: int = 4,
+    profile_limit: int = AUTOMATIC_PROFILE_LIMIT,
 ) -> AutomaticQualityDecision:
     """Translate fast report evidence into bounded automatic follow-up work."""
     if profile_limit < 0:
@@ -403,6 +430,7 @@ def assess_automatic_quality(
     )
     uncertain = _unresolved_layer_uncertainty(problem, best, report)
     profiles = _with_layer_profiles(names, profiles, uncertain, report, reasons, profile_limit)
+    profiles = _with_spill_profile(problem, names, profiles, report, profile_limit)
     reasons.extend("unresolved parameter uncertainty: " + name for name in uncertain)
     budget_exhausted = _unstable_budget_limit(result)
     if budget_exhausted:

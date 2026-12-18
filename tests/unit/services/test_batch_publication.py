@@ -98,3 +98,59 @@ def test_publication_drops_incompatible_resume_checkpoint(checkpoint_changes):
 
     assert updated.checkpoint is None
     assert updated.last_valid_result is fitted
+
+
+def test_saturated_spill_support_survives_automatic_publication_and_reload(monkeypatch, tmp_path):
+    from tests.support.model_cases import project
+    from tests.unit.analysis.test_background_boundaries import _single_report, _weak_footprint
+    from tests.unit.services.test_fitting import _automatic_prepared, _stage_e_search
+
+    from xrr_fitter.model.analysis import ConfidenceClass, FitResult, ParameterProfile
+    from xrr_fitter.model.automation import AutomaticRole, DatasetAutomation
+    from xrr_fitter.services import fitting
+
+    problem = _weak_footprint()
+    prepared = _automatic_prepared(problem)
+    dataset = replace(
+        prepared.updated_dataset,
+        fit_mask=tuple(map(bool, problem.data.fit_mask)),
+        automation=DatasetAutomation("batch", "sample", AutomaticRole.SINGLE),
+    )
+    prepared = replace(prepared, updated_dataset=dataset)
+    search = _stage_e_search(problem)
+    profiles = tuple(
+        ParameterProfile(
+            axis.name,
+            axis.initial + np.array([-0.1, 0.0, 0.1]),
+            np.array([2.0, 0.0, 2.0]),
+            True,
+            True,
+            delta_total=1.0,
+        )
+        for axis in problem.parameter_definitions[:4]
+    )
+    report = replace(_single_report(problem), profiles=profiles)
+    fitted = FitResult.from_search(search, confidence=ConfidenceClass.TRUSTED, uncertainty=report)
+    monkeypatch.setattr(fitting, "run_fit_search", lambda *_args, **_kwargs: search)
+    monkeypatch.setattr(fitting, "run_analysis", lambda *_args, **_kwargs: fitted)
+    outcome = fitting.fit_automatic_prepared_dataset(prepared, local_workers=1)
+    assert outcome.passed
+    updated, published = _publication()._commit_automatic_result(project(dataset), 0, prepared, outcome, refining=False)
+    assert updated.datasets[0].last_valid_result is published.fit_result is outcome.fit_result
+    assert outcome.prepared.updated_dataset.last_valid_result is outcome.fit_result
+    _assert_saved_support(updated, profiles, problem, tmp_path / "reported.xrrproj.json")
+
+
+def _assert_saved_support(updated, profiles, problem, path):
+    from xrr_fitter.io.project_codec import load_project, save_project
+
+    save_project(updated, path)
+    reopened = load_project(path).datasets[0]
+    assert reopened.automation.statistics_member
+    *structural, support = reopened.last_valid_result.uncertainty.profiles
+    assert [item.name for item in structural] == [item.name for item in profiles]
+    assert support.name == "instrument.footprint_spill_angle_deg"
+    assert support.method == "flat_footprint_at_fixed_parameters"
+    assert support.unavailable_reason == "spill_flat_region_only"
+    assert support.confidence_level is None and not support.upper_closed
+    np.testing.assert_allclose(support.values, [0.0, problem.data.two_theta_deg[0] / 2])

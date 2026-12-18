@@ -57,7 +57,7 @@ import numpy as np
 from scipy.optimize import least_squares, minimize, minimize_scalar
 
 from xrr_fitter.analysis.profile_paths import default_profile_path_merge as default_profile_path_merge
-from xrr_fitter.analysis.profile_paths import loss_support_delta
+from xrr_fitter.analysis.profile_paths import loss_support_delta, spill_grid
 from xrr_fitter.analysis.profile_paths import profile_covers_value as profile_covers_value
 from xrr_fitter.analysis.profile_selection import (
     _degeneracy_profile_names,  # noqa: F401
@@ -128,6 +128,7 @@ class _Setup:
     delta: float
     penalty: float
     name: str
+    angular: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +211,7 @@ def _prepare(
     steps: int,
     name: str | None,
     objective_delta: float | None,
+    angular_sampling: tuple[float, float] | None = None,
 ) -> _Setup:
     """Validate scan declarations and evaluate the authoritative center.
 
@@ -228,7 +230,12 @@ def _prepare(
     if not isfinite(center_objective):
         raise ValueError("profile center objective must be finite")
     delta = _profile_delta(center_objective, objective_delta)
-    grid = _profile_grid(lower, upper, steps, float(center[parameter_index]))
+    fixed = float(center[parameter_index])
+    grid = (
+        _profile_grid(lower, upper, steps, fixed)
+        if angular_sampling is None
+        else spill_grid(fixed, steps, angular_sampling)
+    )
     nuisance = tuple(index for index in range(center.size) if index != parameter_index)
     penalty = center_objective + max(1.0, abs(center_objective), 1000.0 * delta)
     return _Setup(
@@ -242,6 +249,7 @@ def _prepare(
         delta,
         penalty,
         str(parameter_index) if name is None else name,
+        angular_sampling is not None,
     )
 
 
@@ -347,6 +355,34 @@ def _residual_nuisance(
     )
 
 
+def _optimized_nuisance_point(
+    callbacks: _Callbacks,
+    setup: _Setup,
+    fixed: float,
+    start: np.ndarray,
+    best: float,
+    residual_loss: object,
+    max_nfev: int | None,
+) -> tuple[np.ndarray, float, np.ndarray]:
+    optimized = (
+        _scalar_nuisance(callbacks, setup, fixed, start)
+        if callbacks.residual is None
+        else _residual_nuisance(callbacks, setup, fixed, start, residual_loss, max_nfev)
+    )
+    callbacks.poll()
+    nuisance = np.asarray(optimized.x, dtype=float)
+    observed = np.inf
+    if nuisance.shape == start.shape and np.all(np.isfinite(nuisance)):
+        nuisance = np.clip(nuisance, 0.0, 1.0)
+        observed = float(callbacks.objective(_trial(setup, fixed, nuisance)))
+        if isfinite(observed) and observed < best:
+            start, best = nuisance, observed
+    if setup.angular and best >= _closure_threshold(setup) and not (isfinite(observed) and optimized.success):
+        # A feasible nuisance start only bounds the minimum from above.
+        best = np.inf
+    return _trial(setup, fixed, start), best, start
+
+
 def _profile_point(
     callbacks: _Callbacks,
     setup: _Setup,
@@ -355,12 +391,7 @@ def _profile_point(
     residual_loss: object,
     max_nfev: int | None,
 ) -> tuple[np.ndarray, float, np.ndarray]:
-    """Optimize nuisance coordinates for one fixed profile coordinate.
-
-    A no-nuisance profile evaluates directly. Otherwise the configured scalar or
-    residual solver may improve the best deterministic start, but malformed or
-    nonfinite optimizer output cannot replace that finite fallback.
-    """
+    """Optimize nuisance coordinates for one fixed profile coordinate."""
     callbacks.poll()
     if not setup.nuisance:
         trial = _trial(setup, fixed)
@@ -368,19 +399,7 @@ def _profile_point(
     start, best = _best_start(callbacks, setup, fixed, warm)
     if callbacks.coordinate_solver is not None:
         return _solved_profile_point(callbacks, setup, fixed, start)
-    optimized = (
-        _scalar_nuisance(callbacks, setup, fixed, start)
-        if callbacks.residual is None
-        else _residual_nuisance(callbacks, setup, fixed, start, residual_loss, max_nfev)
-    )
-    callbacks.poll()
-    nuisance = np.asarray(optimized.x, dtype=float)
-    if nuisance.shape == start.shape and np.all(np.isfinite(nuisance)):
-        nuisance = np.clip(nuisance, 0.0, 1.0)
-        observed = float(callbacks.objective(_trial(setup, fixed, nuisance)))
-        if isfinite(observed) and observed < best:
-            start, best = nuisance, observed
-    return _trial(setup, fixed, start), best, start
+    return _optimized_nuisance_point(callbacks, setup, fixed, start, best, residual_loss, max_nfev)
 
 
 def _solved_profile_point(
@@ -769,19 +788,17 @@ def _refine_transitions(
     discovered = np.any(
         _supported_points(np.asarray(probe_objectives, dtype=float), _profile_minimum(objectives) + setup.delta)
     )
-    return (
-        refined
-        if discovered
+    return _refined_profile_scan(callbacks, setup, original, refined, discovered, value_cache)
+
+
+def _refined_profile_scan(callbacks, setup, original, refined, discovered, value_cache):
+    retain = (
+        setup.angular
+        or discovered
         or _refinement_revealed_gap(original, refined)
-        or _support_expanded(
-            callbacks,
-            setup,
-            original,
-            refined,
-            value_cache,
-        )
-        else original
+        or _support_expanded(callbacks, setup, original, refined, value_cache)
     )
+    return refined if retain else original
 
 
 def _dense_basin_search(
@@ -851,6 +868,10 @@ def _publish_profile(
     reportable = np.isfinite(values)
     callbacks.poll()
     metadata = dict(plan.interval_options or {})
+    if setup.angular and not (upper_closed and (lower_closed or units[connected][0] == 0.0)):
+        metadata.update(
+            interval_kind="unavailable", confidence_level=None, unavailable_reason="spill_support_not_bracketed"
+        )
     return ParameterProfile(
         setup.name,
         values[reportable],
@@ -883,6 +904,7 @@ def _prepare_profile_plan(
     seek_basin: bool = False,
     interval_options: Mapping[str, object] | None = None,
     coordinate_solver: CoordinateSolver | None = None,
+    angular_sampling: tuple[float, float] | None = None,
 ) -> _ProfilePlan:
     """Validate callbacks and freeze all state needed after task submission."""
     callbacks = _Callbacks(objective, value_mapper, gradient, residual, residual_jacobian, cancelled, coordinate_solver)
@@ -895,6 +917,7 @@ def _prepare_profile_plan(
         steps,
         name,
         objective_delta,
+        angular_sampling,
     )
     return _ProfilePlan(
         callbacks,
@@ -989,6 +1012,7 @@ def profile_parameter(
     cancelled: Callable[[], bool] | None = None,
     interval_options: Mapping[str, object] | None = None,
     coordinate_solver: CoordinateSolver | None = None,
+    angular_sampling: tuple[float, float] | None = None,
 ) -> ParameterProfile:
     """Build one profile without requesting a fitting continuation.
 
@@ -1015,6 +1039,7 @@ def profile_parameter(
         seek_basin=False,
         interval_options=interval_options,
         coordinate_solver=coordinate_solver,
+        angular_sampling=angular_sampling,
     )[0]
 
 

@@ -15,6 +15,7 @@ from xrr_fitter.fit.stages import _summary
 from xrr_fitter.model.automation import AutomaticRole
 from xrr_fitter.model.data import has_count_observations
 from xrr_fitter.model.provenance import fit_search_provenance_sha256
+from xrr_fitter.model.search import evaluation_budget_exhausted
 
 COUNT_REFIT_SUFFIX = "-count-refit"
 COUNT_REFINEMENT = "计数数据复核，已按邻点计数估计精度并重新拟合全部最终候选。"
@@ -96,18 +97,22 @@ def _unused(candidate):
     )
 
 
-def _resolution_probes(problem, unit):
-    # Symmetric broadening has zero first derivative at zero width. A step of
+def _width_probes(problem, unit):
+    # Resolution and interfacial roughness enter through squared widths.
+    # Both have zero first derivative at zero width. A step of
     # eps**(1/4) resolves a second-order change of order sqrt(eps) in unit space.
     step = np.finfo(float).eps ** 0.25
     for index, axis in enumerate(problem.variables):
-        if axis.name != "instrument.relative_sigma":
-            continue
-        for change in (step, -step):
+        if axis.transform == "roughness_fraction" and unit[index] < step:
             probe = unit.copy()
-            probe[index] += change
-            if 0.0 <= probe[index] <= 1.0:
-                yield probe
+            probe[index] += step
+            yield probe
+        elif axis.name == "instrument.relative_sigma":
+            for change in (step, -step):
+                probe = unit.copy()
+                probe[index] += change
+                if 0.0 <= probe[index] <= 1.0:
+                    yield probe
 
 
 def _poll(cancelled):
@@ -126,18 +131,57 @@ def _improving_probe(problem, solved, probes, cancelled):
     return start, best
 
 
+def _count_width_indices(problem):
+    return tuple(
+        i
+        for i, axis in enumerate(problem.variables)
+        if (axis.transform == "roughness_fraction" or axis.name == "instrument.relative_sigma")
+        and problem.parameter_definitions[axis.parameter_index].lower == 0.0
+    )
+
+
+def _width_budget(problem, unit, widths, maximum):
+    # The unit-coordinate retry helps at the upper cap. At zero the
+    # derivative vanishes, so keep the full budget for the squared width.
+    if maximum < 4:
+        return maximum
+    for i in widths:
+        if problem.variables[i].transform == "roughness_fraction" and 1.0 - unit[i] <= np.sqrt(np.finfo(float).eps):
+            return (maximum + 1) // 2
+    return maximum
+
+
+def _solve_widths(problem, unit, maximum, cancelled, widths):
+    # At a moving roughness cap a poorly scaled step can trap dogbox.
+    # Escaping needs the original start, since the stalled iterate can
+    # already lie on the same active face in both coordinate systems.
+    first = _width_budget(problem, unit, widths, maximum)
+    solved = solve_local(problem, unit, max_nfev=first, cancelled=cancelled, method="dogbox", scaled_widths=widths)
+    if first == maximum or not evaluation_budget_exhausted(solved.stop_reason):
+        return solved
+    _poll(cancelled)
+    retry = solve_local(problem, unit, max_nfev=maximum - solved.nfev, cancelled=cancelled, method="dogbox")
+    better = retry.evaluation.valid and (
+        not solved.evaluation.valid or retry.evaluation.objective <= solved.evaluation.objective
+    )
+    chosen = retry if better else solved
+    reason = "unit_retry:" if better else "unit_retry_rejected:"
+    return replace(chosen, stop_reason=reason + chosen.stop_reason, nfev=solved.nfev + retry.nfev)
+
+
 def _solve_count(problem, unit, maximum, cancelled):
-    solved = solve_local(problem, unit, max_nfev=maximum, cancelled=cancelled, method="dogbox")
-    probes = tuple(_resolution_probes(problem, solved.unit_vector))
+    widths = _count_width_indices(problem)
+    solved = _solve_widths(problem, unit, maximum, cancelled, widths)
+    probes = tuple(_width_probes(problem, solved.unit_vector))
     spent = solved.nfev + len(probes)
     if not probes or spent >= maximum or not solved.evaluation.valid:
         return solved
     start, best = _improving_probe(problem, solved, probes, cancelled)
     if start is None:
         return replace(solved, nfev=spent)
-    trial = solve_local(problem, start, max_nfev=maximum - spent, cancelled=cancelled, method="dogbox")
+    trial = _solve_widths(problem, start, maximum - spent, cancelled, widths)
     chosen = trial if trial.evaluation.valid and trial.evaluation.objective <= best else solved
-    return replace(chosen, stop_reason="resolution_probe:" + chosen.stop_reason, nfev=spent + trial.nfev)
+    return replace(chosen, stop_reason="width_probe:" + chosen.stop_reason, nfev=spent + trial.nfev)
 
 
 def _refine(problem, old, cancelled):
