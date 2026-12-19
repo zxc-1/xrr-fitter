@@ -11,6 +11,7 @@ from scipy.optimize import minimize, minimize_scalar
 from xrr_fitter.evaluation import EvaluationConstraintError, evaluate_model, values_by_name
 from xrr_fitter.model.analysis import ParameterProfile
 from xrr_fitter.model.fitting import FitEvaluationContext
+from xrr_fitter.model.profile import connected_support
 
 Scalar = Callable[[np.ndarray], float]
 SPILL_ANGLE = "instrument.footprint_spill_angle_deg"
@@ -125,28 +126,72 @@ def unresolved_spill(names, problems, mappings, unit, objective):
     return tuple(excluded)
 
 
+def supported_points(objectives: np.ndarray, threshold: float) -> np.ndarray:
+    return np.isfinite(objectives) & (objectives <= threshold)
+
+
+def support_envelope(
+    values: np.ndarray,
+    objectives: np.ndarray,
+    delta: float,
+) -> tuple[float, float] | None:
+    """Interpolate the outer reported interval supported within ``delta``.
+
+    Crossing interpolation occurs in square-root objective height, matching the
+    likelihood-ratio scale used by profile closure. Stable sorting permits
+    derived values whose physical ordering differs from unit-grid ordering.
+    """
+    finite = np.isfinite(values) & np.isfinite(objectives)
+    if not np.any(finite):
+        return None
+    order = np.argsort(values[finite], kind="stable")
+    reported = values[finite][order]
+    costs = objectives[finite][order]
+    best = float(np.min(costs))
+    supported = supported_points(costs, best + delta)
+    indices = np.flatnonzero(supported[:-1] != supported[1:])
+    left_heights = np.sqrt(np.maximum(0.0, costs[indices] - best))
+    right_heights = np.sqrt(np.maximum(0.0, costs[indices + 1] - best))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fractions = (np.sqrt(delta) - left_heights) / (right_heights - left_heights)
+    fractions = np.where(np.isfinite(fractions), fractions, np.where(supported[indices], 0.0, 1.0))
+    fractions = np.clip(fractions, 0.0, 1.0)
+    crossings = reported[indices] + fractions * (reported[indices + 1] - reported[indices])
+    supported_values = reported[supported]
+    lower = np.concatenate((supported_values, crossings[~supported[indices]]))
+    upper = np.concatenate((supported_values, crossings[supported[indices]]))
+    return float(np.min(lower)), float(np.max(upper))
+
+
+def refinement_revealed_gap(
+    original: tuple[np.ndarray, np.ndarray, np.ndarray],
+    refined: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> bool:
+    """Keep an infeasible probe between two formerly adjacent feasible points."""
+    units, _, objectives = original
+    invalid = refined[0][~np.isfinite(refined[2])]
+    right = np.searchsorted(units, invalid, side="right")
+    right = right[(0 < right) & (right < units.size)]
+    feasible = np.isfinite(objectives)
+    return bool(np.any(feasible[right - 1] & feasible[right]))
+
+
+def transition_indices(
+    values: np.ndarray, objectives: np.ndarray, supported: np.ndarray, *, measured_only: bool
+) -> np.ndarray:
+    """Find support transitions with an interior representable midpoint."""
+    transitions = supported[:-1] != supported[1:]
+    if measured_only:
+        # Further fixed-coordinate bisections need two measured endpoints.
+        # A failed slice must remain a gap, even if a more distant solve succeeded.
+        transitions &= np.isfinite(objectives[:-1]) & np.isfinite(objectives[1:])
+    midpoint = 0.5 * (values[:-1] + values[1:])
+    return np.flatnonzero(transitions & (values[:-1] < midpoint) & (midpoint < values[1:]))
+
+
 def profile_support_interval(profile: ParameterProfile) -> tuple[float, float] | None:
     """Report only the connected support component containing the profile minimum."""
-    if profile.interval_kind == "unavailable":
-        return None
-    order = np.argsort(profile.values, kind="stable")
-    x, first = np.unique(profile.values[order], return_index=True)
-    y = np.minimum.reduceat(profile.objectives[order], first)
-    if not np.any(np.isfinite(y)) or profile.objective_delta is None:
-        return None
-    y = np.where(np.isfinite(y), y, np.inf)
-    best = int(np.argmin(y))
-    threshold = profile.objective_threshold
-    if threshold is None:
-        threshold = float(y[best] + profile.objective_delta)
-    if y[best] > threshold:
-        return None
-    outside = np.flatnonzero(y > threshold)
-    left = int(np.max(outside[outside < best], initial=-1) + 1)
-    right = int(np.min(outside[outside > best], initial=x.size) - 1)
-    lower = x[left] if left == 0 else _support_crossing(x, y, left, left - 1, threshold)
-    upper = x[right] if right == x.size - 1 else _support_crossing(x, y, right, right + 1, threshold)
-    return float(lower), float(upper)
+    return profile.support_interval
 
 
 def profile_threshold(profile: ParameterProfile) -> float:
@@ -170,37 +215,15 @@ def measured_profile_side(profile: ParameterProfile, value: float, direction: in
     return False
 
 
-def _support_crossing(x, y, inside, outside, threshold):
-    if not np.isfinite(y[outside]):
-        return x[inside]
-    minimum = float(np.min(y))
-    a, b, target = np.sqrt(np.maximum(0.0, np.array([y[inside], y[outside], threshold]) - minimum))
-    return x[inside] + (target - a) / (b - a) * (x[outside] - x[inside])
-
-
 def profile_covers_value(
     profile: ParameterProfile,
     value: float,
     *,
     objective_delta: float | None = None,
 ) -> bool:
-    if profile.interval_kind == "unavailable":
-        return False
-    values = np.asarray(profile.values, dtype=float)
-    objectives = np.asarray(profile.objectives, dtype=float)
-    finite = np.isfinite(values) & np.isfinite(objectives)
-    if not np.any(finite):
-        return False
-    order = np.argsort(values[finite], kind="stable")
-    x, y = values[finite][order], objectives[finite][order]
-    best = float(np.min(y))
-    delta = profile.objective_delta if objective_delta is None else objective_delta
-    if delta is None:
-        return False
-    if value < x[0] or value > x[-1]:
-        return False
-    interpolated = float(np.interp(value, x, np.sqrt(np.maximum(0.0, y - best))))
-    return interpolated <= np.sqrt(delta) + 32.0 * np.finfo(float).eps
+    """Use the published component unless a different minimum-relative delta is requested."""
+    bounds = connected_support(profile, objective_delta)
+    return bounds is not None and bounds[0] <= value <= bounds[1]
 
 
 def _path_objective(problem_or_objective: object) -> Scalar:

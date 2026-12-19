@@ -15,8 +15,9 @@ Jacobian path through bounded least squares.
 
 Coarse support transitions are refined at their midpoints. A lower basin found
 by a coarse point is recentered with all coordinates free before interval
-closure is decided. Refinement is retained when it finds threshold support,
-expands the reported support envelope, or reveals a gap in the feasible domain.
+closure is decided. Fixed physical slices retain every refinement at the
+published closure level. Other scans retain angular probes, new support,
+expanded support envelopes and gaps in the feasible domain.
 A reported interval uses the continuous scan around the center. Basin recovery
 considers every feasible probe.
 
@@ -57,7 +58,14 @@ import numpy as np
 from scipy.optimize import least_squares, minimize, minimize_scalar
 
 from xrr_fitter.analysis.profile_paths import default_profile_path_merge as default_profile_path_merge
-from xrr_fitter.analysis.profile_paths import loss_support_delta, spill_grid
+from xrr_fitter.analysis.profile_paths import (
+    loss_support_delta,
+    refinement_revealed_gap,
+    spill_grid,
+    support_envelope,
+    supported_points,
+    transition_indices,
+)
 from xrr_fitter.analysis.profile_paths import profile_covers_value as profile_covers_value
 from xrr_fitter.analysis.profile_selection import (
     _degeneracy_profile_names,  # noqa: F401
@@ -85,6 +93,8 @@ Vector = Callable[[np.ndarray], np.ndarray]
 CoordinateSolver = Callable[[np.ndarray, int | None, float | None], tuple[np.ndarray, bool] | None]
 # Scalar nuisance convergence tolerance; interval deltas have their own scale.
 PROFILE_SOLVER_TOLERANCE = 1e-6
+FIXED_SLICE_DEPTH = 7
+INITIAL_REFINEMENT_DEPTH = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,10 +514,6 @@ def _profile_minimum(objectives: np.ndarray) -> float:
     return np.inf if finite.size == 0 else float(np.min(finite))
 
 
-def _supported_points(objectives: np.ndarray, threshold: float) -> np.ndarray:
-    return np.isfinite(objectives) & (objectives <= threshold)
-
-
 def _center_component(setup: _Setup, units: np.ndarray, objectives: np.ndarray) -> slice:
     """Locate the feasible run containing the authoritative center."""
     center = int(np.argmin(np.abs(units - setup.center[setup.index])))
@@ -550,39 +556,6 @@ def _reported_values(
     return np.asarray(values, dtype=float)
 
 
-def _support_envelope(
-    values: np.ndarray,
-    objectives: np.ndarray,
-    delta: float,
-) -> tuple[float, float] | None:
-    """Interpolate the outer reported interval supported within ``delta``.
-
-    Crossing interpolation occurs in square-root objective height, matching the
-    likelihood-ratio scale used by profile closure. Stable sorting permits
-    derived values whose physical ordering differs from unit-grid ordering.
-    """
-    finite = np.isfinite(values) & np.isfinite(objectives)
-    if not np.any(finite):
-        return None
-    order = np.argsort(values[finite], kind="stable")
-    reported = values[finite][order]
-    costs = objectives[finite][order]
-    best = float(np.min(costs))
-    supported = _supported_points(costs, best + delta)
-    indices = np.flatnonzero(supported[:-1] != supported[1:])
-    left_heights = np.sqrt(np.maximum(0.0, costs[indices] - best))
-    right_heights = np.sqrt(np.maximum(0.0, costs[indices + 1] - best))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        fractions = (np.sqrt(delta) - left_heights) / (right_heights - left_heights)
-    fractions = np.where(np.isfinite(fractions), fractions, np.where(supported[indices], 0.0, 1.0))
-    fractions = np.clip(fractions, 0.0, 1.0)
-    crossings = reported[indices] + fractions * (reported[indices + 1] - reported[indices])
-    supported_values = reported[supported]
-    lower = np.concatenate((supported_values, crossings[~supported[indices]]))
-    upper = np.concatenate((supported_values, crossings[supported[indices]]))
-    return float(np.min(lower)), float(np.max(upper))
-
-
 def _support_expanded(
     callbacks: _Callbacks,
     setup: _Setup,
@@ -595,7 +568,7 @@ def _support_expanded(
         connected = _center_component(setup, units, objectives)
         costs = objectives[connected]
         values = _reported_values(callbacks, units[connected], vectors[connected], costs, value_cache)
-        return _support_envelope(values, costs, setup.delta)
+        return support_envelope(values, costs, setup.delta)
 
     original_envelope, refined_envelope = envelope(original), envelope(refined)
     if original_envelope is None or refined_envelope is None:
@@ -712,19 +685,6 @@ def _merge_profile_points(
     return values[order], vectors[order], objectives[order]
 
 
-def _refinement_revealed_gap(
-    original: tuple[np.ndarray, np.ndarray, np.ndarray],
-    refined: tuple[np.ndarray, np.ndarray, np.ndarray],
-) -> bool:
-    """Keep an infeasible probe between two formerly adjacent feasible points."""
-    units, _, objectives = original
-    invalid = refined[0][~np.isfinite(refined[2])]
-    right = np.searchsorted(units, invalid, side="right")
-    right = right[(0 < right) & (right < units.size)]
-    feasible = np.isfinite(objectives)
-    return bool(np.any(feasible[right - 1] & feasible[right]))
-
-
 def _refine_transitions(
     callbacks: _Callbacks,
     setup: _Setup,
@@ -737,9 +697,9 @@ def _refine_transitions(
     """Refine threshold crossings and retain only evidence-bearing probes.
 
     A materially better coarse point first receives a full-dimensional recenter.
-    Up to two midpoint depths then probe every support transition. The refined
-    set replaces the coarse set when it reveals support, a gap in feasibility,
-    or an expanded interval beyond floating-point tolerance.
+    Two midpoint depths probe each transition. A physical slice can have a
+    flat bottom followed by a steep rise when a nuisance hits a bound. Resolve
+    its finite brackets to within 1/128 of a grid cell before interpolation.
     """
     values = setup.grid
     best = _profile_minimum(objectives)
@@ -762,10 +722,11 @@ def _refine_transitions(
             )
     original = values, vectors, objectives
     probe_objectives: list[float] = []
-    for _depth in range(2):
-        best = _profile_minimum(objectives)
-        supported = _supported_points(objectives, best + setup.delta)
-        crossings = np.flatnonzero(supported[:-1] != supported[1:])
+    physical = callbacks.coordinate_solver is not None
+    for depth in range(FIXED_SLICE_DEPTH if physical else INITIAL_REFINEMENT_DEPTH):
+        threshold = _closure_threshold(setup) if physical else _profile_minimum(objectives) + setup.delta
+        supported = supported_points(objectives, threshold)
+        crossings = transition_indices(values, objectives, supported, measured_only=depth >= INITIAL_REFINEMENT_DEPTH)
         if crossings.size == 0:
             break
         additions = []
@@ -786,7 +747,7 @@ def _refine_transitions(
         )
     refined = values, vectors, objectives
     discovered = np.any(
-        _supported_points(np.asarray(probe_objectives, dtype=float), _profile_minimum(objectives) + setup.delta)
+        supported_points(np.asarray(probe_objectives, dtype=float), _profile_minimum(objectives) + setup.delta)
     )
     return _refined_profile_scan(callbacks, setup, original, refined, discovered, value_cache)
 
@@ -794,8 +755,9 @@ def _refine_transitions(
 def _refined_profile_scan(callbacks, setup, original, refined, discovered, value_cache):
     retain = (
         setup.angular
+        or callbacks.coordinate_solver is not None
         or discovered
-        or _refinement_revealed_gap(original, refined)
+        or refinement_revealed_gap(original, refined)
         or _support_expanded(callbacks, setup, original, refined, value_cache)
     )
     return refined if retain else original

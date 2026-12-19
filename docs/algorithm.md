@@ -471,6 +471,21 @@ A fixed-Å probe that stops at the SLSQP iteration limit is still a feasible poi
 and bounds the profile from above, so it counts as support at or below the closure
 threshold and never as a crossing.
 
+For single and joint fixed-Å scans, a nuisance parameter reaching a bound
+can turn a shallow minimum into a steep rise within one grid cell. The scan
+bisects each transition at the recorded closure level (the fitted objective
+plus its delta). After the first two bisections, up to five more fixed-value
+solves per remaining finite bracket reduce its width to 1/128 of the original
+cell. An unmeasured probe cuts the trace. The coarse grid and per-solve limits
+stay unchanged. These extra probes can increase analysis time.
+
+The reported interval follows the connected component containing the sampled
+minimum. Interpolation uses the square root of the objective increase above
+that minimum. Bootstrap comparisons use the same interval and require a
+complete trace with both sides closed. The absolute level can locate a
+crossing on its own. Clearing a moving-cap hit also requires the recorded
+delta to check for a better minimum.
+
 No geometry represents a roughness above the cap of the thickest admissible stack
 (every free neighbouring thickness at its declared upper bound, locked ones at
 their values). A support that stays inside the threshold until its probes pass that
