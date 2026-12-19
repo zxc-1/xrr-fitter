@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtWidgets import QLabel, QToolBar, QToolButton, QWidget
+from PySide6.QtWidgets import QToolBar, QToolButton, QWidget
 from tests.gui.plot_support import _project_with_curves
 
 
@@ -40,11 +40,9 @@ def test_the_command_bar_carries_the_designs_batch_segment(qtbot) -> None:
     assert group is not None
     assert toolbar.isAncestorOf(group)
 
-    label = window.findChild(QLabel, "batchModeLabel")
-    assert label.text() == "批量"
     independent = window.findChild(QToolButton, "batchModeIndependent")
     joint = window.findChild(QToolButton, "batchModeJoint")
-    assert [button.text() for button in (independent, joint)] == ["独立", "联合"]
+    assert [button.text() for button in (independent, joint)] == ["独立拟合", "联合拟合"]
     # 新项目是独立拟合，所以那一半已经亮着。
     assert (independent.isChecked(), joint.isChecked()) == (True, False)
 
@@ -117,6 +115,8 @@ def test_guided_mode_puts_the_batch_segment_away(qtbot) -> None:
     assert group.isVisibleTo(window) is False
 
     window.set_guidance_visible(False)
+    assert window.start_page.isVisible() and not group.isVisibleTo(window)
+    window.start_page.dismiss()
     assert group.isVisibleTo(window) is True
 
 

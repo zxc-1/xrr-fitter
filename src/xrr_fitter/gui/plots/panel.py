@@ -18,6 +18,8 @@ figures and callbacks idempotently.
 
 from __future__ import annotations
 
+import weakref
+
 import numpy as np
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
@@ -78,6 +80,15 @@ from xrr_fitter.gui.plots.sld_state import (
     set_alignment_index,
     sync_band_controls,
     visible_bands,
+)
+from xrr_fitter.gui.plots.studio_header import (
+    install_studio_reflectivity_chrome,
+    set_studio_reflectivity_compact,
+)
+from xrr_fitter.gui.plots.studio_uncertainty import (
+    install_studio_analysis_chrome,
+    project_studio_uncertainty,
+    sync_studio_analysis_chrome,
 )
 from xrr_fitter.gui.plots.toolbar import PlotInteractionToolbar
 from xrr_fitter.gui.plots.transient_series import TransientSeriesMixin
@@ -173,6 +184,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         self._result: object | None = None
         self._candidate_id: str | None = None
         self._structure: object | None = None
+        self._nominal_model: np.ndarray | None = None
         self._sld_band_cache: SldBandReplay | None = None
         self._trends: BatchTrends | None = None
         # 拟合范围色带按数据集取：项目里每个数据集存着自己的 ``fit_range_two_theta_deg``，投影时按
@@ -222,7 +234,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             row_name="reflectivityCanvasTop",
             tabs_name="reflectivityCanvasTabs",
         )
-        reflectivity_actions.addWidget(self.toolbar)
+        install_studio_reflectivity_chrome(self, reflectivity_actions)
         self.analysis_group, self.analysis_canvas_tabs, _analysis_actions = canvas_tab_group(
             self.analysis_tabs,
             parent=self,
@@ -230,6 +242,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             row_name="analysisCanvasTop",
             tabs_name="analysisCanvasTabs",
         )
+        self.uncertainty_workspace = install_studio_analysis_chrome(self)
         self.residual_pane = build_residual_companion_pane(self._views)
         # 「加权残差」那一页的空壳，和它在 splitter 里的那一格。卡只有一份，在这两处之间搬。
         self._residual_host = residual_tab_host(self.reflectivity_tabs)
@@ -280,20 +293,50 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         self._install_view_shortcuts()
         self.toolbar.overlay_toggled.connect(self._on_overlay_toggled)
         self.toolbar.sld_profile_toggled.connect(self._on_sld_profile_toggled)
+        self.toolbar.crosshair_toggled.connect(self._on_crosshair_toggled)
         # 换视图要重算画布范围：结果态选到分析页时残差让位给分析页（见 ``ANALYSIS_STEPS``）。
         # 挂在 ``view_changed`` 上而不是两个 tab 的 currentChanged 上，因为菜单「视图」也走
         # ``select_view``，那条路不经过 tab 的点击。
+        panel_ref = weakref.ref(self)
         self.view_changed.connect(self._on_view_changed_scope)
+        self.view_changed.connect(
+            lambda _idx: sync_studio_analysis_chrome(p) if (p := panel_ref()) is not None else None
+        )
         # 分析组换页也可能是投影自己按项目恢复的（那时 ``view_changed`` 不发），欠着的那一页照样要补画。
         self.analysis_tabs.currentChanged.connect(self._flush_stale)
+        self.analysis_tabs.currentChanged.connect(
+            lambda _idx: sync_studio_analysis_chrome(p) if (p := panel_ref()) is not None else None
+        )
         # 控制器就位后才问得出「此刻选中的是哪一段」，所以残差卡的落脚点在这里对一次。
         self._sync_residual_home()
+        sync_studio_analysis_chrome(self)
+
+    def set_compact_mode(self, compact: bool) -> None:
+        """Fuse the 2-row reflectivity header into one compact header row at minimum shell size."""
+        set_studio_reflectivity_compact(self, compact)
+
+    def _on_crosshair_toggled(self, enabled: bool) -> None:
+        for key in REFLECTIVITY_KEYS:
+            view = self._views.get(key)
+            if isinstance(view, LiveReflectivityPlot):
+                view.set_crosshair_enabled(enabled)
+
+    def _on_model_visibility_toggled(self, visible: bool) -> None:
+        for key in REFLECTIVITY_KEYS:
+            view = self._views.get(key)
+            if isinstance(view, LiveReflectivityPlot):
+                view.set_model_visible(visible)
 
     #
     # Sync pages
     #
     def _sync_pages(self) -> None:
         self._pages.setCurrentIndex(0 if self._dataset_id is None else 1)
+        display_name = self._dataset_names.get(self._dataset_id or "", self._dataset_id or "")
+        if hasattr(self, "_studio_dataset_label"):
+            self._studio_dataset_label.setText(display_name)
+        if hasattr(self, "_studio_model_label"):
+            self._studio_model_label.setText("拟合曲线" if self._result is not None else "参考模型")
         controller = getattr(self, "_interactions", None)
         if controller is not None:
             # 选着一个数据集、却没有它的数据（源文件缺失或读不出）时，范围与掩膜手势一律不接。
@@ -404,6 +447,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         self._result = None
         self._candidate_id = None
         self._structure = None
+        self._nominal_model = None
         self._sync_pages()
 
     #
@@ -452,6 +496,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         self._result = None
         self._candidate_id = None
         self._structure = None
+        self._nominal_model = None
         self._sync_pages()
 
     #
@@ -473,6 +518,8 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             self.visible_range(),
             dataset_id,
             self._structure,
+            self._source_issue,
+            self._nominal_model,
         )
         self._transact(projection)
         self._masks[dataset_id] = converted
@@ -512,6 +559,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         )
         self._result = result
         self._candidate_id = candidate_id
+        self._nominal_model = None
         # 残差卡的抬头写这次拟合的 χ²ᵥ，所以换了结果就得重写一遍抬头；``_sync_pages``
         # 里已经含 ``_sync_analysis_visibility``。
         self._sync_pages()
@@ -621,6 +669,30 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             return
         self.cursor_readout.setText(message if message else self.CURSOR_IDLE_HINT)
 
+    def _project_nominal_curve(
+        self,
+        project: api.XrrProject,
+        prepared: object,
+        structure: object | None,
+    ) -> np.ndarray | None:
+        if prepared.result is not None or prepared.data is None or structure is None:
+            return None
+        dataset = next((item for item in project.datasets if item.dataset_id == prepared.dataset_id), None)
+        if dataset is None:
+            return None
+        local_rules = tuple(r for r in project.constraint_rules if r.target.dataset_id == prepared.dataset_id)
+        try:
+            return api.nominal_reflectivity(
+                prepared.data,
+                structure,
+                instrument=dataset.instrument,
+                config=project.fit_config,
+                settings=dataset.parameter_settings,
+                constraint_rules=local_rules,
+            )
+        except (TypeError, ValueError, FloatingPointError):
+            return None
+
     #
     # Project project
     #
@@ -629,6 +701,8 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         candidate_for_result(prepared.result, prepared.candidate_id)
         # 每次投影都按项目里存下的范围画——提交、撤销、换数据集之后，色带说的都是此刻的项目。
         fit_ranges = {dataset.dataset_id: dataset.fit_range_two_theta_deg for dataset in project.datasets}
+        structure = project_structure(project, prepared.dataset_id)
+        nominal_model = self._project_nominal_curve(project, prepared, structure)
         projection = Projection(
             prepared.data,
             prepared.mask,
@@ -637,8 +711,9 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             self._trends,
             fit_ranges.get(prepared.dataset_id),
             prepared.dataset_id,
-            project_structure(project, prepared.dataset_id),
+            structure,
             prepared.issues.get(prepared.dataset_id),
+            nominal_model,
         )
         previous_dataset_id = self._dataset_id
         previous_report = projection_mcmc(self._result)
@@ -650,6 +725,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             self._result,
             self._candidate_id,
             self._structure,
+            self._nominal_model,
             self._sld_band_cache,
             self.sld_align_selector.currentIndex(),
         )
@@ -679,6 +755,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
                 self._result,
                 self._candidate_id,
                 self._structure,
+                self._nominal_model,
                 self._sld_band_cache,
                 alignment_index,
             ) = previous_context
@@ -692,6 +769,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         self._source_issue = projection.source_issue
         self._result = prepared.result
         self._candidate_id = prepared.candidate_id
+        self._nominal_model = nominal_model
         self._sync_pages()
         self.apply_workspace(
             expert_mode=project.ui_state.expert_mode,
@@ -711,6 +789,24 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         if self._dataset_id not in self._datasets:
             raise RuntimeError(f"active plot dataset has no readable source: {self._dataset_id}")
         return self._datasets[self._dataset_id]
+
+    def measurement_snapshot(self):
+        """Expose the active projection for the read-only data table."""
+        if not self.active_data_available():
+            return None, None
+        return self._active_data(), self._active_mask()
+
+    def nominal_raw_intensity(self) -> np.ndarray | None:
+        """Return nominal raw-intensity curve for the active dataset when available."""
+        if not self.active_data_available():
+            return None
+        candidate = candidate_for_result(self._result, self._candidate_id)
+        data = self._active_data()
+        if candidate is not None:
+            return np.asarray(candidate.model_normalized, dtype=float) * float(data.normalization)
+        if self._nominal_model is None:
+            return None
+        return np.asarray(self._nominal_model, dtype=float) * float(data.normalization)
 
     def active_data_available(self) -> bool:
         """当前数据集的预处理数据是否在手：源文件缺失或读不出时为 ``False``。"""
@@ -739,6 +835,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             self._structure,
             changes,
             self._source_issue,
+            self._nominal_model,
         )
 
     #
@@ -805,6 +902,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             self.visible_range(),
             self._structure,
             self._source_issue,
+            self._nominal_model,
         )
 
     #
@@ -881,6 +979,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             draw_parameter_heatmap(view, result, candidate_id)
         elif key == "uncertainty":
             draw_uncertainty(view, result, candidate_id)
+            project_studio_uncertainty(self, result, candidate_id)
         else:
             draw_batch_trends(view, projection.trends)
 
@@ -924,6 +1023,10 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             return
         candidate = candidate_for_result(projection.result, projection.candidate_id)
         arrays = reflectivity_pane_arrays(data, projection.mask, candidate)
+        nominal_norm = projection.nominal_model if candidate is None else None
+        nominal_raw = (
+            None if nominal_norm is None else np.asarray(nominal_norm, dtype=float) * float(data.normalization)
+        )
         log = self._views["log"]
         log.show_log_reflectivity(
             arrays.log_angles,
@@ -932,9 +1035,16 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
             r_floor=arrays.r_floor,
             # 拟合掩膜对两页是同一份：对数页也要把掩掉的点画成 ✕，而不是混在拟合点里。
             mask=arrays.raw_mask,
+            nominal=nominal_norm,
         )
         raw = self._views["raw"]
-        raw.show_raw_reflectivity(arrays.raw_angles, arrays.raw_intensity, arrays.raw_mask, arrays.raw_model)
+        raw.show_raw_reflectivity(
+            arrays.raw_angles,
+            arrays.raw_intensity,
+            arrays.raw_mask,
+            arrays.raw_model,
+            nominal=nominal_raw,
+        )
         qz4 = self._views["qz4"]
         if arrays.qz4 is None:
             qz4.show_placeholder("暂无当前候选")
@@ -986,6 +1096,7 @@ class PlotPanel(PaneScopeMixin, ViewControlsMixin, SldBandControlsMixin, Transie
         self._result = None
         self._candidate_id = None
         self._structure = None
+        self._nominal_model = None
         self._sld_band_cache = None
         self._dataset_names = {}
         self._highlight = None

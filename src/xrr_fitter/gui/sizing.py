@@ -61,6 +61,8 @@ def announce_hint_change(widget: QWidget) -> None:
     node: QWidget | None = widget
     while node is not None:
         node.updateGeometry()
+        if isinstance(node, ContentSizedSplitter):
+            node.sync_content_sizes()
         node = node.parentWidget()
 
 
@@ -181,16 +183,28 @@ class ContentSizedTree(QTreeWidget):
 
     def sizeHint(self) -> QSize:
         """Ask for the visible rows, between the floor and the ceiling."""
+        return QSize(super().sizeHint().width(), self._rows_height(self._row_ceiling))
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        """Defend up to three visible rows so sibling tables never crush the tree to a 1-row slit."""
+        return QSize(super().minimumSizeHint().width(), self._rows_height(min(self._row_ceiling, VISIBLE_ROW_FLOOR)))
+
+    def _rows_height(self, cap: int) -> int:
         visible = sum(1 + _expanded_descendants(self.topLevelItem(index)) for index in range(self.topLevelItemCount()))
-        rows = min(max(visible, self._row_floor), self._row_ceiling)
+        rows = min(max(visible, self._row_floor), cap)
         row_height = self.sizeHintForRow(0)
         if row_height <= 0:
             row_height = self.fontMetrics().lineSpacing()
         header = 0 if self.isHeaderHidden() else self.header().sizeHint().height()
-        return QSize(
-            super().sizeHint().width(),
-            rows * row_height + header + 2 * self.frameWidth(),
-        )
+        return rows * row_height + header + 2 * self.frameWidth()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Reset transient ScrollPerItem offset once the viewport grows to fit all rows."""
+        super().resizeEvent(event)
+        visible = sum(1 + _expanded_descendants(self.topLevelItem(index)) for index in range(self.topLevelItemCount()))
+        row_height = self.sizeHintForRow(0)
+        if row_height > 0 and visible * row_height <= self.viewport().height():
+            self.verticalScrollBar().setValue(0)
 
 
 class ContentSizedTable(QTableWidget):
@@ -331,19 +345,18 @@ class ContentSizedSplitter(QSplitter):
         self._imposed = content
         super().setSizes(content or list(sizes))
 
-    def event(self, event: QEvent) -> bool:
-        """Re-impose the content heights once a child's request changes.
+    def sync_content_sizes(self) -> None:
+        """Synchronously apply updated child content heights without waiting a layout pass."""
+        content = self._content_sizes()
+        if content and content != self._imposed:
+            self._imposed = content
+            super().setSizes(content)
 
-        A hint changes when rows arrive or a stylesheet lands, and the child posts
-        a layout request for it.  Without this the splitter keeps distributing the
-        sizes it was last given, which are the ones the content just outgrew.
-        """
+    def event(self, event: QEvent) -> bool:
+        """Re-impose the content heights once a child's request changes."""
         handled = super().event(event)
         if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Show):
-            content = self._content_sizes()
-            if content and content != self._imposed:
-                self._imposed = content
-                super().setSizes(content)
+            self.sync_content_sizes()
         return handled
 
     def _content_sizes(self) -> list[int]:

@@ -8,7 +8,7 @@ window and its panels.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QUrl
+from PySide6.QtCore import QEvent, QObject, QSettings, QSignalBlocker, QSize, Qt, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMenuBar,
     QMessageBox,
+    QPushButton,
     QSizePolicy,
     QStatusBar,
     QToolBar,
@@ -35,6 +36,17 @@ from xrr_fitter.gui.results.uncertainty import sampling_readings
 from xrr_fitter.gui.results.verdict import free_parameter_count, reduced_chi_squared
 from xrr_fitter.gui.segmented import SegmentedControl
 from xrr_fitter.gui.structure import naming
+from xrr_fitter.gui.studio_chrome import (
+    build_help_icon_button,
+    build_project_selector,
+    build_save_badge,
+    build_undo_button,
+    build_welcome_guide_button,
+    sync_compact_toolbar,
+    sync_primary_fit_label,
+    update_project_caption,
+)
+from xrr_fitter.gui.studio_icons import studio_icon
 from xrr_fitter.version import __version__
 
 # The design's 引导↔专家 segment (frame ①), described there as "两种模式是同一文档的
@@ -49,13 +61,12 @@ WORKSPACE_MODE_SPECS = (
 # 帧①④ 的 ``批量 独立|联合``.  它决定的是整屏参数表读作什么——联合时厚度、粗糙度、
 # 密度由三条曲线共享，独立时各自一套——所以它是项目级状态，不是某张卡的局部设置。
 BATCH_MODE_SPECS = (
-    ("independent", "batchModeIndependent", "独立", "独立：每个数据集各自拟合，参数互不相干"),
-    ("joint", "batchModeJoint", "联合", "联合：多个数据集共享同一套层结构，各自保留标度与本底"),
+    ("independent", "batchModeIndependent", "独立拟合", "独立拟合：每个数据集各自拟合，参数互不相干"),
+    ("joint", "batchModeJoint", "联合拟合", "联合拟合：多个数据集共享同一套层结构，各自保留标度与本底"),
 )
 BATCH_MODE_LABEL = "批量"
 
-# 设计稿帧⑤ 命令栏右端那枚执行命令的字面。字形在文字里，与 ``⚡ 一键拟合`` 同一个写法。
-SAMPLING_COMMAND_TEXT = "▶ 运行 MCMC"
+SAMPLING_COMMAND_TEXT = "运行 MCMC"
 
 # 拒绝一次操作的提示停留多久。够读完一句话，又不至于压住之后的常驻读数。
 REFUSAL_MESSAGE_MS = 4000
@@ -144,40 +155,101 @@ def _install_toolbar(window: QWidget) -> None:
     toolbar.setMovable(False)
     toolbar.setFloatable(False)
     toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-    # Buttons and actions already carry their command icon from creation, so the
-    # toolbar only lays them out; it no longer re-applies glyphs of its own.
-    toolbar.addWidget(window.project_actions)
-    toolbar.addSeparator()
-    toolbar.addWidget(_install_mode_segment(window))
+    from xrr_fitter.gui.film_art import StudioMark
+
+    toolbar.addWidget(StudioMark())
+    brand = QLabel("XRR Fitter", toolbar)
+    brand.setObjectName("studioBrand")
+    toolbar.addWidget(brand)
+    project_btn = build_project_selector(window, toolbar)
+    save_badge = build_save_badge(window, toolbar)
+    undo_btn = build_undo_button(window, toolbar)
+    window.workspace_mode_action = toolbar.addWidget(_install_mode_segment(window))
+    window.studio_tools = [
+        toolbar.addWidget(_toolbar_separator(toolbar)),
+        toolbar.addWidget(project_btn),
+        toolbar.addWidget(save_badge),
+        toolbar.addWidget(_toolbar_separator(toolbar)),
+        toolbar.addWidget(undo_btn),
+        toolbar.addWidget(window.project_actions),
+    ]
+    window.document.path_changed.connect(lambda *_: update_project_caption(window))
+    window.document.dirty_changed.connect(lambda *_: update_project_caption(window))
+    window.document.project_changed.connect(lambda *_: sync_primary_fit_label(window))
+    update_project_caption(window)
+
+    left_spring = QWidget(toolbar)
+    left_spring.setObjectName("commandBarLeftSpring")
+    left_spring.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+    window.studio_tools.append(toolbar.addWidget(left_spring))
     window.batch_mode_action = toolbar.addWidget(_install_batch_segment(window))
-    # 设计稿四张专家帧的命令栏都在 批量 段之后放一段弹簧，把「执行 / 导出 / 外观」顶到右
-    # 端：左边那串是「这一屏是什么」，右端那几枚是「从这一屏出去」。弹簧排在执行命令之后
-    # 时，它们会贴着 批量 段坐在栏的中段，读成模式选择的一部分。
+
     spring = QWidget(toolbar)
     spring.setObjectName("commandBarSpring")
     spring.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     toolbar.addWidget(spring)
+
+    window.workspace_help_action = toolbar.addWidget(build_help_icon_button(window, toolbar))
+    window.appearance_action = toolbar.addWidget(_install_appearance_toggle(window))
+    window.workspace_right_sep = toolbar.addWidget(_toolbar_separator(toolbar))
+    window.welcome_sep = toolbar.addWidget(_toolbar_separator(toolbar))
+    window.welcome_guide = toolbar.addWidget(build_welcome_guide_button(window))
     window.expert_command_action = toolbar.addWidget(_install_expert_commands(window))
     window.running_command_action = toolbar.addWidget(_install_running_commands(window))
-    toolbar.addWidget(_install_appearance_toggle(window))
+    window.start_page.visibility_changed.connect(lambda *_: _sync_command_bar(window))
+    _install_toolbar_viewport_filter(window)
     window.addToolBar(toolbar)
-    # 三组可切换的命令都是先建后藏。``QToolBar.addWidget`` 把控件包进一个 QWidgetAction：
-    # 建的时候就藏着，那枚 action 会连着禁用且再也解不回来，组里的按钮永远点不动；只藏
-    # 控件不藏 action，工具栏下一次重排又会把它显示回来。所以两边一起切。
     _sync_command_bar(window)
+    sync_primary_fit_label(window)
+
+
+class _ToolbarViewportFilter(QObject):
+    """Keep command-bar compact/standard visibility synced across window resize and show events."""
+
+    def __init__(self, window: QWidget) -> None:
+        super().__init__(window)
+        self._window = window
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if watched is self._window and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            _sync_command_bar(self._window)
+        return False
+
+
+def _install_toolbar_viewport_filter(window: QWidget) -> None:
+    watcher = _ToolbarViewportFilter(window)
+    window._toolbar_viewport_filter = watcher
+    window.installEventFilter(watcher)
+
+
+class _AppearanceToggleButton(QToolButton):
+    """Theme toggle button that keeps its moon/sun vector icon synced with the live palette."""
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
+            dark = theme.is_dark_palette(self.palette())
+            with QSignalBlocker(self):
+                self.setChecked(dark)
+            self.setText(theme.APPEARANCE_LIGHT_GLYPH if dark else theme.APPEARANCE_DARK_GLYPH)
+            self.setIcon(studio_icon("sun" if dark else "moon", role="icongray", size=20))
 
 
 def _install_appearance_toggle(window: QWidget) -> QWidget:
     """设计稿命令栏最右边的 ☾：一枚把整屏换成深色的开关。"""
-    button = QToolButton(window)
+    button = _AppearanceToggleButton(window)
     button.setObjectName("appearanceToggleButton")
     button.setCheckable(True)
-    button.setText(theme.APPEARANCE_DARK_GLYPH)
+    dark = _preferred_dark()
+    button.setText(theme.APPEARANCE_LIGHT_GLYPH if dark else theme.APPEARANCE_DARK_GLYPH)
+    button.setIcon(studio_icon("sun" if dark else "moon", role="icongray", size=20))
+    button.setIconSize(QSize(20, 20))
+    button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setAccessibleName("切换深色外观")
     button.setToolTip("切换深色外观")
     # 开窗时按存下的那一档（从没选过就按系统）先摆好，不经过 ``toggled``：那条线只记读者亲手
     # 按的，跟随系统的这一次要是也落盘，系统换回亮色之后程序就再也不跟了（F52）。
-    dark = _preferred_dark()
     if dark:
         with QSignalBlocker(button):
             button.setChecked(True)
@@ -214,6 +286,7 @@ def _apply_appearance(button: QToolButton, dark: bool) -> None:
         theme.set_dark_appearance(application, dark)
     # 字形报的是按下去会去哪儿：深色时给太阳，亮色时给月亮。
     button.setText(theme.APPEARANCE_LIGHT_GLYPH if dark else theme.APPEARANCE_DARK_GLYPH)
+    button.setIcon(studio_icon("sun" if dark else "moon", role="icongray", size=20))
 
 
 def _toolbar_separator(parent: QWidget) -> QWidget:
@@ -249,48 +322,54 @@ def _install_expert_commands(window: QWidget) -> QWidget:
     group.setObjectName("expertCommandGroup")
     layout = QHBoxLayout(group)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(theme.SPACE_XS)
+    layout.setSpacing(12)
     action = _window_action(window, "startFitAction")
-    # 设计稿写作 ``⚡ 一键拟合``：字形在文字里。它挂在 ``iconText`` 上而不是 ``text`` 上，
-    # 因为 QToolButton 读 ``iconText``、QMenu 读 ``text``——命令栏拿到设计稿的写法，拟合
-    # 菜单仍是干净的「一键拟合」，而两处仍然是同一条 QAction。按钮自己 ``setText`` 顶不住：
-    # ``operation_state`` 每次改可用状态都会发 ``QAction::changed``，QToolButton 收到就
-    # 重新从 action 抄一遍文字。
-    action.setIconText("⚡ 一键拟合")
+    action.setIconText("开始拟合")
     button = QToolButton(group)
     button.setObjectName("startFitToolButton")
-    button.setDefaultAction(action)
-    # 字形已经在文字里，再挂一枚图标就是同一件事说两遍。
-    button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-    # 设计稿的 ``.btn primary``：整屏每次只推荐一个下一步动作，实心那枚就是它。
+    button.setIcon(studio_icon("play", role="primary", size=16))
+    button.setIconSize(QSize(16, 16))
+    button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setProperty("primary", True)
+    button.clicked.connect(action.trigger)
+
+    def _resolve_fit_button_text() -> str:
+        raw = action.iconText() or "开始拟合"
+        if "继续" in raw:
+            return raw
+        ds = _active_dataset(window)
+        if ds is not None and ds.last_valid_result is not None:
+            return "重新拟合"
+        return raw
+
+    def _mirror_fit_action() -> None:
+        label = _resolve_fit_button_text()
+        button.setText(label)
+        button.setEnabled(action.isEnabled())
+        button.setToolTip(action.toolTip())
+        button.setAccessibleName(label)
+
+    action.changed.connect(_mirror_fit_action)
+    window.document.project_changed.connect(lambda _p: _mirror_fit_action())
+    _mirror_fit_action()
+    layout.addWidget(window.export_button)
     layout.addWidget(button)
     window.start_fit_button = button
     layout.addWidget(_install_sampling_command(window, group))
-    # 导出 紧跟在执行命令后面，中间不画竖线：设计稿右端那几枚之间只有间距，与左边隔开
-    # 靠的是弹簧那整片空白。
-    layout.addWidget(window.export_button)
     window.expert_command_group = group
     return group
 
 
 def _install_sampling_command(window: QWidget, group: QWidget) -> QWidget:
-    """帧⑤ 顶替 ⚡一键拟合 的那一枚：``▶ 运行 MCMC``。
-
-    点击转发给检视器那枚采样按钮，照的是 ``⏸暂停`` / ``⏹停止`` 的同一条规矩——walkers
-    校验、候选解归属与「链跑着时不许再起一条」都留在 ``ResultsPanel`` 那一份实现里。
-
-    设计稿这一枚没有省略号，也没有 ``primary``：不带省略号说的是按下去就开跑（同帧的
-    ``导出…`` 带，它确实开对话框）；不实心说的是这一页手上已经有一份读得下去的结果，采样
-    是往上补一层证据，而实心那枚的意思是「整屏此刻只推荐这一个下一步」。
-    """
     button = QToolButton(group)
     button.setObjectName("runMcmcToolButton")
-    # 字形在文字里，与 ⚡一键拟合 同一个写法。这一枚不挂 QAction：采样的可用状态由
-    # ``ResultsPanel`` 那枚按钮算（见 ``_sync_execution_command``），此处再立一条 QAction
-    # 就等于把同一个判断摆到两个地方。
     button.setText(SAMPLING_COMMAND_TEXT)
-    button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+    button.setIcon(studio_icon("play", role="primary", size=16))
+    button.setIconSize(QSize(16, 16))
+    button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.setProperty("primary", True)
     button.setAccessibleName("运行 MCMC 采样")
     button.setToolTip("对当前候选解运行 MCMC 采样")
     button.clicked.connect(window.result_panel.mcmc_button.click)
@@ -299,26 +378,16 @@ def _install_sampling_command(window: QWidget, group: QWidget) -> QWidget:
 
 
 def _install_batch_segment(window: QWidget) -> QWidget:
-    """Build frame ①'s ``批量 独立|联合`` group; ``_connect_view_sync`` wires it up.
-
-    The choice used to be a combo box on the fit card, which put a project-wide
-    fact -- whether three curves share one stack or hold three -- behind a scroll
-    of the inspector, while the parameter table two cards above changes meaning
-    with it.  The design puts it on the command bar next to the projection
-    segment, where a glance answers it.
-    """
     group = QWidget(window)
     group.setObjectName("batchModeGroup")
     layout = QHBoxLayout(group)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(theme.SPACE_XS)
-    layout.addWidget(_toolbar_separator(group))
+    layout.setSpacing(0)
     label = QLabel(BATCH_MODE_LABEL, group)
     label.setObjectName("batchModeLabel")
-    # 设计稿的 ``.faint``：它是段的名字，不是一条与段并重的命令。
-    label.setProperty("mutedText", True)
-    layout.addWidget(label)
-    segment = SegmentedControl(BATCH_MODE_SPECS, name="batchModeSegment", parent=group)
+    label.hide()
+    segment = SegmentedControl(BATCH_MODE_SPECS, name="batchModeSegment", parent=group, studio=True)
+    segment.setFixedSize(230, 32)
     segment.setAccessibleName(BATCH_MODE_LABEL)
     label.setBuddy(segment)
     layout.addWidget(segment)
@@ -327,36 +396,52 @@ def _install_batch_segment(window: QWidget) -> QWidget:
     return group
 
 
-def _install_running_commands(window: QWidget) -> QWidget:
-    """帧④ 的运行态命令组：⏸ 暂停 与 ⏹ 停止。
+def _toolbar_running_label(source: QWidget, object_name: str) -> tuple[str, str]:
+    """Return clean XRR Studio Chinese text and icon key without leading Unicode glyphs."""
+    if object_name == "toolbarStopButton":
+        return "停止", "stop"
+    is_resume = "继续" in source.text()
+    return ("继续拟合" if is_resume else "暂停拟合"), ("play" if is_resume else "pause")
 
-    这两枚是检视器控制段那两枚按钮的同一条命令（转发点击而不是各自接一次控制器），
-    所以暂停/继续的措辞、可用状态与快捷键都只有一份。
-    """
+
+def _install_running_commands(window: QWidget) -> QWidget:
     group = QWidget(window)
     group.setObjectName("runningCommandGroup")
     layout = QHBoxLayout(group)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(theme.SPACE_XS)
+    layout.setSpacing(12)
+    export_dummy = QPushButton("导出", group)
+    export_dummy.setObjectName("runningExportButton")
+    export_dummy.setAccessibleName("拟合运行期间不可导出")
+    export_dummy.setIcon(studio_icon("down", role="subtle", size=17))
+    export_dummy.setIconSize(QSize(17, 17))
+    export_dummy.setEnabled(False)
+    layout.addWidget(export_dummy)
     panel = window.fit_panel
     window.toolbar_pause_button = None
-    for object_name, source, danger in (
-        ("toolbarPauseButton", panel.pause_button, False),
-        ("toolbarStopButton", panel.cancel_button, True),
+    for object_name, source, icon_name, is_primary, danger in (
+        ("toolbarPauseButton", panel.pause_button, "pause", True, False),
+        ("toolbarStopButton", panel.cancel_button, "stop", False, True),
     ):
         button = QToolButton(group)
         button.setObjectName(object_name)
-        button.setText(source.text())
+        label_text, resolved_icon = _toolbar_running_label(source, object_name)
+        button.setText(label_text)
+        button.setIcon(studio_icon(resolved_icon or icon_name, role="primary" if is_primary else "danger", size=16))
+        button.setIconSize(QSize(16, 16))
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setAccessibleName(source.accessibleName())
         button.setToolTip(source.toolTip())
+        if is_primary:
+            button.setProperty("primary", True)
         if danger:
-            # 设计稿把停止画成红字红边：它是这一栏里唯一会丢掉正在跑的东西的命令。
             button.setProperty("danger", True)
+            button.setProperty("silentToolbarAlias", True)
+            button.setFixedSize(2, 2)
         button.clicked.connect(lambda _checked=False, target=source: target.click())
         layout.addWidget(button)
-    # 暂停键按下之后改口说「▶ 继续」；命令栏这一枚跟着源按钮改，否则两处措辞会打架。
     window.toolbar_pause_button = group.findChild(QToolButton, "toolbarPauseButton")
-    # 停止键转发点击，可用状态却得自己跟：源按钮灰了它还亮着，就是一枚按了没反应的键。
     window.toolbar_stop_button = group.findChild(QToolButton, "toolbarStopButton")
     panel.pause_button.clicked.connect(lambda: _sync_pause_command(window))
     window.running_command_group = group
@@ -368,21 +453,45 @@ def _sync_pause_command(window: QWidget) -> None:
     pause = getattr(window, "toolbar_pause_button", None)
     if pause is not None:
         source = window.fit_panel.pause_button
-        pause.setText(source.text())
+        label_text, icon_name = _toolbar_running_label(source, "toolbarPauseButton")
+        pause.setText(label_text)
+        pause.setIcon(studio_icon(icon_name, role="primary", size=16))
         pause.setAccessibleName(source.accessibleName())
         pause.setToolTip(source.toolTip())
+
+
+def _sync_mode_segment(window: QWidget, *, guided: bool) -> None:
+    segment = getattr(window, "workspace_mode_segment", None)
+    if segment is None:
+        return
+    segment.setMinimumWidth(0)
+    segment.setMaximumWidth(16777215 if guided else 6)
+    segment.setMaximumHeight(16777215 if guided else 6)
+    segment.setProperty("collapsedSegment", not guided)
+    segment.style().unpolish(segment)
+    segment.style().polish(segment)
+
+
+def _should_show_batch_mode(window: QWidget, *, welcome: bool, guided: bool) -> bool:
+    if welcome or guided:
+        return False
+    return _canvas_shows_reflectivity(window) or len(window.document.project.datasets) >= 2
 
 
 def _sync_command_bar(window: QWidget) -> None:
     guided = bool(getattr(window, "_command_bar_guided", False))
     running = bool(getattr(window, "_command_bar_running", False))
-    _set_group_visible(window, "expert_command", not guided and not running)
+    if not hasattr(window, "welcome_guide"):
+        return
+    welcome = not window.start_page.isHidden()
+    compact = theme.is_compact_shell(window) and not welcome and not guided
+    sync_compact_toolbar(window, compact=compact, welcome=welcome, guided=guided)
+    window.welcome_sep.setVisible(welcome)
+    window.welcome_guide.setVisible(welcome)
+    _sync_mode_segment(window, guided=guided)
+    _set_group_visible(window, "expert_command", not welcome and not guided and not running)
     _set_group_visible(window, "running_command", running)
-    # 批量 独立|联合 说的是「这一批数据集各自拟合，还是共享结构一起拟合」，只有画布上画着
-    # 反射率曲线时它才对得上眼前的东西。设计稿就是这么切的：帧①（反射率+残差）与帧④
-    # （反射率）栏上有它，帧③（SLD 剖面）与帧⑤（不确定度分析）没有。运行中不收起来——
-    # 帧④ 正在跑，那一段仍在栏上，因为「联合」就是这一次运行的口径。
-    _set_group_visible(window, "batch_mode", not guided and _canvas_shows_reflectivity(window))
+    _set_group_visible(window, "batch_mode", _should_show_batch_mode(window, welcome=welcome, guided=guided))
     _sync_execution_command(window)
 
 
@@ -493,11 +602,9 @@ def _install_file_menu(window: QWidget, bar: QMenuBar) -> None:
     # 两条导入命令是数据面板自己的 ``QAction``（连着 Ctrl+I / Ctrl+Shift+I）：菜单收的是同一枚，
     # 不再另建一份，否则按键与菜单项又成了两条各管各的路。
     data_panel = window.data_panel
-    for action, command in (
-        (data_panel.import_files_action, "import_files"),
-        (data_panel.import_folder_action, "import_folder"),
-    ):
-        action.setIcon(command_icon(command))
+    data_panel.import_files_action.setIcon(command_icon("import_files"))
+    data_panel.import_folder_action.setIcon(studio_icon("folder", role="icongray", size=18))
+    for action in (data_panel.import_files_action, data_panel.import_folder_action):
         window.chrome_actions[action.objectName()] = action
         menu.addAction(action)
     menu.addSeparator()
@@ -748,26 +855,74 @@ def _sync_result_actions(window: QWidget) -> None:
 
 
 def _show_about_dialog(window: QWidget) -> None:
+    from xrr_fitter.gui.film_art import StudioMark
+
     dialog = StyledDialog(
         "关于 XRR Fitter",
-        description="X 射线反射率全自动拟合桌面应用",
+        description="X 射线反射率分析",
         parent=window,
+        icon_name="info",
         buttons=QDialogButtonBox.StandardButton.Close,
+        flat_body=True,
     )
-    from xrr_fitter.gui.application import _build_app_icon
+    dialog.setObjectName("aboutDialog")
+    dialog.setMinimumSize(688, 524)
+    dialog.resize(688, 524)
 
-    icon_label = QLabel()
-    icon_label.setPixmap(_build_app_icon().pixmap(64, 64))
-    icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    dialog.body_layout.addWidget(icon_label)
-    # 报问题、对照发行说明时第一句要说的就是装的哪一版（F51）。
-    version = QLabel(f"版本 {__version__}")
+    hero_row = QHBoxLayout()
+    hero_row.setContentsMargins(12, 16, 0, 12)
+    hero_row.setSpacing(24)
+    mark = StudioMark()
+    mark.setFixedSize(64, 64)
+    hero_row.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    brand_box = QWidget(dialog)
+    from PySide6.QtWidgets import QVBoxLayout as _QVBoxLayout
+
+    bcol = _QVBoxLayout(brand_box)
+    bcol.setContentsMargins(0, 0, 0, 0)
+    bcol.setSpacing(4)
+    brand = QLabel("XRR Fitter", brand_box)
+    brand.setObjectName("aboutBrandHeading")
+    version = QLabel(f"版本 {__version__}", brand_box)
     version.setObjectName("aboutVersionLabel")
-    version.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    dialog.body_layout.addWidget(version)
-    info = QLabel(ABOUT_TEXT)
-    info.setWordWrap(True)
-    dialog.body_layout.addWidget(info)
+    version.setProperty("mutedText", True)
+    bcol.addWidget(brand)
+    bcol.addWidget(version)
+    hero_row.addWidget(brand_box, 1, Qt.AlignmentFlag.AlignVCenter)
+    dialog.body_layout.addLayout(hero_row)
+
+    divider = QFrame(dialog)
+    divider.setObjectName("studioDialogHeaderDivider")
+    divider.setFixedHeight(1)
+    dialog.body_layout.addWidget(divider)
+    dialog.body_layout.addSpacing(8)
+
+    line1 = QLabel("导入 .xy、.dat 或 .txt 测量数据，建立样品结构，一键拟合并导出结果。", dialog)
+    line1.setObjectName("aboutBodyParagraph")
+    line1.setWordWrap(True)
+    line2 = QLabel("需要批量处理时，可在 Python 脚本中调用 xrr_fitter.api。", dialog)
+    line2.setObjectName("aboutBodyParagraph")
+    line2.setWordWrap(True)
+    dialog.body_layout.addWidget(line1)
+    dialog.body_layout.addWidget(line2)
+    dialog.body_layout.addSpacing(8)
+
+    guide_btn = QPushButton("用户手册（在线）", dialog)
+    guide_btn.setObjectName("aboutUserGuideButton")
+    guide_btn.setProperty("studioTintButton", "true")
+    guide_btn.setIcon(studio_icon("doc", role="accent", size=17))
+    guide_btn.setIconSize(QSize(17, 17))
+    guide_btn.setFixedWidth(182)
+    guide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    guide_btn.clicked.connect(lambda: _open_user_guide(window))
+    dialog.body_layout.addWidget(guide_btn, 0, Qt.AlignmentFlag.AlignLeft)
+    dialog.body_layout.addStretch(1)
+
+    close_btn = dialog.button_box.button(QDialogButtonBox.StandardButton.Close)
+    if close_btn is not None:
+        close_btn.setProperty("primary", True)
+        close_btn.setMinimumWidth(108)
     dialog.exec()
 
 

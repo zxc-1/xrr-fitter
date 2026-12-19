@@ -163,7 +163,7 @@ class UncertaintyMethodNav(QWidget):
         self.heading = QLabel(METHOD_HEADING_TEXT, self)
         self.heading.setObjectName("uncertaintyMethodHeader")
         theme.apply_section_heading(self.heading, tracking_px=theme.RAIL_SECTION_TRACKING_PX)
-        self.heading.setContentsMargins(theme.SPACE_MD, 0, theme.SPACE_MD, theme.SPACE_SM)
+        self.heading.setContentsMargins(22, 6, theme.SPACE_MD, 6)
         # 抬头这一行带一枚折叠开关（F19）：矮屏上四行方法会和数据集列表抢机架的高度，折起来只留
         # 抬头。开关留在抬头里而不是跟着四行一起藏，否则折起来就再也展不开。
         heading_row = QHBoxLayout()

@@ -16,8 +16,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from math import isfinite
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
 
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
+from xrr_fitter.gui.dialog_template import studio_info_banner
 from xrr_fitter.gui.noise import candidate_mode_lines
 from xrr_fitter.gui.plots.parameter_labels import label_map, short_label
 from xrr_fitter.gui.plots.posterior import UncertaintyPages
@@ -411,17 +413,51 @@ def _spin(
     widget.setObjectName(object_name)
     widget.setAccessibleName(accessible_name)
     widget.setRange(minimum, maximum)
+    widget.setMinimumHeight(36)
     return widget
+
+
+def _build_mcmc_kpi_strip(parent: QWidget) -> tuple[QFrame, QLabel, QLabel, QLabel]:
+    strip = QFrame(parent)
+    strip.setObjectName("mcmcSummaryStrip")
+    strip.setProperty("substrateStackCard", "true")
+    strip.setFixedHeight(88)
+    row = QHBoxLayout(strip)
+    row.setContentsMargins(18, 14, 18, 14)
+    row.setSpacing(18)
+    values: list[QLabel] = []
+    for idx, caption in enumerate(("自由参数", "最少 walkers", "当前候选")):
+        if idx > 0:
+            sep = QFrame(strip)
+            sep.setObjectName("studioDialogHeaderDivider")
+            sep.setFixedSize(1, 50)
+            row.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
+        col = QVBoxLayout()
+        col.setSpacing(4)
+        cap = QLabel(caption, strip)
+        cap.setProperty("mutedText", True)
+        val = QLabel("—", strip)
+        val_font = val.font()
+        val_font.setPixelSize(21)
+        val_font.setWeight(val_font.Weight.DemiBold)
+        val.setFont(val_font)
+        col.addWidget(cap)
+        col.addWidget(val)
+        row.addLayout(col, 1)
+        values.append(val)
+    return strip, values[0], values[1], values[2]
 
 
 class McmcControls(QGroupBox):
     """Own MCMC input widgets and their operation-state projection."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("专家 MCMC", parent)
+        super().__init__("", parent)
         self._configured_candidate_id: str | None = None
         self._free_count = 0
         self.setObjectName("expertMcmcGroup")
+        self.setProperty("flatExportGroup", "true")
+        self._kpi_strip, self._kpi_free, self._kpi_min_w, self._kpi_cand = _build_mcmc_kpi_strip(self)
         self.walkers = _spin("mcmcWalkers", "MCMC walkers 数", 2, 100000)
         self.walkers.setSingleStep(2)
         self.burn_in = _spin("mcmcBurnIn", "MCMC burn-in 步数", 0, 10000000)
@@ -432,65 +468,93 @@ class McmcControls(QGroupBox):
             10000000,
         )
         self.thin = _spin("mcmcThin", "MCMC thinning 间隔", 1, 1000000)
-        # walkers 下限写在它的数值框底下：只写在左栏页脚时，在这里改数的人读不到那条规矩。文字由
-        # 结果面板按当前候选填，与页脚是同一个函数（``walkers_rule_summary``）。
         self.walkers_hint = QLabel("")
         self.walkers_hint.setObjectName("mcmcWalkersHint")
-        self.walkers_hint.setProperty("mutedText", True)
         self.walkers_hint.setWordWrap(True)
+        self._walkers_banner, _ = studio_info_banner(kind="info", label=self.walkers_hint, parent=self)
         self.recommend_button = QPushButton("推荐配置")
         self.recommend_button.setObjectName("mcmcRecommendButton")
         self.recommend_button.setToolTip("根据当前候选的自由参数数量填入推荐采样参数")
         self.recommend_button.clicked.connect(self.apply_recommended)
         self.run_button = QPushButton("运行 MCMC")
         self.run_button.setObjectName("mcmcButton")
+        self.run_button.setProperty("primary", True)
         self.cancel_button = QPushButton("取消")
         self.cancel_button.setObjectName("cancelMcmcButton")
         self.force_button = QPushButton("强制停止")
         self.force_button.setObjectName("forceStopMcmcButton")
         self._configuration_widgets = [
+            self._kpi_strip,
             self.walkers,
             self.burn_in,
             self.production,
             self.thin,
             self.recommend_button,
             self.run_button,
+            self._walkers_banner,
         ]
         buttons = QHBoxLayout()
         buttons.addWidget(self.recommend_button)
-        buttons.addWidget(self.run_button)
+        buttons.addStretch(1)
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.force_button)
+        buttons.addWidget(self.run_button)
         form = QGridLayout(self)
-        form.setContentsMargins(theme.SPACE_SM, 2, theme.SPACE_SM, 2)
-        form.setHorizontalSpacing(theme.SPACE_SM)
-        form.setVerticalSpacing(theme.SPACE_XS)
+        form.setContentsMargins(0, 6, 0, 4)
+        form.setHorizontalSpacing(20)
+        form.setVerticalSpacing(10)
+        form.addWidget(self._kpi_strip, 0, 0, 1, 2)
         for row, values in zip(
-            (0, 2),
+            (1, 3),
             (
-                (("walkers", self.walkers), ("burn-in", self.burn_in)),
-                (("production", self.production), ("thin", self.thin)),
+                (("采样链  walkers", self.walkers), ("预热步数  burn-in", self.burn_in)),
+                (("正式步数  production", self.production), ("抽稀间隔  thin", self.thin)),
             ),
             strict=True,
         ):
             for column, (text, control) in enumerate(values):
                 label = QLabel(text)
+                label.setProperty("studioDialogFieldLabel", True)
                 label.setBuddy(control)
                 self._configuration_widgets.append(label)
-                form.addWidget(label, row, column * 2)
-                form.addWidget(control, row, column * 2 + 1)
-            # QSS sets an explicit minimum below the native spin editor's hint.
-            # Keep the evidence pane from shrinking the input rows to that floor.
-            form.setRowMinimumHeight(row, max(control.minimumSizeHint().height() for _text, control in values))
+                form.addWidget(label, row, column)
+                form.addWidget(control, row + 1, column)
+            form.setRowMinimumHeight(row + 1, max(control.minimumSizeHint().height() for _text, control in values))
         self._configuration_widgets.append(self.walkers_hint)
-        form.addWidget(self.walkers_hint, 1, 0, 1, 4)
-        form.addLayout(buttons, 3, 0, 1, 4)
+        form.addWidget(self._walkers_banner, 5, 0, 1, 2)
+        form.addLayout(buttons, 6, 0, 1, 2)
+        form.setColumnStretch(0, 1)
         form.setColumnStretch(1, 1)
-        form.setColumnStretch(3, 1)
         form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.walkers.valueChanged.connect(self._sync_kpi_banner)
+
+    def _sync_kpi_banner(self) -> None:
+        required = 2 * self._free_count + 2 if self._free_count > 0 else 4
+        walkers = self.walkers.value()
+        bad = self._free_count > 0 and (walkers < required or walkers % 2 != 0)
+        kind = "error" if bad else "info"
+        if bad:
+            self.walkers_hint.setText(
+                f"walkers 需为偶数且至少 {required}（2 × {self._free_count} + 2），当前为 {walkers}。"
+            )
+        else:
+            self.walkers_hint.setText("walkers 最小值为 2 × 自由参数数目 + 2。当前配置符合要求。")
+        if self._walkers_banner.property("studioBanner") != kind:
+            self._walkers_banner.setProperty("studioBanner", kind)
+            self.walkers_hint.setProperty("studioBannerText", kind)
+            theme.repolish(self._walkers_banner)
+            theme.repolish(self.walkers_hint)
 
     def configure(self, candidate_id: str | None, free_count: int) -> None:
         self._free_count = free_count
+        self._kpi_free.setText(str(free_count) if free_count > 0 else "—")
+        self._kpi_min_w.setText(str(2 * free_count + 2) if free_count > 0 else "—")
+        short_cand = "01"
+        if candidate_id:
+            tail = "".join(ch for ch in candidate_id if ch.isdigit())
+            short_cand = f"{int(tail):02d}" if tail else candidate_id
+        self._kpi_cand.setText(f"{short_cand}  ·  有效" if candidate_id else "—")
+        self._sync_kpi_banner()
         if candidate_id == self._configured_candidate_id:
             return
         self._configured_candidate_id = candidate_id
@@ -552,9 +616,9 @@ class McmcControls(QGroupBox):
         """Hide configuration/start in read-only mode, preserving the same live controls."""
         for widget in self._configuration_widgets:
             widget.setVisible(visible)
-        for row, controls in enumerate(((self.walkers, self.burn_in), (self.production, self.thin))):
+        for row_idx, controls in zip((2, 4), ((self.walkers, self.burn_in), (self.production, self.thin)), strict=True):
             height = max(control.minimumSizeHint().height() for control in controls) if visible else 0
-            self.layout().setRowMinimumHeight(row, height)
+            self.layout().setRowMinimumHeight(row_idx, height)
 
 
 class UncertaintyView(QWidget):

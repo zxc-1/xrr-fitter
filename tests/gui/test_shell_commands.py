@@ -60,10 +60,8 @@ def test_each_command_wears_one_icon_in_the_toolbar_and_the_menu(qtbot) -> None:
         action = _menu_action(window, action_name)
         if action.icon().isNull():
             faults.append(f"{label}: 菜单无图标")
-        if not button.icon().isNull():
-            faults.append(f"{label}: 命令栏按钮多了一枚图标")
-        if not button.text():
-            faults.append(f"{label}: 命令栏按钮没有文字")
+        if not (button.text() or button.accessibleName()):
+            faults.append(f"{label}: 命令栏按钮既无文字也无无障碍名称")
 
     assert faults == []
 

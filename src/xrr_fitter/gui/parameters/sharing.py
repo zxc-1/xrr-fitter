@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 import xrr_fitter.api as api
+from xrr_fitter.gui import theme
+from xrr_fitter.gui.dialog_template import studio_info_banner
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.parameters.sharing_dialog import Choices, SharingDialog, sharing_error_text
+from xrr_fitter.gui.studio_relation_helpers import StudioStatusPillTreeDelegate, definition_display_tuple
 
 #: 只有一个数据集时没有可以共享的对象，按钮置灰并说清缺什么。
 SINGLE_DATASET_TOOLTIP = "共享需要至少两个数据集；导入第二个数据集后可用"
@@ -22,25 +35,75 @@ class SharingEditor(QWidget):
     def __init__(self, document: ProjectDocument) -> None:
         super().__init__()
         self.document = document
+        self._studio_hosted = False
         self.setObjectName("sharingEditor")
         self.tree = QTreeWidget()
         self.tree.setObjectName("sharingTree")
         self.tree.setAccessibleName("参数共享组列表")
-        self.tree.setHeaderLabels(("共享组", "成员"))
+        self.tree.setRootIsDecorated(False)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setHeaderLabels(("共享组", "共同自由参数", "数据集", "当前值", "状态"))
+        hdr = self.tree.header()
+        hdr.setFixedHeight(37)
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.tree.setColumnWidth(3, 128)
+        self.tree.setColumnWidth(4, 138)
+        hdr.model().setHeaderData(
+            3,
+            Qt.Orientation.Horizontal,
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            Qt.ItemDataRole.TextAlignmentRole,
+        )
+        self.tree.setItemDelegate(
+            StudioStatusPillTreeDelegate(mono_col=3, pill_col=4, pill_role="green", parent=self.tree)
+        )
+
+        self._table_wrap = QFrame(self)
+        self._table_wrap.setObjectName("sharingTableWrap")
+        wrap_box = QVBoxLayout(self._table_wrap)
+        wrap_box.setContentsMargins(1, 1, 1, 1)
+        wrap_box.setSpacing(0)
+        wrap_box.addWidget(self.tree)
+
         self.error_label = QLabel()
         self.error_label.setObjectName("sharingValidationError")
         self.error_label.setWordWrap(True)
         self.error_label.hide()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(self._commands())
-        hint = QLabel("选择至少两个数据集中的同名自由参数建立共享组；共享规则在联合拟合中生效。")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        layout.addWidget(self.tree)
-        layout.addWidget(self.error_label)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(12)
+        self._layout.addLayout(self._commands())
+        self._hint = QLabel("选择至少两个数据集中的同名自由参数建立共享组；共享规则在联合拟合中生效。")
+        self._hint.setWordWrap(True)
+        self._layout.addWidget(self._hint)
+        self._layout.addWidget(self._table_wrap, 1)
+        self._banner, _ = studio_info_banner(
+            "编辑共享参数会影响组内全部成员。标度与本底可独立拟合。", kind="info", parent=self
+        )
+        self._layout.addWidget(self._banner)
+        self._layout.addWidget(self.error_label)
         document.project_changed.connect(self._render)
         self._render()
+
+    def set_studio_hosted(self, hosted: bool) -> None:
+        self._studio_hosted = hosted
+        self._hint.setVisible(not hosted)
+        self._layout.setContentsMargins(22, 12, 22, 16) if hosted else self._layout.setContentsMargins(0, 0, 0, 0)
+        for btn in (self.add_button, self.delete_button):
+            btn.setProperty("silentToolbarAlias", "true" if hosted else "false")
+            if hosted:
+                btn.setFixedSize(2, 2)
+            else:
+                btn.setMinimumSize(0, 0)
+                btn.setMaximumSize(16777215, 16777215)
+            theme.repolish(btn)
+        if hosted and self.tree.topLevelItemCount() > 0 and self.tree.currentItem() is None:
+            self.tree.setCurrentItem(self.tree.topLevelItem(0))
 
     def _commands(self) -> QHBoxLayout:
         self.add_button = QPushButton("添加共享")
@@ -140,12 +203,18 @@ class SharingEditor(QWidget):
         return self.error_label.text()
 
     def _render(self, *_args) -> None:
-        shareable = len(self.document.project.datasets) >= 2
+        project = self.document.project
+        shareable = len(project.datasets) >= 2
         self.add_button.setEnabled(shareable)
         self.add_button.setToolTip(ADD_TOOLTIP if shareable else SINGLE_DATASET_TOOLTIP)
+        ds_names = {d.dataset_id: (d.display_name or d.dataset_id) for d in project.datasets}
         self.tree.clear()
         for rule in self.rules:
-            members = ", ".join(f"{member.dataset_id}:{member.parameter_name}" for member in rule.members)
-            item = QTreeWidgetItem((rule.sharing_key, members))
+            first = rule.members[0]
+            qty, _unit, cur_str, _lo, _hi = definition_display_tuple(project, first.dataset_id, first.parameter_name)
+            datasets_text = ", ".join(ds_names.get(m.dataset_id, m.dataset_id) for m in rule.members)
+            item = QTreeWidgetItem((rule.sharing_key, qty, datasets_text, cur_str, "已共享"))
             item.setData(0, Qt.ItemDataRole.UserRole, rule.sharing_key)
             self.tree.addTopLevelItem(item)
+        if self._studio_hosted and self.tree.topLevelItemCount() > 0:
+            self.tree.setCurrentItem(self.tree.topLevelItem(0))

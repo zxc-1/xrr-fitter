@@ -1,19 +1,11 @@
-"""左栏那一列 ``.pstep`` 行的构件：一枚状态圆点、名字、小字，以及往下一行的连接线。
-
-这些构件本来长在 ``panel.py`` 里，只服务「分析管线」那六步。设计稿帧⑤ 的左栏在同一栏里
-用同一种行画了第二段——「不确定度方法」的四步（见 ``methods.py``），于是行的画法得有一个
-两段共用的出处：两处各画一遍，同一个圆点就会在同一屏上出现两种直径、两种间距。
-
-这里只管一行长什么样，不管这一行处在什么状态、更不管状态从哪读来——状态是 ``theme``
-那套 ``stepDot``/``stepState`` 记号的事，读判据是各自那段面板的事。
-"""
+"""XRR Studio single-row pipeline navigation step widgets with vector icons and active bar."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QKeyEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -25,44 +17,39 @@ from PySide6.QtWidgets import (
 
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.sizing import ElidingLabel
+from xrr_fitter.gui.studio_icons import studio_pixmap
 
-# ``.pstep .body`` 的两行字：标题 ``font-size:13px;font-weight:600``，说明
-# ``font-size:11.5px``。按像素给而不是折算成 pt：9.75pt / 8.625pt 取整后会并成同一号字，而
-# 两行的大小差是「哪句是步骤名」的唯一线索。11.5 就近取 12（Qt 的像素字号是整数），这一档
-# 的行盒与 11.5px 同为 15px。
-STEP_TITLE_FONT_PX = 13
+STEP_TITLE_FONT_PX = 15
 STEP_DESC_FONT_PX = 12
-
-# A dot the size the design draws it, and a connector thin enough to read as a
-# rail rather than as a column of its own.
-MARKER_CELL_PX = 20
+MARKER_CELL_PX = 22
 RAIL_W = 2
-# ``.pstep .line{width:2px;flex:1;min-height:10px}``: the connector fills whatever
-# the row's two lines of text leave beside the dot, so it has a floor rather than a
-# height.  Giving it a fixed height instead is what turned it into a row of its own.
 RAIL_MIN_H = 10
-# ``.pstep{padding:7px var(--md)}``.  Seven is not a spacing token and should not
-# become one -- it is this row's vertical padding in the design and nothing else
-# reads it.
-STEP_PAD_V_PX = 7
-# 量说明那行行盒高度用的样字。行盒不该跟着文字所属的字体走：一行中文要向后备字体借更高
-# 的盒（12px 字量到 17），一枚 ``—`` 用的是基准字体的（15），于是「未开始」那行比「—」
-# 那行高 2px，六行的间距忽宽忽窄，而设计稿的六个圆点是等距落下来的一列。取两种字里高的
-# 那种，也就是这个样字量出来的高度，钉给每一行的说明。
+STEP_PAD_V_PX = 6
 CAPTION_LINE_SAMPLE = "—字"
+
+STEP_ICONS = {
+    "数据": "database",
+    "结构": "stack",
+    "参数": "setting",
+    "拟合": "activity",
+    "结果": "chart",
+    "不确定度": "bell",
+    "导出": "bell",
+}
+
+STEP_DISPLAY_NAMES = {
+    "数据": "测量数据",
+    "结构": "样品结构",
+    "参数": "参数与约束",
+    "拟合": "拟合进度",
+    "结果": "拟合结果",
+    "不确定度": "不确定度",
+    "导出": "不确定度",
+}
 
 
 class StepRow(QWidget):
-    """One ``.pstep`` row, clickable once the project has walked past it.
-
-    左栏此前只是个进度条：它算得出项目最远走到哪，但读者没法说「我现在要看哪一步」。这两
-    件事不是一回事——设计稿帧③ 里结构早就建好了（算出来是「参数」），画的却是停在「结构」
-    上的那一屏。更要紧的是右栏和画布跟着这一步换内容，所以拟合出结果之后，选中层那张卡就
-    再也够不着了：想改一层得先把结果删掉。
-
-    往前的步不接受点击——回头看得见东西，是因为那些东西项目里已经有了；往前点没有这个前提，
-    点过去只会换来一屏空卡。够不着的行不给手型光标也不进 Tab 序，免得读者去试。
-    """
+    """One XRR Studio pipeline navigation row with painted active pill, accent bar, and vector icons."""
 
     clicked = Signal()
 
@@ -70,6 +57,68 @@ class StepRow(QWidget):
         super().__init__(parent)
         self._reachable = False
         self._pressed = False
+        self._hovered = False
+        self._state = "pending"
+        self._compact = False
+        self._icon_name = "database"
+        self._icon_label: QLabel | None = None
+        self._trail_label: QLabel | None = None
+        self._title_label: QLabel | None = None
+        self.setFixedHeight(44)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+    def set_compact_mode(self, compact: bool) -> None:
+        """Adjust step row height, font size, and trailing badge for 200px compact rails."""
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self.setFixedHeight(42 if compact else 44)
+        if self._trail_label is not None:
+            self._trail_label.setVisible(not compact)
+        self.apply_visual_state(self._state)
+
+    def bind_visuals(self, icon_name: str, icon_label: QLabel, title_label: QLabel, trail_label: QLabel) -> None:
+        self._icon_name = icon_name
+        self._icon_label = icon_label
+        self._title_label = title_label
+        self._trail_label = trail_label
+        self.apply_visual_state(self._state)
+
+    def apply_visual_state(self, state: str) -> None:
+        """Update row state ('current', 'done', 'pending') and re-tint its vector icons."""
+        self._state = state
+        self.setProperty("studioStep", state)
+        weight = QFont.Weight.DemiBold if state == "current" else QFont.Weight.Medium
+        if self._title_label is not None:
+            target_px = 14 if self._compact else STEP_TITLE_FONT_PX
+            font = self._title_label.font()
+            if font.pixelSize() != target_px or font.weight() != weight:
+                font.setPixelSize(target_px)
+                font.setWeight(weight)
+                self._title_label.setFont(font)
+        self._refresh_icons()
+        self.update()
+
+    def _refresh_icons(self) -> None:
+        pal = self.palette()
+        if self._state == "current":
+            icon_role, trail = "accent", ("right", "accent", 16)
+        elif self._state == "done":
+            icon_role, trail = "body", ("check", "accent", 15)
+        else:
+            icon_role, trail = "subtle", None
+        if self._icon_label is not None:
+            icon_px = 18 if self._compact else 20
+            self._icon_label.setPixmap(
+                studio_pixmap(self._icon_name, role=icon_role, size=icon_px, scale=2.0, palette=pal)
+            )
+        if self._trail_label is not None:
+            self._trail_label.setVisible(not self._compact)
+            if trail is None or self._compact:
+                self._trail_label.clear()
+            else:
+                t_name, t_role, t_size = trail
+                self._trail_label.setPixmap(studio_pixmap(t_name, role=t_role, size=t_size, scale=2.0, palette=pal))
 
     def set_reachable(self, reachable: bool) -> None:
         if reachable == self._reachable:
@@ -78,17 +127,52 @@ class StepRow(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor if reachable else Qt.CursorShape.ArrowCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus if reachable else Qt.FocusPolicy.NoFocus)
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        # 得在按下时就把事件收下，否则它会一路冒泡到父级，松开也就不会送到这里来。
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
+            self._refresh_icons()
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tokens = theme.palette_tokens(self.palette())
+        inset = 10.0 if self._compact else 12.0
+        pill = QRectF(inset, 2.0, max(0.0, self.width() - 2.0 * inset), max(0.0, self.height() - 4.0))
+        radius = 7.0 if self._compact else 8.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self._state == "current":
+            painter.setBrush(QColor(tokens.tint))
+            painter.drawRoundedRect(pill, radius, radius)
+            if not self._compact:
+                bar = QRectF(pill.left(), pill.center().y() - 12.0, 3.0, 24.0)
+                painter.setBrush(QColor(tokens.accent))
+                painter.drawRoundedRect(bar, 1.5, 1.5)
+        elif self._hovered and self._reachable:
+            painter.setBrush(QColor(tokens.soft))
+            painter.drawRoundedRect(pill, radius, radius)
+        painter.end()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt override
         if self._reachable and event.button() == Qt.MouseButton.LeftButton:
             self._pressed = True
             event.accept()
             return
         super().mousePressEvent(event)
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt override
         pressed, self._pressed = self._pressed, False
-        # 按下之后拖出行外再松手是「反悔」，按钮就是这么约定的。
         if pressed and event.button() == Qt.MouseButton.LeftButton:
             event.accept()
             if self.rect().contains(event.position().toPoint()):
@@ -96,7 +180,7 @@ class StepRow(QWidget):
             return
         super().mouseReleaseEvent(event)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt override
         if self._reachable and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             event.accept()
             self.clicked.emit()
@@ -106,13 +190,7 @@ class StepRow(QWidget):
 
 @dataclass(frozen=True, slots=True)
 class StepParts:
-    """The widgets one step is made of, handed back for wiring.
-
-    ``build_step`` assembles four widgets that later have to be reached
-    individually -- the row goes into the layout, the marker and label take a
-    state, and the description is only ever read by tests -- so returning them
-    named beats returning a tuple the caller has to remember the order of.
-    """
+    """Named widgets forming one step row."""
 
     row: StepRow
     marker: QLabel
@@ -121,104 +199,61 @@ class StepParts:
 
 
 def _build_rail(parent: QWidget, title: str) -> QFrame:
-    """The 2px connector that chains one step's marker down to the next.
-
-    It is a painted frame rather than a spacer because its whole job is to be
-    seen: without the line the markers read as an unordered list of links, not
-    as one ordered run.  The colour comes from the palette so the rail tracks a
-    theme switch along with the border it matches.
-
-    It stretches instead of measuring: ``flex:1`` in the design means the line
-    takes the height the row's text leaves under the dot, so the connector is
-    free -- which is the whole reason six steps fit a 264px column beside a
-    dataset list and a summary.
-    """
     rail = QFrame(parent)
     rail.setObjectName(f"pipelineRail_{title}")
     rail.setFrameShape(QFrame.Shape.VLine)
     rail.setFixedWidth(RAIL_W)
-    rail.setMinimumHeight(RAIL_MIN_H)
-    rail.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
     rail.setProperty("pipelineRail", True)
+    rail.hide()
     return rail
 
 
 def build_step(parent: QWidget, title: str, description: str, *, connected: bool) -> StepParts:
-    """One step: a marker column on the left, name and purpose stacked right.
-
-    The description is a visible label rather than the tooltip it used to be --
-    a newcomer scanning the column never hovers, and a screen reader reaches a
-    tooltip only on focus, so the one line that says what the step is for was
-    invisible to both.
-
-    ``connected`` hangs the rail inside this row's own marker column, which is
-    where ``.pstep .line`` lives; ``.pstep:last-child .line{display:none}`` is the
-    last step passing ``False``.
-    """
+    """Build one XRR Studio pipeline row keeping all historical object names for accessibility and tests."""
     row = StepRow(parent)
     row.setObjectName(f"pipelineStep_{title}")
     row_layout = QHBoxLayout(row)
-    row_layout.setContentsMargins(theme.SPACE_MD, STEP_PAD_V_PX, theme.SPACE_MD, STEP_PAD_V_PX)
-    row_layout.setSpacing(theme.SPACE_SM)
+    row_layout.setContentsMargins(26, 0, 22, 0)
+    row_layout.setSpacing(12)
+
+    icon_label = QLabel("", row)
+    icon_label.setObjectName(f"pipelineIcon_{title}")
+    icon_label.setFixedSize(MARKER_CELL_PX, MARKER_CELL_PX)
+    icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
     marker = QLabel("", row)
     marker.setObjectName(f"pipelineDot_{title}")
-    marker.setFixedSize(MARKER_CELL_PX, MARKER_CELL_PX)
-    marker.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    # ``.pstep .dot`` is a filled 20px circle, and the guided header already draws
-    # its ordinals through this property, so the two step maps of one project share
-    # one marker vocabulary instead of each inventing a shape.
     marker.setProperty("stepDot", True)
+    marker.hide()
 
-    label = QLabel(title, row)
+    display_text = STEP_DISPLAY_NAMES.get(title, title)
+    label = QLabel(display_text, row)
     label.setObjectName(f"pipelineLabel_{title}")
+    label.setProperty("studioStepLabel", True)
     label.setToolTip(description)
-    # ``.pstep .body .t{font-size:13px;font-weight:600}``：粗细落在字体对象上，因为当前那步
-    # 的 QSS 规则只管颜色——设计稿里六步的标题一样粗，只有颜色跟着状态走。
-    title_font = label.font()
-    title_font.setPixelSize(STEP_TITLE_FONT_PX)
-    title_font.setWeight(QFont.Weight.DemiBold)
-    label.setFont(title_font)
 
     caption = ElidingLabel(description, row)
     caption.setObjectName(f"pipelineDescription_{title}")
-    # ``.pstep .body .d{color:var(--ink-faint)}``：比 ``mutedText`` 再浅一档，跟同一栏里
-    # 「数据集」「分析管线」两句抬头同色，正文才是这栏里最深的字。
     caption.setProperty("faintText", True)
-    # 不折行：``.pstep .body .d`` 在设计稿里是一行，264px 的栏宽也放得下每一句。折行标签的
-    # sizeHint 不是「这段文字实际要多高」，而是 QLabel 猜出来的一个方块——中英混排的
-    # 「导出 ORSO、Excel 与图」被猜成两行（hint 22，而 heightForWidth(220) 是 11），那一行
-    # 于是按 52px 要地方，屏幕上却只画 44。六行里有一行这样，整条管线就凭空多要 8px，而这
-    # 8px 是从同一栏里的数据列表和摘要那儿拿的。改成 elide：一行到底，窄了收字不收行。
     caption.setToolTip(description)
-    caption_font = caption.font()
-    caption_font.setPixelSize(STEP_DESC_FONT_PX)
-    caption.setFont(caption_font)
-    # 行盒钉死（见 ``CAPTION_LINE_SAMPLE``）：这一行的高度是字号的事，不是这一步此刻写着
-    # 什么的事。不钉，同一条管线里中文那几行就比 ``—`` 那几行高 2px。
-    caption.setFixedHeight(QFontMetrics(caption_font).boundingRect(CAPTION_LINE_SAMPLE).height())
+    caption.hide()
+
+    trail = QLabel("", row)
+    trail.setObjectName(f"pipelineTrail_{title}")
+    trail.setFixedSize(18, 18)
+    trail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    if connected:
+        _build_rail(row, title)
 
     body = QVBoxLayout()
     body.setContentsMargins(0, 0, 0, 0)
     body.setSpacing(0)
     body.addWidget(label)
-    body.addWidget(caption)
 
-    dots = QVBoxLayout()
-    dots.setContentsMargins(0, 0, 0, 0)
-    dots.setSpacing(0)
-    dots.addWidget(marker)
-    if connected:
-        dots.addWidget(_build_rail(row, title), 1, Qt.AlignmentFlag.AlignHCenter)
-    else:
-        # 最后一行不画连接线（``.pstep:last-child .line{display:none}``），而线是这一列里唯一
-        # 会伸展的东西。线一撤，QVBoxLayout 里只剩一枚定尺圆点，剩余高度均分到它上下两侧，
-        # 圆点被居中——设计稿的 ``align-items:flex-start`` 要的是顶边与标题齐平。补一段空白
-        # 替线占住下方，六个点于是等距一列。
-        # A hidden connector must keep the same floor when text metrics are smaller.
-        dots.addSpacing(RAIL_MIN_H)
-        dots.addStretch(1)
-
-    row_layout.addLayout(dots)
+    row_layout.addWidget(icon_label)
     row_layout.addLayout(body, 1)
+    row_layout.addWidget(trail)
+    row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    row.bind_visuals(STEP_ICONS.get(title, "database"), icon_label, label, trail)
     return StepParts(row=row, marker=marker, label=label, description=caption)

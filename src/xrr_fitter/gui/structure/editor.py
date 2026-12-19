@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QHeaderView,
@@ -25,11 +25,21 @@ from xrr_fitter.gui.structure.dialogs import BackingDialog, GradientDialog, Laye
 from xrr_fitter.gui.structure.errors import structure_error_text
 from xrr_fitter.gui.structure.periodic_dialog import PeriodicDialog
 from xrr_fitter.gui.structure.reorder import ReorderableTree
-from xrr_fitter.gui.structure.stack import StackView, component_fill
+from xrr_fitter.gui.structure.stack import StackView
+from xrr_fitter.gui.structure.tree_formatting import (
+    build_component_tree_item,
+    build_medium_tree_item,
+    dress_tree_items,
+    install_studio_structure_card,
+    structure_diagram_caption,
+)
+from xrr_fitter.gui.studio_icons import studio_icon
 
 # 一行画成什么样，在建项时就随项存下来（颜色 / 名字 / 副行 / 读数）。项建完整棵树才挂
 # 得上行控件——``setItemWidget`` 要求项已经在树里——所以两步之间得有个地方放这份配方。
 ROW_SPEC = Qt.ItemDataRole.UserRole + 1
+ROW_EXTRA_ROLE = Qt.ItemDataRole.UserRole + 2
+SUBLAYER_ROLE = Qt.ItemDataRole.UserRole + 3
 
 CommitStructure = Callable[[api.StructureSpec], object]
 OxideAction = Callable[[], object]
@@ -59,120 +69,27 @@ DRIFT_TARGET_LABELS = {"thickness": "厚度", "roughness": "粗糙度"}
 # 的天下，让整块面板跟着长高只会把下面的绘图区挤没。
 TREE_ROWS_BEFORE_SCROLL = 8
 
-STACK_CARD_TITLE = "层堆叠"
-STACK_CARD_SUBTITLE = "从空气到基底 · 点击选中 · 拖动排序"
+# 设计稿帧③ 的样品结构卡片抬头、副标题及操作按钮文案。
+# 右侧两枚操作按钮分别对应「添加周期块」（线框）与「添加膜层」（强调色浅底）；
+# 「建议氧化层」仅在存在尚未决定的氧化层建议时显式露面。
+STACK_CARD_TITLE = "样品结构"
+STACK_CARD_SUBTITLE = "从入射介质到基底"
 
-# 设计稿帧③ ``.canvas-top`` 的三个 tab（HTML 644 行）与它们各自指向的那张卡。tab 不藏
-# 内容——三张卡在画布列里都在——它是这一列的目录，告诉读者往下还有什么。
 CANVAS_VIEWS = (
     ("structure", "样品结构"),
     ("sld", "SLD 深度剖面"),
     ("parameters", "参数总览"),
 )
 
-# 设计稿这一行右边那一组只有三个（HTML 648 行），且都属于「往结构里加东西」这一类。
-ADD_LAYER_TEXT = "＋ 添加层"
+ADD_LAYER_TEXT = "添加膜层"
 OXIDE_TEXT = "建议氧化层"
-PERIODIC_TEXT = "周期结构…"
+PERIODIC_TEXT = "添加周期块"
 
 # 右栏那张卡只改普通层；这两类要整块改，入口在行的右键菜单与双击上。
 EDITABLE_COMPONENTS = (api.PeriodicBlock, api.GradientLayerSpec)
 EDIT_COMPONENT_TEXT = "编辑周期块 / 梯度层…"
 COPY_SUFFIX = " 副本"
 DELETED_TEMPLATE = "已删除「{name}」。可在「编辑 ▸ 撤销」恢复。"
-
-
-def _material_text(material: api.MaterialSpec) -> str:
-    return material.formula.strip() if material.formula is not None else "显式 SLD"
-
-
-def _nm(value_a: float) -> str:
-    return f"{value_a / 10.0:g}"
-
-
-def _nm2(value_a: float) -> str:
-    """One length in nm at the design's fixed two decimals."""
-    return f"{value_a / 10.0:.{NM_DECIMALS}f}"
-
-
-def _substance_text(material: api.MaterialSpec) -> str:
-    """副行末段：有密度就报密度，没有就报材料本身是怎么给的。
-
-    六列时代 ``材料`` 和 ``密度`` 各占一列，其中总有一列是空的——显式 SLD 的层没有密度，
-    有密度的层的化学式又已经写在名字里。合成一段之后两种给法都还在，且不再为对方留白。
-    """
-    density = material.bulk_density_g_cm3
-    return f"密度 {density:.{NM_DECIMALS}f}" if density is not None else _material_text(material)
-
-
-def _layer_detail(layer: api.LayerSpec) -> str:
-    """设计稿 ``.lyr .nm small``：厚度 · 粗糙 · 密度，一行说完这层是什么。"""
-    return " · ".join(
-        (
-            f"厚度 {_nm2(layer.thickness_a)}",
-            f"粗糙 {_nm2(layer.roughness_a)}",
-            _substance_text(layer.material),
-        )
-    )
-
-
-def _medium_detail(material: api.MaterialSpec, roughness_a: float | None) -> str:
-    """半无限介质的副行。入射侧没有粗糙度可报，基底有。
-
-    基底的密度后面跟一个「（锁定）」，设计稿帧③ 就是这么写的，而它在我们这儿字面为真：
-    ``default_parameter_definitions`` 给基底只发一个声明（``backing.roughness_a``）。层的
-    密度有 ``component.N.density_scale`` 可以放开，基底的密度连声明都没有，任何拟合都动不
-    了它。这一行的两个数因此一个能拟合一个不能——不点出来，读者只会去参数表里找那个永远
-    找不到的密度。
-
-    显式给 SLD 的基底（``_substance_text`` 那时报的是材料本身而不是密度）不加这个后缀：
-    那种给法下 ``_material_definitions`` 反而会发出 ``backing.sld_real_a2``，是能拟合的。
-    """
-    if roughness_a is None:
-        return "入射介质 · 半无限"
-    substance = _substance_text(material)
-    if material.bulk_density_g_cm3 is not None:
-        substance = f"{substance}（锁定）"
-    return f"粗糙 {_nm2(roughness_a)} · {substance}"
-
-
-def _parameter_count(component: object) -> int:
-    """这一行喂给拟合几个参数：一层三个（厚度 / 粗糙度 / 密度）。
-
-    设计稿右端读数报的是「3 参数」。真正的自由度还要看锁定与共享，那是参数表那一步的
-    事；这里报的是这一行的结构规模，和右栏状态栏的「9 个自由参数」不是同一个数。
-    """
-    if isinstance(component, api.PeriodicBlock):
-        return PARAMETERS_PER_LAYER * len(component.layers)
-    return PARAMETERS_PER_LAYER
-
-
-def _transition_text(transition: api.InterfaceTransition) -> str:
-    """Spell out the transition in the roughness column without adding one."""
-    branches = "、".join(
-        f"{branch.kind} 权重 {branch.weight:g} 宽度 {_nm(branch.thickness_a)} nm" for branch in transition.branches
-    )
-    return f"界面过渡取代粗糙度：{branches}；切片上限 {_nm(transition.microslab_max_a)} nm"
-
-
-def _drift_tooltip(drift: api.DriftSpec) -> str:
-    """Name the drift law and target in the block row without a new column."""
-    kind = DRIFT_KIND_LABELS.get(drift.kind, drift.kind)
-    target = DRIFT_TARGET_LABELS.get(drift.target, drift.target)
-    return f"漂移：{kind} · 作用于{target}"
-
-
-def _describe(item: QTreeWidgetItem, label: str, detail: str) -> None:
-    """让行在读屏与悬停里也报出厚度 / 粗糙 / 密度。
-
-    副行是 ``LayerRow`` 画出来的，行控件对鼠标和无障碍都透明，读屏只念得到项的文字——也就
-    是层名。原有的 tooltip（过渡、漂移）接在后面，不被替换。
-    """
-    summary = f"{label} · {detail}" if detail else label
-    extra = item.toolTip(0)
-    text = f"{summary}\n{extra}" if extra else summary
-    item.setToolTip(0, text)
-    item.setData(0, Qt.ItemDataRole.AccessibleTextRole, text)
 
 
 def _first_plain_layer(structure: api.StructureSpec) -> int | None:
@@ -200,6 +117,7 @@ class StructureEditor(QWidget):
     # 帧③ 把「选哪一层」和「这一层是什么」分给画布和右栏两处，这个信号是它们之间
     # 唯一的接线：载荷是 ``(index, component)``，没有选中普通层时是 ``(None, None)``。
     component_selected = Signal(object, object)
+    studio_item_selected = Signal(object, object, object)
 
     # 层数变了，卡片要的高度也就变了。摆在画布里的容器只在建栈时问过一次高度，靠这个
     # 信号才知道该重新问；与 ``StructurePanel.structure_changed`` 不同，它不管有没有提
@@ -248,9 +166,8 @@ class StructureEditor(QWidget):
         self.tree.setAlternatingRowColors(False)
         # 行高不再一致：带副行的层比只有一行字的介质行高一截，统一行高会按最矮的那行裁。
         self.tree.setUniformRowHeights(False)
-        # 顶层行左边不留展开箭头的位置，四行才和设计稿一样贴着盒子左缘；周期块的子层
-        # 仍然缩进，因为它们是子项而不是顶层项。
         self.tree.setRootIsDecorated(False)
+        self.tree.setIndentation(0)
         self.stack = StackView()
         self.tree.currentItemChanged.connect(self._refresh_action_state)
         self.tree.currentItemChanged.connect(self._sync_stack_selection)
@@ -260,6 +177,8 @@ class StructureEditor(QWidget):
         self.stack.component_selected.connect(self._select_component)
         self.add_layer_button = self._button(ADD_LAYER_TEXT, "addLayerButton")
         self.oxide_button = self._button(OXIDE_TEXT, "oxideSuggestionButton")
+        self.oxide_button.setProperty("silentToolbarAlias", True)
+        self.oxide_button.setFixedSize(2, 2)
         self.add_periodic_button = self._button(PERIODIC_TEXT, "addPeriodicBlockButton")
         self._build_row_menu()
         self.error_label = QLabel()
@@ -278,29 +197,32 @@ class StructureEditor(QWidget):
         # 六个按钮排成两行、外加一条随建议进出的氧化层条——三行行头压在层列表上面，而画布
         # 列一共只有三段高度。氧化层建议改成常驻但按有无建议启用：一个按钮时隐时现，会让
         # 它旁边那两个每次都换位置。
-        self.canvas_row, self.canvas_tabs, actions = canvas_top(
+        self.canvas_row, self.canvas_tabs, _actions = canvas_top(
             self,
             name="structureCanvasTop",
             tabs_name="structureCanvasTabs",
             titles=[title for _key, title in CANVAS_VIEWS],
         )
-        actions.addWidget(self.add_layer_button)
-        actions.addWidget(self.oxide_button)
-        actions.addWidget(self.add_periodic_button)
         self.canvas_tabs.currentChanged.connect(self._announce_view)
+        self.canvas_tabs.setProperty("silentCanvasTab", True)
+        self.canvas_tabs.setFixedHeight(2)
+        self.canvas_row.layout().setContentsMargins(0, 0, 0, 0)
+        self.canvas_row.setFixedHeight(2)
+
+        self.add_periodic_button.setIcon(studio_icon("stack", role="body", size=16))
+        self.add_periodic_button.setIconSize(QSize(16, 16))
+        self.add_periodic_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_layer_button.setIcon(studio_icon("plus", role="accent", size=16))
+        self.add_layer_button.setIconSize(QSize(16, 16))
+        self.add_layer_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
         self.stack_card, stack_body = theme.titled_card(
             self,
             "structureStackCard",
             STACK_CARD_TITLE,
             STACK_CARD_SUBTITLE,
         )
-        # 设计稿这张卡装的就是层列表，卡头「点击选中 · 拖动排序」说的也是行的事。色带
-        # 示意图不在这一帧的画面里：它按厚度分段，1400×900 下光是给它留的那 160px 就把
-        # 层列表整段顶出视口，而它能说的（谁在谁上面、哪一层多厚）列表已经逐行写清了。
-        # 图本身留着——它仍是行配色（``component_fill``）与选中互指的那一份模型。
-        stack_body.addWidget(self.tree, 1)
-        self.stack.setParent(self.stack_card)
-        self.stack.hide()
+        self.film = install_studio_structure_card(self, stack_body)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme.SPACE_SM)
@@ -345,6 +267,12 @@ class StructureEditor(QWidget):
             "将当前结构组件下移（也可拖动行首的 ⋮⋮）",
             lambda: self._move_selected(1),
             QKeySequence("Ctrl+Down"),
+        )
+        self.accept_oxide_action = self._action(
+            "添加建议氧化层",
+            "oxideSuggestionAcceptAction",
+            "采纳当前表面或基底自动氧化层建议",
+            self._accept_oxide,
         )
         self.refuse_action = self._action(
             "忽略氧化层建议",
@@ -452,6 +380,7 @@ class StructureEditor(QWidget):
         另一层，落回去等于选错了层还不作声。
         """
         previous = self._selection_after_reload(structure) if keep_selection else None
+        prev_sub = self._selected_sublayer_index() if keep_selection else None
         self._structure = structure
         self._decisions = tuple(decisions)
         self.error_label.hide()
@@ -459,7 +388,7 @@ class StructureEditor(QWidget):
         self._render()
         self.stack.load(structure)
         if previous is not None:
-            self._select_component(previous)
+            self._select_component(previous, sub_index=prev_sub)
         elif self.isVisible():
             self._select_default()
         self._refresh_oxide()
@@ -481,7 +410,8 @@ class StructureEditor(QWidget):
             return
         target = _first_plain_layer(self._structure)
         if target is not None:
-            self._select_component(target)
+            sub = 0 if isinstance(self._structure.components[target], api.PeriodicBlock) else None
+            self._select_component(target, sub_index=sub)
 
     def _selection_after_reload(self, structure: api.StructureSpec) -> int | None:
         index = self._owning_index()
@@ -496,6 +426,7 @@ class StructureEditor(QWidget):
         )
 
     def clear(self) -> None:
+        self.film.hide()
         self._structure = None
         self._decisions = ()
         self._suggestion = None
@@ -509,6 +440,7 @@ class StructureEditor(QWidget):
         self.edit_backing_action.setEnabled(False)
         self.add_gradient_action.setEnabled(False)
         self.oxide_button.setEnabled(False)
+        self.accept_oxide_action.setEnabled(False)
         self.refuse_action.setEnabled(False)
         self._refresh_action_state()
         self.error_label.hide()
@@ -555,6 +487,18 @@ class StructureEditor(QWidget):
                 backing_roughness_a=roughness_a,
             )
         )
+
+    def replace_sublayer(self, block_index: int, sub_index: int, edited: api.LayerSpec) -> None:
+        """Replace one sublayer inside a `PeriodicBlock` without losing sublayer selection."""
+        structure = self._require_structure()
+        self._require_index(block_index, len(structure.components))
+        block = structure.components[block_index]
+        if not isinstance(block, api.PeriodicBlock):
+            raise TypeError("target component is not a PeriodicBlock")
+        self._require_index(sub_index, len(block.layers))
+        layers = list(block.layers)
+        layers[sub_index] = edited
+        self.replace_component(block_index, replace(block, layers=tuple(layers)))
 
     def replace_component(self, index: int, component: object) -> None:
         """Swap one component for an edited copy, leaving the stack's order alone.
@@ -626,11 +570,21 @@ class StructureEditor(QWidget):
     def _render(self) -> None:
         structure = self._require_structure()
         self.tree.clear()
-        self.tree.addTopLevelItem(self._medium_item("空气", structure.fronting, None))
+        front_name = structure.fronting.name.strip() or "Air"
+        self.tree.addTopLevelItem(self._medium_item(front_name, structure.fronting, None))
         for index, component in enumerate(structure.components):
-            self.tree.addTopLevelItem(self._component_item(component, index))
+            comp_item = self._component_item(component, index)
+            self.tree.addTopLevelItem(comp_item)
+            if comp_item.childCount() > 0:
+                comp_item.setExpanded(True)
         backing_name = structure.backing.name.strip() or "基底"
         self.tree.addTopLevelItem(self._medium_item(backing_name, structure.backing, structure.backing_roughness_a))
+        self.film.count = sum(
+            len(c.layers) * c.repeats if isinstance(c, api.PeriodicBlock) else 1 for c in structure.components
+        )
+        self.film.set_summary(structure_diagram_caption(structure))
+        self.film.setVisible(True)
+        self.film.update()
         self._dress_rows()
         self._fit_tree_to_rows()
         self.add_layer_button.setEnabled(True)
@@ -643,24 +597,9 @@ class StructureEditor(QWidget):
         """Hang a `LayerRow` on every item, then let the tree size to them.
 
         行控件要先挂上去才量得出高度，而 ``setItemWidget`` 又要项已经在树里；所以整棵树
-        先建完，这里再走一遍。
+        先建完，这里再统一装配顶层行与周期块子层行。
         """
-        last = self.tree.topLevelItemCount() - 1
-        for index in range(self.tree.topLevelItemCount()):
-            item = self.tree.topLevelItem(index)
-            row = item.data(0, ROW_SPEC)
-            widget = rows.LayerRow(*row)
-            widget.set_semi_infinite(index in (0, last))
-            widget.set_last(index == last)
-            self.tree.setItemWidget(item, 0, widget)
-            item.setSizeHint(0, widget.sizeHint())
-            for child in range(item.childCount()):
-                self._dress_child(item.child(child))
-
-    def _dress_child(self, item: QTreeWidgetItem) -> None:
-        widget = rows.LayerRow(*item.data(0, ROW_SPEC))
-        self.tree.setItemWidget(item, 0, widget)
-        item.setSizeHint(0, widget.sizeHint())
+        dress_tree_items(self.tree, ROW_SPEC, ROW_EXTRA_ROLE)
 
     def _sync_row_selection(self) -> None:
         """设计稿 ``.lyr.sel`` 的左缘强调条：树的高亮被行底色盖住，行得自己再戴一次。"""
@@ -686,10 +625,10 @@ class StructureEditor(QWidget):
         inside a scrolling panel -- two bars for one overflow, and the row the
         second bar hides is the one the first bar suggested was all there was.
         """
-        rows_shown = min(self.tree.topLevelItemCount(), TREE_ROWS_BEFORE_SCROLL)
-        row_height = max(self.tree.sizeHintForRow(0), theme.CONTROL_MIN_H)
-        header = self.tree.header()
-        chrome = (0 if header.isHidden() else header.sizeHint().height()) + 2 * self.tree.frameWidth()
+        visible_rows = sum(1 for item in self._all_items() if item.parent() is None or item.parent().isExpanded())
+        rows_shown = min(visible_rows, TREE_ROWS_BEFORE_SCROLL)
+        row_height = max(self.tree.sizeHintForRow(0), 50)
+        chrome = 2 * self.tree.frameWidth()
         self.tree.setMinimumHeight(rows_shown * row_height + chrome)
 
     def _medium_item(
@@ -698,49 +637,24 @@ class StructureEditor(QWidget):
         material: api.MaterialSpec,
         roughness_a: float | None,
     ) -> QTreeWidgetItem:
-        reading = "半无限" if roughness_a is not None else "SLD 0 · 半无限"
-        item = QTreeWidgetItem((name,))
-        item.setData(0, Qt.ItemDataRole.UserRole, None)
-        detail = _medium_detail(material, roughness_a)
-        item.setData(0, ROW_SPEC, (theme.DATA_NEUTRAL, name, detail, reading))
-        _describe(item, name, detail)
-        return item
+        """构建半无限入射介质或半无限基底的顶层树节点。"""
+        return build_medium_tree_item(
+            name,
+            material,
+            roughness_a,
+            spec_role=ROW_SPEC,
+            extra_role=ROW_EXTRA_ROLE,
+        )
 
     def _component_item(self, component: object, index: int) -> QTreeWidgetItem:
-        label = naming.expert_name(component.name)
-        if isinstance(component, api.PeriodicBlock):
-            item = QTreeWidgetItem((label,))
-            detail = f"周期 ×{component.repeats} · {len(component.layers)} 层"
-            if component.drift is not None:
-                item.setToolTip(0, _drift_tooltip(component.drift))
-            for layer in component.layers:
-                child = self._layer_item(layer)
-                _describe(child, naming.expert_name(layer.name), _layer_detail(layer))
-                item.addChild(child)
-        elif isinstance(component, api.GradientLayerSpec):
-            item = QTreeWidgetItem((label,))
-            detail = f"厚度 {_nm2(component.thickness_a)} · 粗糙 {_nm2(component.roughness_a)} · SLD 梯度"
-        else:
-            item = self._layer_item(component)
-            detail = _layer_detail(component)
-        item.setData(0, Qt.ItemDataRole.UserRole, index)
-        item.setData(
-            0,
-            ROW_SPEC,
-            (component_fill(index), label, detail, f"{_parameter_count(component)} 参数"),
+        """构建普通膜层、梯度层或周期多层块的顶层树节点（含展开子层）。"""
+        return build_component_tree_item(
+            component,
+            index,
+            spec_role=ROW_SPEC,
+            extra_role=ROW_EXTRA_ROLE,
+            sublayer_role=SUBLAYER_ROLE,
         )
-        _describe(item, label, detail)
-        return item
-
-    def _layer_item(self, layer: api.LayerSpec) -> QTreeWidgetItem:
-        label = naming.expert_name(layer.name)
-        item = QTreeWidgetItem((label,))
-        if layer.transition is not None:
-            item.setToolTip(0, _transition_text(layer.transition))
-        # A block's children share their parent's single band, so they are left
-        # bare: a chip on each would read as a band per child layer.
-        item.setData(0, ROW_SPEC, (None, label, _layer_detail(layer), f"{PARAMETERS_PER_LAYER} 参数"))
-        return item
 
     def _refresh_oxide(self) -> None:
         structure = self._require_structure()
@@ -750,10 +664,9 @@ class StructureEditor(QWidget):
             None,
         )
         visible = self._suggestion is not None
-        # 设计稿这一行的三个按钮是固定的三个，「建议氧化层」不随建议进出：一个按钮时隐时
-        # 现，它右边那个每次都要换位置，而读者刚记住的正是「第三个是周期结构」。没有建议
-        # 时置灰即可——灰着的按钮至少还说明「这里有过这件事」。
         self.oxide_button.setEnabled(visible)
+        self.oxide_button.setVisible(visible)
+        self.accept_oxide_action.setEnabled(visible)
         self.refuse_action.setEnabled(visible)
 
     def _selected_index(self) -> int | None:
@@ -778,30 +691,42 @@ class StructureEditor(QWidget):
         component = self._structure.components[index]
         return (index, component) if isinstance(component, EDITABLE_COMPONENTS) else None
 
-    def _sync_stack_selection(self, *_args) -> None:
-        """Mirror the tree's current row into the diagram and the inspector.
+    def _selected_sublayer_index(self) -> int | None:
+        """返回当前选中的周期块子层在块内的下标；若选中的是顶层项则返回 ``None``。"""
+        item = self.tree.currentItem()
+        if item is None or item.parent() is None:
+            return None
+        val = item.data(0, SUBLAYER_ROLE)
+        return val if isinstance(val, int) else None
 
-        点到周期块的子层时报的是那个块：子层没有独立的层序和参数，右栏应该说「这一层属于
-        哪个块、去哪儿改」，而不是当作什么都没选中。
+    def _sync_stack_selection(self, *_args) -> None:
+        """同步树当前行到结构示意图与右侧膜层检视器。
+
+        顶层信号 ``component_selected`` 保持原有契约（周期块子层仍归属其父周期块），
+        同时 ``studio_item_selected`` 额外携带子层下标，供右侧『膜层属性』直接绑定并编辑
+        周期块内的具体子层。
         """
         index = self._owning_index()
+        sub_index = self._selected_sublayer_index()
         self.stack.set_selected_index(index)
         component = None
         if index is not None and self._structure is not None:
             components = self._structure.components
             component = components[index] if index < len(components) else None
-        self.component_selected.emit(index if component is not None else None, component)
+        resolved_idx = index if component is not None else None
+        self.component_selected.emit(resolved_idx, component)
+        self.studio_item_selected.emit(resolved_idx, component, sub_index)
 
-    def _select_component(self, index: int) -> None:
-        """Make the clicked band the tree's current row.
-
-        The buttons act on the tree's current row, so a click that highlighted only
-        the diagram would leave 删除 pointing at whatever was selected before.
-        """
+    def _select_component(self, index: int, *, sub_index: int | None = None) -> None:
+        """将第 ``index`` 个组件（或其下第 ``sub_index`` 个子层）设为树的当前选中行。"""
         for position in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(position)
             if item.data(0, Qt.ItemDataRole.UserRole) == index:
-                self.tree.setCurrentItem(item)
+                if sub_index is not None and 0 <= sub_index < item.childCount():
+                    item.setExpanded(True)
+                    self.tree.setCurrentItem(item.child(sub_index))
+                else:
+                    self.tree.setCurrentItem(item)
                 return
 
     def _refresh_action_state(self, *_args) -> None:

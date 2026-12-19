@@ -273,7 +273,6 @@ def test_the_plus_stands_alone_without_qts_drop_down_arrow(qtbot, tmp_path: Path
     ``::menu-indicator`` 下拉箭头——那枚 ``⌄`` 吃掉按钮右边一半，抬头于是读成「数据集 ＋⌄」，
     而设计稿那一行只有一枚字形。菜单要留着（展开仍然选文件夹、换预设），画出来的箭头不能留。
     """
-    from xrr_fitter.gui import theme
 
     panel = _one_dataset_panel(qtbot, tmp_path)
     host = _railed(qtbot, panel)
@@ -285,16 +284,12 @@ def test_the_plus_stands_alone_without_qts_drop_down_arrow(qtbot, tmp_path: Path
 
     # 落墨的那一段只够放一枚 ``＋``；箭头会把它撑到两枚字形宽。
     assert right - left + 1 <= glyph + 2, f"墨迹横跨 {right - left + 1}px，一枚 ＋ 只有 {glyph}px 宽"
-    # 按钮本身也该收到字形上：设计稿那枚 ``＋`` 是行内 span，没有边框也没有内边距。
-    assert button.width() <= glyph + 2 * theme.SPACE_XS, f"按钮 {button.width()}px 宽，字形只有 {glyph}px"
+    # XRR Studio ``28×28`` 圆角胶囊，不画下拉箭头。
+    assert button.width() <= 28, f"按钮 {button.width()}px 宽，超出 28px Studio 胶囊"
 
 
 def test_the_joint_run_heads_the_list_with_the_joint_section(qtbot, tmp_path: Path) -> None:
-    """帧④ 的分区抬头写「联合拟合 · 数据集」，不只是「数据集」。
-
-    联合批量下这一列不再是几条各自拟合的曲线，而是一次共享层结构的运行的成员表；抬头
-    是读者判断「下面这三行是三次拟合还是一次」的第一处线索。
-    """
+    """XRR Studio 联合批量下左栏分区抬头保持简洁「数据集」（联合模式由顶栏分段控件标示）。"""
     from xrr_fitter.gui.document import ProjectDocument
 
     project = api.set_batch_mode(_project_with_curves(tmp_path, 3), "joint")
@@ -302,7 +297,7 @@ def test_the_joint_run_heads_the_list_with_the_joint_section(qtbot, tmp_path: Pa
 
     heading = panel.findChild(QLabel, "dataPanelHeader")
 
-    assert heading is not None and heading.text() == "联合拟合 · 数据集"
+    assert heading is not None and heading.text() == "数据集"
 
 
 def _joint_panel(qtbot, tmp_path: Path):
@@ -439,9 +434,9 @@ def _railed(qtbot, panel):
 
 
 def _row_edge_colour(host, tree: QTreeWidget, row: int) -> QColor:
-    """量一行最右边那块空处的颜色——委托的字形与两行文字都不画到那里。"""
+    """量卡片圆角框内右侧空白处的颜色（避开 10px 外边距与文字/缩略图）。"""
     rect = tree.visualItemRect(tree.topLevelItem(row))
-    spot = tree.viewport().mapTo(host, QPoint(rect.right() - 4, rect.center().y()))
+    spot = tree.viewport().mapTo(host, QPoint(rect.right() - 16, rect.top() + 8))
     return painted_at(host, spot)
 
 
@@ -468,8 +463,8 @@ def test_the_rows_sit_straight_on_the_rail_and_only_the_active_one_takes_the_pan
     active = _row_edge_colour(host, tree, active_row)
     idle = _row_edge_colour(host, tree, 1 - active_row)
 
-    assert idle.name().lower() == "#f7f8fa", f"未选中的行底是 {idle.name()}，机架色没透上来"
-    assert active.name().lower() == "#ffffff", f"活动行底是 {active.name()}，不是设计稿的 --panel"
+    assert idle.name().lower() == "#ffffff", f"未选中的行底是 {idle.name()}，机架色没透上来"
+    assert active.name().lower() == "#e3f5f1", f"活动行底是 {active.name()}，不是选中背景色"
 
 
 def test_the_card_names_the_scan_convention_before_the_point_count(qtbot, tmp_path) -> None:
@@ -580,7 +575,7 @@ def test_the_two_lines_of_a_card_take_the_designs_two_type_sizes(qtbot) -> None:
     title = _title_font(base)
     small = _small_font(base)
 
-    assert title.pixelSize() == 13
+    assert title.pixelSize() == 14
     assert title.weight() == QFont.Weight.DemiBold
     assert small.pixelSize() == 12
     assert QFontMetrics(title).height() > QFontMetrics(small).height()
@@ -597,9 +592,9 @@ def _painted_lines(monkeypatch, tree, row: int) -> list[tuple[str, int, object, 
     records: list[tuple[str, int, object, QColor]] = []
     original = DatasetCardDelegate._paint_line
 
-    def spy(self, painter, rect, text, font, colour) -> None:
+    def spy(self, painter, rect, text, font, colour, *, vcenter: bool = False) -> None:
         records.append((text, font.pixelSize(), font.weight(), QColor(colour)))
-        original(self, painter, rect, text, font, colour)
+        original(self, painter, rect, text, font, colour, vcenter=vcenter)
 
     monkeypatch.setattr(DatasetCardDelegate, "_paint_line", spy)
     index = tree.model().index(row, 0)
@@ -632,8 +627,8 @@ def test_the_small_print_is_painted_a_size_smaller_and_a_shade_fainter(qtbot, tm
 
     lines = _painted_lines(monkeypatch, tree, 0)
 
-    assert [text for text, *_ in lines] == ["sample", "θ/2θ · 32 点"]
-    assert (lines[0][1], lines[0][2]) == (13, QFont.Weight.DemiBold)
+    assert [text for text, *_ in lines] == ["sample", "32 点"]
+    assert (lines[0][1], lines[0][2]) == (14, QFont.Weight.DemiBold)
     assert lines[1][1] == 12
-    assert lines[1][3] == theme.token_colour(tokens.faint_text)
-    assert lines[1][3] != theme.token_colour(tokens.muted_text)
+    assert lines[1][3] == QColor(tokens.mute)
+    assert lines[1][3] != QColor(tokens.ink)

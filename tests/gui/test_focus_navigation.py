@@ -274,6 +274,7 @@ def test_shell_has_logical_keyboard_focus_order(qtbot) -> None:
     module.configure_focus_navigation(window)
     window.show()
     qtbot.wait(1)
+    window.start_page.dismiss()
     first = _named(window, "newProjectButton")
     second = _named(window, "openProjectButton")
     first.setFocus()

@@ -127,7 +127,7 @@ def test_the_bounds_table_hangs_under_the_canvas_tab_that_names_it(qtbot, tmp_pa
     window = _window(qtbot, tmp_path)
     card = _card(window)
 
-    assert card.findChild(QLabel, f"{OVERVIEW_CARD}Title").text() == "参数总览"
+    assert card.findChild(QLabel, f"{OVERVIEW_CARD}Title").text() == "参数表"
     assert card.isAncestorOf(window.parameters_panel)
     assert card.isAncestorOf(window.parameters_panel.parameter_table)
     assert card.findChild(QTabWidget, "parameterTabs") is not None
@@ -157,6 +157,8 @@ def test_the_overview_card_shares_the_stacks_scroll_and_sits_below_it(qtbot, tmp
     SLD 剖面在用的，同一张设计稿里画着它。放进层堆叠那个滚动区，它只在读者滚到时才占地方。
     """
     window = _window(qtbot, tmp_path, shown=True)
+    window.pipeline_nav.select_step(1)
+    QApplication.processEvents()
     scroll = window.canvas_column.findChild(QScrollArea, "structurePanelScroll")
     card = _card(window)
     stack = window.canvas_column.findChild(QFrame, "structureStackCard")
@@ -202,6 +204,8 @@ def test_the_overview_tab_brings_that_card_into_the_canvas_viewport(qtbot, tmp_p
     from xrr_fitter.gui.window_layout import STRUCTURE_PANE_FLOOR_PX
 
     window = _window(qtbot, tmp_path, layers=8, shown=True)
+    window.pipeline_nav.select_step(1)
+    QApplication.processEvents()
     canvas = window.canvas_column.findChild(QSplitter, "canvasSplitter")
     scroll = window.canvas_column.findChild(QScrollArea, "structurePanelScroll")
     inspector = window.inspector_column.findChild(QScrollArea, "inspectorScroll")

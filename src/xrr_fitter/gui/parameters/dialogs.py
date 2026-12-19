@@ -5,28 +5,38 @@ from __future__ import annotations
 from collections.abc import Callable
 from math import log
 
+from PySide6.QtCore import QSize
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
-    QFormLayout,
+    QHBoxLayout,
     QLabel,
-    QVBoxLayout,
     QWidget,
 )
 
 import xrr_fitter.api as api
 from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.dialog_template import (
+    dialog_layout,
+    stacked_field,
+    studio_dialog_footer,
+    studio_info_banner,
+    style_dialog_buttons,
+)
 from xrr_fitter.gui.parameters.grouping import uses_nm
+from xrr_fitter.gui.segmented import SegmentedControl
+from xrr_fitter.gui.sizing import CompactDoubleSpinBox
+from xrr_fitter.gui.studio_dialog_previews import PriorPdfPreviewWidget
 
 # Per kind, the scalar labels in stored order. Unit annotations are added from
 # the current declaration, while arity and admissibility remain API concerns.
 PRIOR_FIELDS: dict[str, tuple[str, ...]] = {
     "uniform": (),
-    "normal": ("μ", "σ"),
-    "lognormal": ("μ (log)", "σ (log)"),
-    "soft_range": ("下限", "上限", "σ"),
+    "normal": ("均值  μ", "标准差  σ"),
+    "lognormal": ("均值  μ (log)", "标准差  σ (log)"),
+    "soft_range": ("下限", "上限", "软边界  σ"),
 }
 
 # The widest kind fixes how many reusable spin boxes the form owns; narrower
@@ -36,12 +46,10 @@ ANGSTROM_PER_NM = 10.0
 
 
 def _param_spin(name: str) -> QDoubleSpinBox:
-    editor = QDoubleSpinBox()
+    editor = CompactDoubleSpinBox()
     editor.setObjectName(name)
     editor.setDecimals(8)
-    # The lower bound is deliberately negative and permissive: bound and scale
-    # admissibility belong to PriorSpec, so a non-positive sigma must reach it
-    # to raise rather than being clamped away into a silently valid entry.
+    editor.setMinimumHeight(36)
     editor.setRange(-1_000_000.0, 1_000_000.0)
     return editor
 
@@ -68,7 +76,9 @@ def _field_labels(
     if not unit:
         return labels
     if kind == "lognormal":
-        return (f"μ (log {unit})", "σ (log)")
+        return (f"均值  μ (log {unit})", "标准差  σ (log)")
+    if unit == "nm":
+        return labels
     return tuple(f"{label} ({unit})" for label in labels)
 
 
@@ -109,7 +119,7 @@ class PriorDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("priorDialog")
-        self.setWindowTitle("编辑先验")
+        self.setWindowTitle("编辑参数先验")
         self.setAccessibleName("编辑参数先验")
         self.setModal(True)
         self._definition = definition
@@ -118,42 +128,101 @@ class PriorDialog(QDialog):
         self.kind_select = QComboBox()
         self.kind_select.setObjectName("priorKindSelect")
         self.kind_select.addItems(tuple(PRIOR_FIELDS))
+        self.kind_select.setFixedSize(2, 2)
+        self.kind_select.setProperty("silentComboAlias", True)
+        seg_specs = (
+            ("uniform", "priorSegUniform", "均匀", "均匀先验"),
+            ("normal", "priorSegNormal", "正态", "正态先验"),
+            ("lognormal", "priorSegLognormal", "对数正态", "对数正态先验"),
+            ("soft_range", "priorSegSoftRange", "软范围", "软范围先验"),
+        )
+        self.kind_segment = SegmentedControl(seg_specs, name="priorKindSegment", parent=self, studio=True)
+        self.kind_segment.setFixedHeight(34)
+        self.kind_segment.set_value("uniform")
+        self.kind_segment.chosen.connect(self.kind_select.setCurrentText)
         self._labels = tuple(QLabel() for _ in range(MAX_PRIOR_FIELDS))
         for index, label in enumerate(self._labels):
             label.setObjectName(f"priorParamLabel{index}")
         self._params = tuple(_param_spin(f"priorParam{index}") for index in range(MAX_PRIOR_FIELDS))
+        self._param_boxes = tuple(
+            stacked_field("", editor, label=label, parent=self)
+            for label, editor in zip(self._labels, self._params, strict=True)
+        )
+        self.pdf_preview = PriorPdfPreviewWidget(self)
         self.error_label = QLabel()
         self.error_label.setObjectName("priorDialogError")
         self.error_label.setWordWrap(True)
+        self._error_banner, _ = studio_info_banner(kind="error", label=self.error_label, parent=self)
+        self._error_banner.hide()
         self.error_label.hide()
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.setObjectName("priorDialogButtons")
-        localize_standard_buttons(self.buttons, confirm="确定")
+        localize_standard_buttons(self.buttons, confirm="应用先验")
+        style_dialog_buttons(self.buttons)
         self.buttons.accepted.connect(self._accept_fields)
         self.buttons.rejected.connect(self.reject)
         self.kind_select.currentTextChanged.connect(self._sync_fields)
+        for spin in self._params:
+            spin.valueChanged.connect(self._refresh_preview)
         self._arrange()
         self._sync_fields(self.kind_select.currentText())
         if existing_prior is not None:
             self._load_existing(existing_prior)
 
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return QSize(738, 613)
+
     def _arrange(self) -> None:
-        form = QFormLayout()
-        form.addRow("类型", self.kind_select)
-        for label, editor in zip(self._labels, self._params, strict=True):
-            form.addRow(label, editor)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.error_label)
-        layout.addWidget(self.buttons)
+        kind_row = QHBoxLayout()
+        kind_row.setSpacing(0)
+        kind_row.addWidget(self.kind_segment, 1)
+        kind_row.addWidget(self.kind_select)
+        fields_row = QHBoxLayout()
+        fields_row.setSpacing(18)
+        for box in self._param_boxes:
+            fields_row.addWidget(box, 1)
+        self._info_banner, _ = studio_info_banner(
+            "先验分布与物理界限分别设置。预览显示当前分布形态与参数区间。",
+            kind="info",
+            parent=self,
+        )
+        unit = _quantity_unit(self._definition)
+        subtitle = f"{self._definition.display_name}   /   显示单位 {unit or '无量纲'}"
+        note = f"长度单位  {unit}" if unit == "nm" else (f"显示单位  {unit}" if unit else "无量纲先验")
+        f_rule, f_row, _ = studio_dialog_footer(self.buttons, note, parent=self)
+        layout = dialog_layout(self, subtitle, 700, icon_name="bell")
+        layout.addLayout(kind_row)
+        layout.addLayout(fields_row)
+        layout.addWidget(self.pdf_preview)
+        layout.addWidget(self._info_banner)
+        layout.addWidget(self._error_banner)
+        layout.addStretch(1)
+        layout.addWidget(f_rule)
+        layout.addWidget(f_row)
+
+    def _display_bounds(self) -> tuple[float, float]:
+        scale = 0.1 if _prior_uses_nm(self._definition) else 1.0
+        return (self._definition.lower * scale, self._definition.upper * scale)
+
+    def _refresh_preview(self, *_args: object) -> None:
+        kind = self.kind_select.currentText()
+        vals = tuple(editor.value() for editor in self._params[: len(PRIOR_FIELDS[kind])])
+        self.pdf_preview.set_distribution(kind, vals, self._display_bounds())
 
     def _sync_fields(self, kind: str) -> None:
+        if self.kind_segment.value() != kind:
+            self.kind_segment.set_value(kind)
         labels = _field_labels(self._definition, kind)
-        for index, (label, editor) in enumerate(zip(self._labels, self._params, strict=True)):
+        unit = _quantity_unit(self._definition)
+        suffix = f" {unit}" if unit == "nm" and kind != "lognormal" else ""
+        for index, (box, label, editor) in enumerate(zip(self._param_boxes, self._labels, self._params, strict=True)):
             active = index < len(labels)
             label.setText(labels[index] if active else "")
+            editor.setSuffix(suffix if active else "")
+            box.setVisible(active)
             label.setVisible(active)
             editor.setVisible(active)
+        self._refresh_preview()
 
     def _load_existing(self, prior: api.PriorSpec) -> None:
         self.kind_select.setCurrentText(prior.kind)
@@ -176,10 +245,12 @@ class PriorDialog(QDialog):
         except (OverflowError, TypeError, ValueError) as error:
             self.error_label.setText(str(error))
             self.error_label.show()
+            self._error_banner.show()
             if not self.isVisible():
                 self.show()
             return
         self._spec = spec
+        self._error_banner.hide()
         self.error_label.hide()
         self.accept()
 

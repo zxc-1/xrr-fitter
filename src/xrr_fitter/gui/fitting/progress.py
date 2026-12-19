@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.canvas_top import canvas_top
+from xrr_fitter.gui.fitting.studio_timeline import StudioProgressHero
 from xrr_fitter.gui.noise import objective_text
 from xrr_fitter.gui.plots.live import LiveReflectivityPlot, ObjectiveTracePlot
 
@@ -433,6 +434,10 @@ class _StageClock:
             return STAGE_METRIC_DONE
         return _format_stage_duration(seconds)
 
+    def done_mmss_map(self) -> dict[str, str]:
+        """Format recorded stage durations as `MM:SS` for the Studio stage timeline."""
+        return {stage: _format_duration(round(sec)) for stage, sec in self.seconds.items()}
+
 
 @dataclass
 class _MemberTrack:
@@ -555,6 +560,7 @@ class ProgressView(QWidget):
     # card -- the status bar, which is all a guided user has -- can show the same
     # position without running an estimator of its own.
     summary_changed = Signal(object)
+    timeline_changed = Signal(object, object, bool)
 
     def __init__(
         self,
@@ -562,12 +568,16 @@ class ProgressView(QWidget):
         *,
         clock: Callable[[], float] = time.monotonic,
         heartbeat_interval_ms: int = HEARTBEAT_INTERVAL_MS,
+        studio_mode: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("fitProgressView")
+        self._studio_mode = studio_mode
+        self.studio_hero: StudioProgressHero | None = None
         self._clock = clock
         self._floor = 0
         self._started: float | None = None
+        self._last_elapsed = 0.0
         self._cancelling = False
         self._pause_requested = False
         self._offsets = ROUTE_STAGE_OFFSETS["manual"]
@@ -593,6 +603,7 @@ class ProgressView(QWidget):
         theme.set_status_kind(self.joint_label, "warn")
         theme.mark_banner(self.joint_label)
         self.joint_label.setWordWrap(True)
+        self.joint_label.setMinimumHeight(2 * self.joint_label.fontMetrics().lineSpacing() + 28)
         self.joint_label.hide()
         self.stage_label = QLabel("等待开始")
         self.stage_label.setObjectName("fitProgressStage")
@@ -637,14 +648,7 @@ class ProgressView(QWidget):
         theme.set_status_kind(self.refresh_badge, "info")
         self.canvas_row.layout().addWidget(self.refresh_badge)
         self.set_refresh_interval_ms(DEFAULT_POLL_INTERVAL_MS)
-        card, card_layout = theme.titled_card(self, "fitProgressCard", "总进度", PROGRESS_SUBTITLE_IDLE)
-        self._card_subtitle: QLabel | None = card.findChild(QLabel, "fitProgressCardSubtitle")
-        card_layout.addWidget(self.joint_label)
-        card_layout.addWidget(self.stage_label)
-        card_layout.addWidget(self.bar)
-        card_layout.addLayout(self._meta_row)
-        card_layout.addWidget(self.detail_label)
-        self._stage_rows = _build_ladder(card, card_layout)
+        card = self._assemble_progress_card()
         self.card_scroll = _scrolled(card)
         # 三段是三页：卡片、这一帧的预览曲线、逐帧攒出来的 J 轨迹。三样都从同一个
         # ``FitProgress`` 里来，所以换页换的是同一次运行的三种读法，不是三份数据。
@@ -659,8 +663,72 @@ class ProgressView(QWidget):
         self.canvas_tabs.currentChanged.connect(self.pages.setCurrentIndex)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0 if self._studio_mode else 6)
+        if self._studio_mode:
+            self.canvas_row.setMaximumHeight(0)
         layout.addWidget(self.canvas_row)
         layout.addWidget(self.pages)
+
+    def _assemble_progress_card(self) -> QFrame:
+        """Assemble either the XRR Studio 4-KPI hero card or the classic progress ladder card."""
+        card, card_layout = theme.titled_card(self, "fitProgressCard", "总进度", PROGRESS_SUBTITLE_IDLE)
+        self._card_subtitle: QLabel | None = card.findChild(QLabel, "fitProgressCardSubtitle")
+        if not self._studio_mode:
+            card_layout.addWidget(self.joint_label)
+            card_layout.addWidget(self.stage_label)
+            card_layout.addWidget(self.bar)
+            card_layout.addLayout(self._meta_row)
+            card_layout.addWidget(self.detail_label)
+            self._stage_rows = _build_ladder(card, card_layout)
+            return card
+
+        card.setProperty("studioCard", True)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
+        card_title = card.findChild(QLabel, "fitProgressCardTitle")
+        for lbl in (card_title, self._card_subtitle):
+            if lbl is not None:
+                lbl.setMaximumHeight(0)
+                lbl.hide()
+        self.studio_hero = StudioProgressHero(self.bar, card)
+        card_layout.addWidget(self.studio_hero)
+        joint_wrap = QWidget(card)
+        joint_box = QVBoxLayout(joint_wrap)
+        joint_box.setContentsMargins(24, 0, 24, 12)
+        joint_box.setSpacing(0)
+        joint_box.addWidget(self.joint_label)
+        card_layout.addWidget(joint_wrap)
+        legacy = QWidget(card)
+        legacy.hide()
+        legacy_box = QVBoxLayout(legacy)
+        legacy_box.addWidget(self.stage_label)
+        legacy_box.addLayout(self._meta_row)
+        legacy_box.addWidget(self.detail_label)
+        self._stage_rows = _build_ladder(legacy, legacy_box)
+        return card
+
+    def set_dataset_meta(self, text: str) -> None:
+        """Update the Studio card header's right-hand dataset point summary."""
+        if self.studio_hero is not None:
+            self.studio_hero.set_dataset_meta(text)
+
+    def _sync_studio_chrome(self, elapsed: float, *, completed: bool = False) -> None:
+        """Project current readings and stage durations onto Studio hero and timeline."""
+        frame = self.focused_frame()
+        if self.studio_hero is not None:
+            self.studio_hero.update_readings(
+                floor_per_mille=self._floor,
+                objective=None if frame is None else float(frame.best_objective),
+                elapsed_str=_format_duration(elapsed),
+                eta_str=self._eta_display,
+                stage_key=None if frame is None else frame.stage,
+                cancelling=self._cancelling,
+                paused=self._pause_requested,
+                completed=completed,
+            )
+        done_map = {} if self._focus is None else self._focus.clock.done_mmss_map()
+        live_key = "__completed__" if completed else (None if frame is None else frame.stage)
+        self.timeline_changed.emit(live_key, done_map, self._pause_requested)
 
     def set_refresh_interval_ms(self, interval_ms: int) -> None:
         """徽标改写成轮询器此刻真正用的那个间隔。
@@ -817,6 +885,7 @@ class ProgressView(QWidget):
         """Acknowledge a cancel request while the worker winds a seed down."""
         self._cancelling = True
         self._set_meta_text(CANCELLING_TEXT)
+        self._sync_studio_chrome(self._last_elapsed)
         self._publish_summary()
 
     def set_pause_requested(self, requested: bool) -> None:
@@ -844,6 +913,7 @@ class ProgressView(QWidget):
         self._set_card_subtitle("结果已发布 · 100%")
         elapsed = 0.0 if self._started is None else self._clock() - self._started
         self._render_meta(elapsed)
+        self._sync_studio_chrome(elapsed, completed=True)
         self.freeze()
         self._publish_summary()
 
@@ -900,16 +970,20 @@ class ProgressView(QWidget):
         return ETA_UNKNOWN_TEXT
 
     def _render_meta(self, elapsed: float) -> None:
+        self._last_elapsed = elapsed
         if self._cancelling:
             self._set_meta_text(CANCELLING_TEXT)
+            self._sync_studio_chrome(elapsed)
             return
         self.meta_elapsed.setText(f"已用 {_format_duration(elapsed)}")
         self.meta_position.setText(f"进度 {self._floor} / {PROGRESS_RESOLUTION}")
         if self._pause_requested:
             self.meta_remaining.setText(PAUSE_PENDING_TEXT)
+            self._sync_studio_chrome(elapsed)
             return
         self._eta_display = self._eta_text(elapsed)
         self.meta_remaining.setText(f"预计剩余 {self._eta_display}")
+        self._sync_studio_chrome(elapsed)
 
     def _advance(self, progress: api.FitProgress, track: _MemberTrack) -> None:
         position = stage_position(progress.stage, finished_units(progress), progress.total, self._offsets)
@@ -961,6 +1035,7 @@ class ProgressView(QWidget):
         self._estimator.reset()
         self._floor = 0
         self._started = None
+        self._last_elapsed = 0.0
         self._cancelling = False
         self._pause_requested = False
         self._offsets = ROUTE_STAGE_OFFSETS["manual"]
@@ -976,4 +1051,7 @@ class ProgressView(QWidget):
         self.detail_label.clear()
         self._clear_meta()
         self._reset_ladder()
+        if self.studio_hero is not None:
+            self.studio_hero.reset_readings()
+        self.timeline_changed.emit(None, {}, False)
         self._publish_summary()

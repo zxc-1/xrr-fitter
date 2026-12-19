@@ -9,10 +9,17 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtWidgets import QHBoxLayout, QToolButton, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QToolButton, QWidget
 
-from xrr_fitter.gui import theme
 from xrr_fitter.gui.plots.plot_icons import plot_icon
+from xrr_fitter.gui.studio_icons import studio_icon
+
+STUDIO_NAV_ICONS = {
+    "pan": "move",
+    "zoom": "zoom",
+    "home": "reset",
+    "range": "range",
+}
 
 MODE_SPECS = (
     ("view", "plotModeView", "查看", "查看和缩放诊断图"),
@@ -45,26 +52,20 @@ GLYPH_PX = 16
 
 
 def _wear_glyph(button: QToolButton, glyph: str) -> None:
-    """Wear the painted glyph alone, with the name kept for hover and screen readers.
-
-    These controls share the plot's tab row, the way every peer charting tool puts
-    its mode bar on the chart's own header, and that row has to hold four view
-    tabs beside them.  Labels are what made the bar wide, so the glyph carries the
-    meaning and the words move to the tooltip and the accessible name.
-    """
-    button.setIcon(plot_icon(glyph, size=GLYPH_PX))
+    studio_name = STUDIO_NAV_ICONS.get(glyph)
+    if studio_name is not None:
+        button.setIcon(studio_icon(studio_name, role="ink", size=18))
+    else:
+        button.setIcon(plot_icon(glyph, size=GLYPH_PX))
     _wear_bar_chrome(button)
 
 
 def _wear_bar_chrome(button: QToolButton) -> None:
-    """条上一枚字形的穿法，图标由谁给不管。
-
-    ``setDefaultAction`` 会替按钮抄来 action 的图标，但抄不走 iconSize、按钮样式、
-    autoRaise 和光标，所以这四样单独留在按钮上。
-    """
-    button.setIconSize(QSize(GLYPH_PX, GLYPH_PX))
+    button.setIconSize(QSize(18, 18))
+    button.setFixedSize(30, 30)
     button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
     button.setAutoRaise(True)
+    button.setProperty("studioPlotTool", True)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
 
 
@@ -84,40 +85,72 @@ class PlotInteractionToolbar(QWidget):
     navigation_requested = Signal(str)
     overlay_toggled = Signal(bool)
     sld_profile_toggled = Signal(bool)
+    crosshair_toggled = Signal(bool)
+    expand_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("plotInteractionToolbar")
         self.setAccessibleName("绘图交互模式")
         self.setToolTip(MODEBAR_TOOLTIP)
-        # The theme gives this bar the design's grouping pill -- a background and a
-        # 1px border -- but Qt only auto-styles the background of a plain QWidget;
-        # measured on the built window, the border stroke was absent (row 0 and
-        # row 1 both alpha 12) until this attribute made the widget paint its own
-        # background, after which they read 50 against 23.  Without it the four
-        # glyphs sit loose on the tab row instead of inside one pill.
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        # 条自己就是那五条搬走的命令的落点。
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
-        # 先把模式记成 view，再去勾那条 QAction：勾选会走 ``_mode_triggered``，而它要读
-        # ``self._mode``——次序反了就会在构造中途发一次 mode_changed，那时谁都还没接线。
         self._mode = "view"
         self._mode_actions: dict[str, QAction] = {}
         self._buttons: dict[str, QToolButton] = {}
         self._group = QActionGroup(self)
         self._group.setExclusive(True)
         layout = QHBoxLayout(self)
-        # Padding of its own, because the bar sits in the tab row's corner slot
-        # rather than in a body row that already carries the panel's margins.
-        layout.setContentsMargins(theme.SPACE_XS, theme.SPACE_XS, theme.SPACE_XS, theme.SPACE_XS)
-        layout.setSpacing(2)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
         self._install_mode_actions()
-        # 设计稿里这四枚紧挨着，一个 pill 里不再分组——所以没有组间空隙。也没有尾部
-        # stretch：条与视图 tab 同处一行，stretch 会让它吃掉 tab 剩下的每一个像素。
+        self._install_crosshair_button(layout)
         self._install_navigation_buttons(layout)
         self._install_mode_buttons(layout)
+        self._install_expand_button(layout)
         self._install_zoom_actions()
         self._mode_actions["view"].setChecked(True)
+
+    def _install_crosshair_button(self, layout: QHBoxLayout) -> None:
+        button = QToolButton(self)
+        button.setObjectName("plotCrosshairButton")
+        button.setCheckable(True)
+        button.setChecked(True)
+        button.setAccessibleName("十字光标读数")
+        button.setToolTip("显示十字光标与悬浮曲线读数")
+        button.setIcon(studio_icon("aim", role="accent", size=18))
+        _wear_bar_chrome(button)
+        button.toggled.connect(
+            lambda on: (
+                button.setIcon(studio_icon("aim", role="accent" if on else "icongray", size=18)),
+                self.crosshair_toggled.emit(on),
+            )
+        )
+        self.crosshair_button = button
+        layout.addWidget(button)
+
+    def _install_expand_button(self, layout: QHBoxLayout) -> None:
+        sep = QFrame(self)
+        sep.setObjectName("plotToolbarSep")
+        sep.setFixedSize(1, 20)
+        layout.addSpacing(2)
+        layout.addWidget(sep)
+        layout.addSpacing(2)
+        button = QToolButton(self)
+        button.setObjectName("plotExpandButton")
+        button.setCheckable(True)
+        button.setAccessibleName("放大画布")
+        button.setToolTip("展开曲线占满画布 / 恢复分栏视图")
+        button.setIcon(studio_icon("box", role="icongray", size=18))
+        _wear_bar_chrome(button)
+        button.toggled.connect(
+            lambda on: (
+                button.setIcon(studio_icon("restore" if on else "box", role="accent" if on else "icongray", size=18)),
+                self.expand_toggled.emit(on),
+            )
+        )
+        self.expand_button = button
+        layout.addWidget(button)
 
     def _install_mode_actions(self) -> None:
         """三档交互模式做成一组互斥 ``QAction``，而不是一组按钮。
@@ -130,7 +163,12 @@ class PlotInteractionToolbar(QWidget):
             action.setObjectName(f"plotToolAction:{mode}")
             action.setCheckable(True)
             action.setToolTip(f"{text}：{description}")
-            action.setIcon(plot_icon(mode, size=GLYPH_PX))
+            studio_name = STUDIO_NAV_ICONS.get(mode)
+            action.setIcon(
+                studio_icon(studio_name, role="ink", size=18)
+                if studio_name is not None
+                else plot_icon(mode, size=GLYPH_PX)
+            )
             action.triggered.connect(lambda _checked=False, key=mode: self._mode_triggered(key))
             self._group.addAction(action)
             self.addAction(action)

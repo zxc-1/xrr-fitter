@@ -252,15 +252,13 @@ def test_the_result_sections_butt_together_so_a_rule_reads_as_a_border(qtbot, tm
     apply_step_scope(window, 4)
     qtbot.wait(10)
     panel = window.result_panel
-    cards = [
-        panel.findChild(QFrame, name) for name in ("resultConfidenceCard", "resultValuesCard", "resultCandidatesCard")
-    ]
+    cards = [panel.findChild(QFrame, name) for name in ("resultConfidenceCard", "resultCandidatesCard")]
     assert all(card is not None for card in cards)
 
     for card in cards:
         assert card.property("inspectorSection") is True, card.objectName()
     assert cards[1].y() == cards[0].y() + cards[0].height()
-    assert cards[2].y() == cards[1].y() + cards[1].height()
+    assert window.canvas_column.findChild(QFrame, "resultValuesCard").property("sectionCard")
     # 次要内容在帧① 是收起来的，所以候选解那一段就是这一栏的末段。
     assert panel.secondary.isHidden()
-    assert [_bottom_inset(card) for card in cards] == [1, 1, 0]
+    assert [_bottom_inset(card) for card in cards] == [1, 0]

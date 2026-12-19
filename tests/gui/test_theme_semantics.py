@@ -88,10 +88,10 @@ def test_the_verdict_reason_is_typeset_as_the_smaller_second_line() -> None:
 
 # 设计稿 HTML 185-188 的四条 ``.confbadge.<状态>`` 规则，逐位抄下来。
 VERDICT_TINTS = (
-    ("ok", "rgba(46, 125, 50, 20)", "rgba(46, 125, 50, 89)"),
-    ("info", "rgba(21, 101, 192, 20)", "rgba(21, 101, 192, 89)"),
-    ("warn", "rgba(154, 103, 0, 23)", "rgba(154, 103, 0, 89)"),
-    ("error", "rgba(179, 38, 30, 20)", "rgba(179, 38, 30, 89)"),
+    ("ok", "rgba(22, 129, 96, 20)", "rgba(22, 129, 96, 89)"),
+    ("info", "rgba(49, 106, 206, 20)", "rgba(49, 106, 206, 89)"),
+    ("warn", "rgba(161, 83, 18, 23)", "rgba(161, 83, 18, 89)"),
+    ("error", "rgba(185, 62, 67, 20)", "rgba(185, 62, 67, 89)"),
 )
 
 
@@ -373,7 +373,7 @@ def test_a_translucent_token_survives_the_trip_into_a_painter() -> None:
 
 def test_an_opaque_token_reads_back_the_hex_it_was_written_as() -> None:
     """十六进制的 token 也走同一个入口，调用处才不必先判断记法。"""
-    assert theme.token_colour(theme.LIGHT_TOKENS.accent) == QColor("#2F6BD8")
+    assert theme.token_colour(theme.LIGHT_TOKENS.accent) == QColor("#007B73")
     assert theme.token_colour(theme.DARK_TOKENS.accent).alpha() == 255
 
 
@@ -492,7 +492,7 @@ def _shell_palette(window: str, base: str, alternate: str) -> QPalette:
 
 
 # 设计稿 ``:root`` 的三块外壳底色，原样喂进调色板：``--app-bg`` / ``--panel`` / ``--panel-2``。
-DESIGN_SHELL_PALETTE = ("#EDEFF3", "#FFFFFF", "#F7F8FA")
+DESIGN_SHELL_PALETTE = ("#F0F4F7", "#FFFFFF", "#F5F8FA")
 
 
 def _column_rule(sheet: str, name: str) -> str:
@@ -515,7 +515,7 @@ def test_both_side_rails_are_washed_a_step_off_the_canvas() -> None:
     sheet = theme.build_stylesheet(_shell_palette(*DESIGN_SHELL_PALETTE))
 
     for name in ("navigationColumn", "inspectorColumn"):
-        assert "background: #f7f8fa" in _column_rule(sheet, name).lower(), name
+        assert "background: #f5f8fa" in _column_rule(sheet, name).lower(), name
 
 
 def test_the_rail_wash_falls_back_to_the_window_when_alternatebase_is_flat() -> None:
@@ -569,7 +569,7 @@ def test_the_dark_rails_sit_above_both_the_canvas_and_the_window() -> None:
     window = palette.color(QPalette.ColorRole.Window)
     rail = palette.color(QPalette.ColorRole.AlternateBase)
 
-    assert canvas.lightness() < window.lightness() < rail.lightness()
+    assert window.lightness() < canvas.lightness() < rail.lightness()
 
 
 def _column_wash(qtbot, name: str, palette: QPalette) -> QColor:
@@ -596,8 +596,8 @@ def test_the_column_washes_actually_reach_the_screen(qtbot) -> None:
     canvas = _column_wash(qtbot, "canvasColumn", palette)
     rail = _column_wash(qtbot, "navigationColumn", palette)
 
-    assert canvas.name().lower() == "#ffffff"
-    assert rail.name().lower() == "#f7f8fa"
+    assert canvas.name().lower() == "#f0f4f7"
+    assert rail.name().lower() == "#ffffff"
 
 
 def test_the_seam_between_two_columns_is_painted_as_a_border() -> None:
@@ -748,10 +748,10 @@ def test_the_light_appearance_carries_the_designs_own_four_values() -> None:
     palette = theme.light_palette()
 
     assert (theme.LIGHT_WINDOW, theme.LIGHT_BASE, theme.LIGHT_ALTERNATE, theme.LIGHT_TEXT) == (
-        "#EDEFF3",
+        "#F0F4F7",
         "#FFFFFF",
-        "#F7F8FA",
-        "#1B1F27",
+        "#F5F8FA",
+        "#132C3C",
     )
     # 常量对上了还不够：这四层得真落到那四个角色上，``shell_washes`` 才读得出机架与画布之分。
     roles = (

@@ -127,7 +127,7 @@ def test_plot_labels_avoid_english_and_jargon_leaks(qtbot) -> None:
     panel = _panel(qtbot, data=data, result=result)
 
     log_ylabel = panel.view("log").axis_labels()[1]
-    assert log_ylabel == "反射率 R（归一化 · 对数）"
+    assert log_ylabel == "反射率 R"
     assert "display floor" not in log_ylabel
 
     titles = [axes.get_title() for axes in panel.view("uncertainty").figure.axes]

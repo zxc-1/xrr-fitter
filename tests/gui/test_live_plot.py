@@ -419,7 +419,7 @@ def test_log_pane_annotates_axes_the_way_the_design_names_them(qtbot) -> None:
     # 2θ 是散射角——入射角是 θ，叫它入射角等于告诉读者轴上的数是实际值的两倍（导入那一步正是把
     # 入射角乘二归一到散射角）。显示下限不再写进轴标题——被夹到下限的点由 ▽ 空心标记就地标出，
     # 轴标题只回答「这条轴是什么量」。
-    assert plot.axis_labels() == ("散射角 2θ (°)", "反射率 R（归一化 · 对数）")
+    assert plot.axis_labels() == ("散射角 2θ (°)", "反射率 R")
     ylabel = plot.axis_labels()[1]
     assert "display floor" not in ylabel and "显示下限" not in ylabel
 

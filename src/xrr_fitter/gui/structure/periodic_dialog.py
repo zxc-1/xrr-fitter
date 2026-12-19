@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from PySide6.QtCore import QSignalBlocker, QSize
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
-    QFormLayout,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -20,7 +23,12 @@ from PySide6.QtWidgets import (
 )
 
 import xrr_fitter.api as api
+from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.dialog_template import dialog_layout, stacked_field, studio_dialog_footer, studio_info_banner
+from xrr_fitter.gui.segmented import SegmentedControl
 from xrr_fitter.gui.structure.fields import dialog_buttons, number_editor, show_rejection, table_cell
+from xrr_fitter.gui.studio_dialog_previews import PeriodicDriftPreviewWidget
+from xrr_fitter.gui.studio_icons import studio_icon
 
 # The amount field means a different physical quantity per drift law, so its
 # label follows the selected kind rather than staying a single fixed string.
@@ -89,22 +97,29 @@ class PeriodicDialog(QDialog):
         self._block_offset = block_offset or 0
         self.name_editor = QLineEdit()
         self.name_editor.setObjectName("periodicNameInput")
+        self.name_editor.setMinimumHeight(38)
         self.repeats_editor = QSpinBox()
         self.repeats_editor.setObjectName("periodicRepeatsInput")
         self.repeats_editor.setRange(1, 1_000_000)
+        self.repeats_editor.setMinimumHeight(38)
         self.repeats_editor.setValue(2)
         self._build_table()
         self.error_label = QLabel()
         self.error_label.setObjectName("periodicDialogError")
         self.error_label.setWordWrap(True)
+        self._error_banner, _ = studio_info_banner(kind="error", label=self.error_label, parent=self)
+        self._error_banner.hide()
         self.error_label.hide()
         self._build_drift_inputs()
         self.buttons = dialog_buttons("periodicDialogButtons")
+        localize_standard_buttons(self.buttons, confirm="添加周期块" if block is None else "保存周期块")
         self.buttons.accepted.connect(self._accept_fields)
         self.buttons.rejected.connect(self.reject)
         self.drift_kind.currentIndexChanged.connect(self._sync_drift_inputs)
         self.repeats_editor.valueChanged.connect(self._sync_drift_warning)
         self.drift_seed.valueChanged.connect(self._sync_drift_seed_source)
+        for spin in (self.drift_amount, self.drift_period, self.drift_phase, self.drift_seed, self.repeats_editor):
+            spin.valueChanged.connect(self._refresh_drift_preview)
         self._arrange()
         self._sync_drift_inputs()
         if block is not None:
@@ -116,23 +131,74 @@ class PeriodicDialog(QDialog):
         self.table = QTableWidget(0, len(PERIODIC_COLUMNS))
         self.table.setObjectName("periodicLayerTable")
         self.table.setHorizontalHeaderLabels(PERIODIC_COLUMNS)
-        # 每一行编辑已有块时对应的原层：没改过的行原样写回，密度倍率、SLD 覆盖这些表里没有
-        # 的字段不会因为确定了一次就丢。新加的行没有原层。
         self._templates: list[api.LayerSpec | None] = []
-        self.add_row_button = QPushButton("＋ 添加一行")
+        self.add_row_button = QPushButton("添加")
         self.add_row_button.setObjectName("periodicAddRowButton")
+        self.add_row_button.setIcon(studio_icon("plus", role="body", size=15))
+        self.add_row_button.setIconSize(QSize(15, 15))
         self.add_row_button.clicked.connect(self._append_row)
-        self.remove_row_button = QPushButton("删除选中行")
+        self.remove_row_button = QPushButton("移除")
         self.remove_row_button.setObjectName("periodicRemoveRowButton")
+        self.remove_row_button.setIcon(studio_icon("close", role="body", size=15))
+        self.remove_row_button.setIconSize(QSize(15, 15))
         self.remove_row_button.setToolTip("一个周期至少要有一层")
         self.remove_row_button.clicked.connect(self._remove_row)
+        self.table.horizontalHeader().setFixedHeight(37)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setDefaultSectionSize(46)
+        self.table.setShowGrid(False)
+        self.table.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self._sync_table_height()
+        self.move_up = QPushButton("上移")
+        self.move_down = QPushButton("下移")
+        self.move_up.setObjectName("periodicMoveUp")
+        self.move_down.setObjectName("periodicMoveDown")
+        self.move_up.setIcon(studio_icon("up", role="body", size=15))
+        self.move_up.setIconSize(QSize(15, 15))
+        self.move_down.setIcon(studio_icon("down", role="body", size=15))
+        self.move_down.setIconSize(QSize(15, 15))
+        self.move_up.clicked.connect(lambda: self._move_layer(-1))
+        self.move_down.clicked.connect(lambda: self._move_layer(1))
+        self.table.currentCellChanged.connect(self._sync_move)
         for _ in range(2):
             self._append_row()
 
+    def _sync_move(self):
+        row = self.table.currentRow()
+        self.move_up.setEnabled(row > 0)
+        self.move_down.setEnabled(0 <= row < self.table.rowCount() - 1)
+
+    def _move_layer(self, delta):
+        source = self.table.currentRow()
+        destination = source + delta
+        if source < 0 or not 0 <= destination < self.table.rowCount():
+            return
+        # Move the underlying non-editable material settings along with the cells.
+        with QSignalBlocker(self.table):
+            for column in range(self.table.columnCount()):
+                a = self.table.takeItem(source, column)
+                b = self.table.takeItem(destination, column)
+                if a is not None:
+                    self.table.setItem(destination, column, a)
+                if b is not None:
+                    self.table.setItem(source, column, b)
+            layers = self._templates
+            layers[source], layers[destination] = layers[destination], layers[source]
+            self.table.setCurrentCell(destination, self.table.currentColumn())
+        self._sync_move()
+
+    def _sync_table_height(self) -> None:
+        vis_rows = min(max(self.table.rowCount(), 2), 4)
+        self.table.setFixedHeight(37 + vis_rows * 46 + 2)
+
     def _append_row(self, template: api.LayerSpec | None = None) -> None:
-        self.table.insertRow(self.table.rowCount())
+        row_idx = self.table.rowCount()
+        self.table.insertRow(row_idx)
+        self.table.setVerticalHeaderItem(row_idx, QTableWidgetItem(f"{row_idx + 1:02d}"))
         self._templates.append(template if isinstance(template, api.LayerSpec) else None)
         self.remove_row_button.setEnabled(self.table.rowCount() > 1)
+        self._sync_table_height()
+        self._sync_move()
 
     def _remove_row(self) -> None:
         if self.table.rowCount() <= 1:
@@ -141,7 +207,11 @@ class PeriodicDialog(QDialog):
         row = self.table.rowCount() - 1 if row < 0 else row
         self.table.removeRow(row)
         del self._templates[row]
+        for idx in range(self.table.rowCount()):
+            self.table.setVerticalHeaderItem(idx, QTableWidgetItem(f"{idx + 1:02d}"))
         self.remove_row_button.setEnabled(self.table.rowCount() > 1)
+        self._sync_table_height()
+        self._sync_move()
 
     def _load_block(self, block: api.PeriodicBlock) -> None:
         self.name_editor.setText(block.name)
@@ -186,6 +256,7 @@ class PeriodicDialog(QDialog):
         self.drift_target.addItem("厚度", "thickness")
         self.drift_target.addItem("粗糙度", "roughness")
         self.drift_amount = number_editor("periodicDriftAmount", -1_000_000.0, 0.0)
+        self.drift_amount.setSuffix("  比例")
         self.drift_amount.setToolTip(DRIFT_AMOUNT_TOOLTIP)
         self.drift_amount_label = QLabel("每周期增量")
         self.drift_amount_label.setToolTip(DRIFT_AMOUNT_TOOLTIP)
@@ -194,6 +265,8 @@ class PeriodicDialog(QDialog):
         self.drift_seed = QSpinBox()
         self.drift_seed.setObjectName("periodicDriftSeed")
         self.drift_seed.setRange(0, DRIFT_SEED_MODULUS - 1)
+        for ctrl in (self.drift_target, self.drift_amount, self.drift_period, self.drift_phase, self.drift_seed):
+            ctrl.setMinimumHeight(38)
         seed = (self._master_seed + self._block_offset) % DRIFT_SEED_MODULUS
         self._default_drift_seed = seed
         self.drift_seed.setValue(seed)
@@ -205,31 +278,101 @@ class PeriodicDialog(QDialog):
         self.drift_warning = QLabel()
         self.drift_warning.setObjectName("periodicDriftWarning")
         self.drift_warning.setWordWrap(True)
+        self._drift_warning_banner, _ = studio_info_banner(kind="warning", label=self.drift_warning, parent=self)
+        self.drift_preview = PeriodicDriftPreviewWidget(self)
+        drift_specs = (
+            ("none", "periodicDriftSegNone", "无", "不启用周期漂移"),
+            ("linear", "periodicDriftSegLinear", "线性", "线性周期漂移"),
+            ("sine", "periodicDriftSegSine", "正弦", "正弦周期漂移"),
+            ("random", "periodicDriftSegRandom", "随机", "随机周期漂移"),
+        )
+        self.drift_segment = SegmentedControl(drift_specs, name="periodicDriftSegment", parent=self, studio=True)
+        self.drift_segment.setFixedSize(360, 32)
+        self.drift_segment.set_value("none")
+        self.drift_segment.chosen.connect(self._on_drift_segment_picked)
+
+    def _on_drift_segment_picked(self, key: str) -> None:
+        data = None if key == "none" else key
+        idx = self.drift_kind.findData(data)
+        if idx >= 0 and self.drift_kind.currentIndex() != idx:
+            self.drift_kind.setCurrentIndex(idx)
 
     def _arrange(self) -> None:
-        form = QFormLayout()
-        form.addRow("名称", self.name_editor)
-        form.addRow("重复次数", self.repeats_editor)
-        self._drift_form = QFormLayout()
-        self._drift_form.addRow("漂移类型", self.drift_kind)
-        self._drift_form.addRow("作用目标", self.drift_target)
-        self._drift_form.addRow(self.drift_amount_label, self.drift_amount)
-        self._drift_form.addRow("正弦周期", self.drift_period)
-        self._drift_form.addRow("正弦相位", self.drift_phase)
-        self._drift_form.addRow("随机种子", self.drift_seed)
+        self.period_size = QLabel()
+        self.period_size.setObjectName("periodSize")
+        top_row = QHBoxLayout()
+        top_row.setSpacing(16)
+        top_row.addWidget(stacked_field("周期块名称", self.name_editor), 1)
+        top_row.addWidget(stacked_field("重复次数", self.repeats_editor), 1)
+        top_row.addWidget(stacked_field("单周期厚度", self.period_size), 1)
+        self.table.itemChanged.connect(self._update_period)
+        self.table.model().rowsRemoved.connect(self._update_period)
+        self.table.model().rowsInserted.connect(self._update_period)
+        self._update_period()
+        self.drift_kind.setFixedSize(2, 2)
+        self.drift_kind.setProperty("silentComboAlias", True)
+        self._box_target = stacked_field("作用目标", self.drift_target, parent=self)
+        self._box_amount = stacked_field("", self.drift_amount, label=self.drift_amount_label, parent=self)
+        self._box_period = stacked_field("正弦周期", self.drift_period, parent=self)
+        self._box_phase = stacked_field("正弦相位", self.drift_phase, parent=self)
+        self._box_seed = stacked_field("随机种子", self.drift_seed, parent=self)
+        drift_fields_row = QHBoxLayout()
+        drift_fields_row.setSpacing(14)
+        for box in (self._box_target, self._box_amount, self._box_period, self._box_phase, self._box_seed):
+            drift_fields_row.addWidget(box, 1)
+        sub_head = QLabel("子层顺序")
+        sub_head.setProperty("sectionHeader", True)
         rows = QHBoxLayout()
+        rows.addWidget(sub_head)
+        rows.addStretch(1)
+        rows.addWidget(self.move_up)
+        rows.addWidget(self.move_down)
         rows.addWidget(self.add_row_button)
         rows.addWidget(self.remove_row_button)
-        rows.addStretch(1)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.table)
+        rule = QFrame(self)
+        rule.setObjectName("studioDialogHeaderDivider")
+        rule.setFixedHeight(1)
+        drift_head_row = QHBoxLayout()
+        drift_title = QLabel("周期漂移")
+        drift_title.setProperty("sectionHeader", True)
+        drift_head_row.addWidget(drift_title)
+        drift_head_row.addStretch(1)
+        drift_head_row.addWidget(self.drift_segment)
+        drift_head_row.addWidget(self.drift_kind)
+        preview_row = QHBoxLayout()
+        preview_row.setSpacing(16)
+        preview_row.addWidget(self.drift_preview)
+        preview_row.addWidget(self.drift_seed_source, 1)
+        table_wrap = QFrame(self)
+        table_wrap.setObjectName("studioEvidenceTableWrap")
+        table_wrap.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        tw_box = QVBoxLayout(table_wrap)
+        tw_box.setContentsMargins(1, 1, 1, 1)
+        tw_box.setSpacing(0)
+        tw_box.addWidget(self.table)
+
+        f_rule, f_bar, _ = studio_dialog_footer(self.buttons, "从入射侧向基底排列子层", parent=self)
+        layout = dialog_layout(self, "样品结构   /   从入射侧到基底排列子层", 920, icon_name="stack")
+        layout.addLayout(top_row)
         layout.addLayout(rows)
-        layout.addLayout(self._drift_form)
-        layout.addWidget(self.drift_seed_source)
-        layout.addWidget(self.drift_warning)
-        layout.addWidget(self.error_label)
-        layout.addWidget(self.buttons)
+        layout.addWidget(table_wrap)
+        layout.addWidget(rule)
+        layout.addLayout(drift_head_row)
+        layout.addLayout(drift_fields_row)
+        layout.addLayout(preview_row)
+        layout.addWidget(self._drift_warning_banner)
+        layout.addWidget(self._error_banner)
+        layout.addStretch(1)
+        layout.addWidget(f_rule)
+        layout.addWidget(f_bar)
+
+    def _update_period(self):
+        try:
+            total = sum(float(_cell_text(self.table, row, 3)) for row in range(self.table.rowCount()))
+        except ValueError:
+            self.period_size.setText("—")
+        else:
+            self.period_size.setText(f"{total:.4g} nm")
 
     def _accept_fields(self) -> None:
         try:
@@ -247,27 +390,40 @@ class PeriodicDialog(QDialog):
             show_rejection(self, self.error_label, error)
             return
         self._block = candidate
+        self._error_banner.hide()
         self.error_label.hide()
         self.accept()
 
-    def _sync_drift_inputs(self, *_args: object) -> None:
-        """Show only the fields the selected drift law actually consumes.
+    def _refresh_drift_preview(self, *_args: object) -> None:
+        self.drift_preview.update_drift(
+            self.drift_kind.currentData(),
+            repeats=self.repeats_editor.value(),
+            amount=self.drift_amount.value(),
+            period=self.drift_period.value(),
+            phase=self.drift_phase.value(),
+            seed=self.drift_seed.value(),
+        )
 
-        A hidden field would otherwise feed a value the model rejects, so the
-        row visibility mirrors ``DriftSpec``'s per-kind requirements exactly.
-        """
+    def _sync_drift_inputs(self, *_args: object) -> None:
+        """Show only the fields the selected drift law actually consumes."""
         kind = self.drift_kind.currentData()
+        seg_key = "none" if kind is None else str(kind)
+        if self.drift_segment.value() != seg_key:
+            self.drift_segment.set_value(seg_key)
         active = kind is not None
-        self._drift_form.setRowVisible(self.drift_target, active)
-        self._drift_form.setRowVisible(self.drift_amount, active)
-        self._drift_form.setRowVisible(self.drift_period, kind == "sine")
-        self._drift_form.setRowVisible(self.drift_phase, kind == "sine")
-        self._drift_form.setRowVisible(self.drift_seed, kind == "random")
+        self._box_target.setVisible(active)
+        self._box_amount.setVisible(active)
+        self._box_period.setVisible(kind == "sine")
+        self._box_phase.setVisible(kind == "sine")
+        self._box_seed.setVisible(kind == "random")
         self.drift_seed_source.setVisible(kind == "random")
+        self.drift_preview.setVisible(active)
+        self._drift_warning_banner.setVisible(active)
         self.drift_warning.setVisible(active)
         if active:
             self.drift_amount_label.setText(DRIFT_AMOUNT_LABELS[kind])
         self._sync_drift_warning()
+        self._refresh_drift_preview()
 
     def _sync_drift_warning(self, *_args: object) -> None:
         repeats = self.repeats_editor.value()

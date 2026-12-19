@@ -227,17 +227,21 @@ def test_project_and_fit_commands_are_visible_and_accessible_at_minimum_size(qtb
     module.configure_accessibility(fit_panel)
     window.resize(1280, 760)
     window.show()
+    window.start_page.dismiss()
     fit_panel.show()
     qtbot.wait(1)
 
     for root, names in (
         (window, ("newProjectButton", "openProjectButton", "saveProjectButton")),
-        (fit_panel, ("startAutomaticFitButton", "cancelFitButton")),
+        (fit_panel, ("startAutomaticFitButton",)),
     ):
         for name in names:
             button = _named(root, name)
             assert button.isVisible()
             assert button.accessibleName() and button.toolTip()
+
+    cancel = _named(fit_panel, "cancelFitButton")
+    assert cancel.isHidden() and cancel.accessibleName() and cancel.toolTip()
 
     # 「强制停止」不在常驻命令里：它只在按过「停止并保留进度」之后才露出来，因为在没有
     # 待停的拟合时它没有可执行的语义。没露出来的命令仍要带得住读屏的名字与提示，否则它
@@ -340,6 +344,7 @@ def test_save_as_button_and_primary_controls_are_accessible_at_minimum_size(qtbo
     module.configure_accessibility(window)
     window.resize(1280, 760)
     window.show()
+    window.start_page.dismiss()
     # The import buttons live in the data dock, which the guided opening surface
     # hides; this contract is about the expert surface at its minimum size.
     window.set_guidance_visible(False)

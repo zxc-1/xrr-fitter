@@ -359,14 +359,24 @@ class SelectedLayerCard(QWidget):
         bounds_for: BoundsLookup | None = None,
         locks_for: LocksLookup | None = None,
         parent: QWidget | None = None,
+        *,
+        studio_mode: bool = False,
+        commit_sublayer: Callable[[int, int, api.LayerSpec], object] | None = None,
+        on_view_parameters: Callable[[], None] | None = None,
+        on_edit_transition: Callable[[], None] | None = None,
+        on_edit_periodic: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("selectedLayerCard")
         self.setAccessibleName("选中层")
         self._commit_layer = commit_layer
+        self._commit_sublayer = commit_sublayer
         self._bounds_for = bounds_for
         self._locks_for = locks_for
+        self._studio_mode = studio_mode
+        self._studio_chrome = None
         self._index: int | None = None
+        self._sub_index: int | None = None
         self._layer: api.LayerSpec | None = None
         # 绑定这一层时四个框里各是什么。提交闸门比的是它，见 :class:`BoundState`。
         self._bound: BoundState | None = None
@@ -412,7 +422,32 @@ class SelectedLayerCard(QWidget):
         self.error_label.setProperty("statusKind", "error")
         self.error_label.setWordWrap(True)
         self.error_label.hide()
-        self._arrange()
+        if self._studio_mode:
+            from xrr_fitter.gui.structure.studio_inspector import StudioLayerInspectorChrome
+            from xrr_fitter.gui.studio_icons import studio_icon
+
+            self.material_menu_button.setText("")
+            self.material_menu_button.setIcon(studio_icon("chev", role="icongray", size=14))
+            self._studio_chrome = StudioLayerInspectorChrome(
+                self,
+                on_view_parameters=on_view_parameters,
+                on_edit_transition=on_edit_transition,
+                on_edit_periodic=on_edit_periodic,
+            )
+            self._studio_chrome.build_layout(
+                material_field=self.material_field,
+                formula_help=self.formula_help,
+                thickness_editor=self.thickness_editor,
+                roughness_editor=self.roughness_editor,
+                density_editor=self.density_editor,
+                density_lock=self.density_lock,
+                hint_label=self.hint_label,
+                error_label=self.error_label,
+                rails=(self.thickness_rail, self.roughness_rail, self.density_rail),
+                commit_cb=self._commit,
+            )
+        else:
+            self._arrange()
         # 条画的是「当前值落在哪儿」，所以边调边看离边界多远——这是读者调这三个数时唯一
         # 想知道的事，等到失焦才更新就晚了。
         for editor in self._number_editors:
@@ -522,11 +557,7 @@ class SelectedLayerCard(QWidget):
         return float(layer.density_scale) if span is None else float(span[0])
 
     def refresh_bounds(self) -> None:
-        """Re-read the declarations behind the rails and the lock chip.
-
-        换数据集、换结构都会重发一批声明，而重发和「堆叠重新选中这一层」谁先谁后没有
-        保证。两条路都走这里，最后一次刷新用的就一定是新声明。
-        """
+        """Re-read the declarations behind the rails and the lock chip."""
         self._refresh_rails()
         self._refresh_lock()
 
@@ -540,6 +571,8 @@ class SelectedLayerCard(QWidget):
                 rail.clear()
                 continue
             rail.set_span(span[0], editor.value(), span[1])
+        if self._studio_chrome is not None and self._layer is not None:
+            self._studio_chrome._apply_slider_bounds(self._layer, dict(bounds))
 
     def _refresh_lock(self) -> None:
         """把方框对齐到声明此刻说的话，说不出话时干脆不画。
@@ -575,9 +608,49 @@ class SelectedLayerCard(QWidget):
             editor.setSpecialValueText(BLANK_NUMBER_TEXT)
             editor.setValue(editor.minimum())
 
+    def show_studio_selection(
+        self,
+        index: int | None,
+        component: object | None,
+        sub_index: int | None = None,
+    ) -> None:
+        """Bind a plain layer, a periodic block sublayer, or a medium in Studio mode."""
+        if (
+            isinstance(component, api.PeriodicBlock)
+            and sub_index is not None
+            and 0 <= sub_index < len(component.layers)
+        ):
+            sub_layer = component.layers[sub_index]
+            self.show_component(index, sub_layer)
+            self._sub_index = sub_index
+            if self._studio_chrome is not None:
+                block_title = component.name.strip() or " / ".join(layer.name for layer in component.layers[:2])
+                self._studio_chrome.sync_state(
+                    sub_layer,
+                    subtitle=f"{block_title} 周期块   /   第 {sub_index + 1} 层",
+                    bounds={},
+                    repeats=component.repeats,
+                    has_drift=component.drift is not None,
+                    badge_role="accent" if sub_index % 2 == 0 else "blue",
+                )
+            return
+        self._sub_index = None
+        self.show_component(index, component)
+
+    def _sync_studio_chrome(self, index: int | None, layer: api.LayerSpec | None, fallback: object | None) -> None:
+        """Update Studio `膜层属性` chrome when active without inflating `show_component`."""
+        if self._studio_chrome is None:
+            return
+        if layer is None:
+            self._studio_chrome.sync_state(None, subtitle=component_hint(fallback), bounds={}, badge_role="mute")
+            return
+        bounds = dict(self._bounds_for(index)) if (self._bounds_for is not None and index is not None) else {}
+        self._studio_chrome.sync_state(layer, subtitle=f"第 {(index or 0) + 1} 层   ·   普通膜层", bounds=bounds)
+
     def show_component(self, index: int | None, component: object | None) -> None:
         """Bind the card to ``component``, or shut it down when it cannot edit one."""
         self.error_label.hide()
+        self._sub_index = None
         layer = component if isinstance(component, api.LayerSpec) else None
         self._index = index if layer is not None else None
         self._layer = layer
@@ -587,34 +660,20 @@ class SelectedLayerCard(QWidget):
             self._bound = None
             self._blank()
             self.hint_label.setText(component_hint(component))
-            self.hint_label.show()
+            self.hint_label.setVisible(self._studio_chrome is None)
             self._refresh_rails()
             self._refresh_lock()
+            self._sync_studio_chrome(None, None, component)
             return
-        # 设计稿这张卡里四格之外没有别的字。「没选中」「选不了」那两句是卡里唯一的内容时才
-        # 该出现；选中之后再挂一句操作说明，等于每选一层就重复一遍同样的话。
         self.hint_label.clear()
         self.hint_label.hide()
-        # 空态占的是「等于下限」这个值，绑定真层时必须撤掉，否则粗糙度真为 0 的理想光滑
-        # 界面会跟着显示成空。撤成空串就是 Qt 的默认：没有特殊文本，下限照常显示成数字。
         for editor in self._number_editors:
             editor.setSpecialValueText("")
         label = material_label(layer.material)
         self.formula_editor.setText(label)
-        # 长度在结构里以 Å 存，可见的每一处都是 nm；换算只发生在这道边界上。
         self.thickness_editor.setValue(float(layer.thickness_a) * NM_PER_ANGSTROM)
         self.roughness_editor.setValue(float(layer.roughness_a) * NM_PER_ANGSTROM)
-        density = layer.material.bulk_density_g_cm3
-        if density is None:
-            # 直接给定 SLD 的层没有体密度。``float(None)`` 会当场抛 TypeError，右栏整段跟着
-            # 不出来；而随便填一个数就是替这一层编一个它没有的量。空着并且改不动才是真话。
-            self.density_editor.setSpecialValueText(BLANK_NUMBER_TEXT)
-            self.density_editor.setValue(self.density_editor.minimum())
-            self.density_editor.setEnabled(False)
-        else:
-            self.density_editor.setValue(float(density) * self._density_scale(layer))
-        # 闸门比的是「框里此刻是什么」，所以基线也从框里读回来——八位小数的取整已经发生过，
-        # 拿源数据当基线会让第一次失焦看出一次不存在的改动。
+        self._bind_density_value(layer)
         self._bound = BoundState(
             label,
             self.thickness_editor.value(),
@@ -623,6 +682,17 @@ class SelectedLayerCard(QWidget):
         )
         self._refresh_rails()
         self._refresh_lock()
+        self._sync_studio_chrome(index, layer, component)
+
+    def _bind_density_value(self, layer: api.LayerSpec) -> None:
+        """Populate `density_editor` or blank/disable it for explicit-SLD layers."""
+        density = layer.material.bulk_density_g_cm3
+        if density is None:
+            self.density_editor.setSpecialValueText(BLANK_NUMBER_TEXT)
+            self.density_editor.setValue(self.density_editor.minimum())
+            self.density_editor.setEnabled(False)
+        else:
+            self.density_editor.setValue(float(density) * self._density_scale(layer))
 
     def _choose_formula(self, formula: str) -> None:
         """▾ 菜单里点中一个化学式：填进框里并立刻写回。
@@ -633,13 +703,15 @@ class SelectedLayerCard(QWidget):
         self.formula_editor.setText(formula)
         self._commit()
 
-    def _commit(self) -> None:
-        """Write the four fields back, but only when one of them actually moved.
+    def _dispatch_commit(self, index: int, edited: api.LayerSpec) -> None:
+        """Route a validated `LayerSpec` edit to either sublayer or top-level commit."""
+        if self._sub_index is not None and self._commit_sublayer is not None:
+            self._commit_sublayer(index, self._sub_index, edited)
+        else:
+            self._commit_layer(index, edited)
 
-        ``editingFinished`` 每次失焦都发，值没变它也发。照发就提交的话，读者只是把光标移开
-        就得到一句「结构已修改（未保存）」，接着这份结构还会被当成新结构去问要不要重拟合，
-        而屏幕上四个数跟他进来时一模一样。
-        """
+    def _commit(self) -> None:
+        """Write the four fields back, but only when one of them actually moved."""
         layer = self._layer
         index = self._index
         bound = self._bound
@@ -657,18 +729,14 @@ class SelectedLayerCard(QWidget):
                 layer,
                 name=followed_name(layer.name, layer.material.formula, material.formula),
                 material=material,
-                # 没动过的那一格逐位照抄。nm→Å 再回来差在小数第十几位上
-                # （``48.7 / 0.1 == 486.99999999999994``），换算一遍就等于替读者改了他没碰的数。
                 thickness_a=layer.thickness_a if thickness == bound.thickness else thickness / NM_PER_ANGSTROM,
                 roughness_a=layer.roughness_a if roughness == bound.roughness else roughness / NM_PER_ANGSTROM,
             )
-            self._commit_layer(index, edited)
+            self._dispatch_commit(index, edited)
         except (TypeError, ValueError) as error:
             self._reject(error, layer)
             return
         self.error_label.hide()
-        # 提交会让结构重新发一遍下来，那条路径自己会把这张卡重新绑到同一层上。它没走到
-        # （选中被挪开了）时才轮到这里记账，否则会把已经刷新过的基线覆盖回旧的一份。
         if self._index == index:
             self._remember(edited)
 

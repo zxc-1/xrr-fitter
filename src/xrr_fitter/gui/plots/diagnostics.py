@@ -580,14 +580,6 @@ def residual_card_subtitle(result: object | None, candidate: object | None) -> s
 
 
 def _plot_card(canvas: QWidget, key: str) -> QFrame:
-    """Wrap one reflectivity pane in the design's titled plot card and key.
-
-    The tab label and this title are not redundant: the label is a switch and has
-    to stay short enough for four of them to share a row, while the header has the
-    pane's full width and so can name both axes.  The key goes between them, above
-    the axes, because it explains marks that pyqtgraph's in-plot legend cannot --
-    the fit window and the clipped-point glyph are overlays, not curves.
-    """
     name = f"plotCard:{key}"
     card, body = theme.titled_card(None, name, PLOT_CARD_SPECS[key][0], plot_card_subtitle(key, None))
     legend = (
@@ -599,6 +591,15 @@ def _plot_card(canvas: QWidget, key: str) -> QFrame:
     if key in SERIES_KEY_CARDS:
         body.addWidget(build_series_key(card, f"{name}SeriesKey"))
     body.addWidget(canvas, 1)
+    if key != RESIDUAL_KEY:
+        # Outer reflectivityCanvas owns the single XRR Studio card header & legend.
+        card.setProperty("studioInnerPlotPage", True)
+        body.setContentsMargins(10, 0, 14, 10)
+        body.setSpacing(0)
+        for child_name in (f"{name}Title", f"{name}Subtitle", f"{name}Legend"):
+            child = card.findChild(QWidget, child_name)
+            if child is not None:
+                child.hide()
     return card
 
 

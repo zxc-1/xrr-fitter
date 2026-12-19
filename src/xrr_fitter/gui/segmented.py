@@ -13,7 +13,7 @@ a project field -- stays the single source of truth.
 from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QToolButton, QWidget
+from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSizePolicy, QToolButton, QWidget
 
 
 class SegmentedControl(QWidget):
@@ -27,6 +27,7 @@ class SegmentedControl(QWidget):
         *,
         name: str,
         parent: QWidget | None = None,
+        studio: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName(name)
@@ -34,27 +35,31 @@ class SegmentedControl(QWidget):
         # style itself; without this the pill's border and its filled half are
         # both absent and the halves read as two loose buttons.
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setProperty("segmented", True)
+        self.setProperty("studioSegment" if studio else "segmented", True)
         self._buttons: dict[str, QToolButton] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        margin = 3 if studio else 0
+        layout.setContentsMargins(margin, margin, margin, margin)
         # No spacing: the halves share the pill's single border, so a gap would
         # split one control into two.
-        layout.setSpacing(0)
+        layout.setSpacing(2 if studio else 0)
         for index, (value, object_name, text, tooltip) in enumerate(specs):
             button = QToolButton(self)
             button.setObjectName(object_name)
             button.setText(text)
             button.setCheckable(True)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            if studio:
+                button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             button.setAccessibleName(text)
             button.setToolTip(tooltip)
             button.setProperty("segmentValue", value)
             self._group.addButton(button, index)
             self._buttons[value] = button
-            layout.addWidget(button)
+            layout.addWidget(button, 1 if studio else 0)
             button.toggled.connect(self._segment_toggled)
 
     def buttons(self) -> dict[str, QToolButton]:

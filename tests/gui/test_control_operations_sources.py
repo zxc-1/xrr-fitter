@@ -76,7 +76,7 @@ def test_recover_draft_uses_real_open_and_confirmation(controls, tmp_path, accep
     original_bytes = path.read_bytes()
     window = controls.window()
     controls.modals(
-        lambda: controls.named_click(window, "openProjectButton"),
+        lambda: controls.named_click(window, "studioOpenProject"),
         [lambda dialog: controls.file(dialog, path), lambda dialog: answer(controls, dialog, accept)],
     )
     assert window.document.project.ui_state.expert_mode is accept

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
+    QMenu,
     QMessageBox,
     QPushButton,
     QWidget,
@@ -17,6 +19,7 @@ from xrr_fitter.gui import status_bar, theme
 from xrr_fitter.gui.command_icons import command_icon
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.project import dialogs
+from xrr_fitter.gui.studio_icons import studio_icon
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +51,26 @@ ACTION_SPECS = (
 SOURCE_OK_TEXT = "通过 ✓"
 
 
+class _SilentAliasButton(QPushButton):
+    """Zero-chrome 1×2 button alias whose size hints match its fixed footprint."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return QSize(1, 2)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return QSize(1, 2)
+
+
+class _FixedIconButton(QPushButton):
+    """32×32 icon button whose size hints match its exact square footprint."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return QSize(32, 32)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return QSize(32, 32)
+
+
 class ProjectActions(QWidget):
     """Render project commands and coordinate only their API-backed workflows."""
 
@@ -67,21 +90,33 @@ class ProjectActions(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme.SPACE_XS)
+        self.project_menu = QMenu(self)
+        self.project_menu.setObjectName("studioProjectMenu")
         for spec in BUTTON_SPECS:
-            button = QPushButton(spec.text)
+            is_save = spec.object_name == "saveProjectButton"
+            button = _FixedIconButton("", self) if is_save else _SilentAliasButton("", self)
             button.setObjectName(spec.object_name)
             button.setAccessibleName(spec.accessible_name)
             button.setToolTip(spec.tooltip)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setProperty("commandBar", True)
-            # 字形只挂在 ``_build_actions`` 建的那条 QAction 上：设计稿命令栏那三枚是
-            # ``.btn sm`` 纯文字格，图标留给菜单——那里没有并排的三个字来互相区分。
             button.clicked.connect(
                 lambda _checked=False, name=spec.callback_name: getattr(
                     self._owner,
                     name,
                 )()
             )
-            layout.addWidget(button)
+            if is_save:
+                button.setText("")
+                button.setIcon(studio_icon("save", role="icongray", size=18))
+                button.setIconSize(QSize(18, 18))
+                button.setFixedSize(32, 32)
+                button.setProperty("studioIconButton", True)
+                layout.addWidget(button)
+            else:
+                button.setProperty("silentToolbarAlias", True)
+                button.setFixedSize(1, 2)
+                layout.addWidget(button)
             self._buttons[spec.object_name] = button
         self.source_status_label = QLabel()
         self.source_status_label.setObjectName("sourceStatusLabel")
@@ -151,14 +186,14 @@ class ProjectActions(QWidget):
     def open_project(self) -> None:
         if not self.resolve_unsaved_changes():
             return
-        target = dialogs.choose_project_to_open(self)
+        target = dialogs.choose_project_to_open(self._owner)
         if target is None:
             return
         try:
             self._owner.open_project(target, discard_unsaved=True)
         except dialogs.EXPECTED_DIALOG_ERRORS as error:
             dialogs.show_workflow_error(
-                self,
+                self._owner,
                 "打开项目失败",
                 error,
                 "请检查项目文件、读取权限和格式后重试。",
@@ -168,7 +203,7 @@ class ProjectActions(QWidget):
         target = self._document.path
         if save_as or target is None:
             target = dialogs.choose_project_to_save(
-                self,
+                self._owner,
                 self._document.path,
                 save_as=save_as,
             )
@@ -179,7 +214,7 @@ class ProjectActions(QWidget):
             self._owner.save_project(target)
         except dialogs.EXPECTED_DIALOG_ERRORS as error:
             dialogs.show_workflow_error(
-                self,
+                self._owner,
                 title,
                 error,
                 "请检查目标目录、写入权限和数据源状态后重试。",
@@ -191,9 +226,9 @@ class ProjectActions(QWidget):
     def relink_source(self) -> None:
         dataset_id = self._document.active_dataset_id
         if dataset_id is None:
-            QMessageBox.critical(self, "重新链接数据源失败", "当前没有活动数据集")
+            QMessageBox.critical(self._owner, "重新链接数据源失败", "当前没有活动数据集")
             return
-        replacement = dialogs.choose_source_to_relink(self)
+        replacement = dialogs.choose_source_to_relink(self._owner)
         if replacement is not None:
             self._source_update(replacement, relink=True)
 

@@ -8,7 +8,6 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QDialog,
     QLabel,
     QMenu,
@@ -31,6 +30,7 @@ from xrr_fitter.gui.parameters.table import (
     VALUE_COLUMNS,
     ParameterTable,
 )
+from xrr_fitter.gui.studio_widgets import ToggleSwitch
 
 # Wash of the error color behind a cell whose entered bound is self-inconsistent.
 INVALID_CELL_BRUSH = QBrush(QColor(179, 38, 30, 48))
@@ -75,6 +75,22 @@ def bounds_problem(initial: float, lower: float, upper: float) -> str | None:
     return None
 
 
+class ParameterNotice(QLabel):
+    """Release the caption row and its wrapping height while there is no message."""
+
+    def __init__(self):
+        super().__init__()
+        self.hide()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
+
+    def clear(self):
+        super().clear()
+        self.hide()
+
+
 class ParametersPanel(QWidget):
     """Project parameters whose only mutation boundary is the public API."""
 
@@ -99,7 +115,7 @@ class ParametersPanel(QWidget):
         # workspace where a control of the same name was still unchecked.
         # 它还决定一键拟合走哪条路线（``MainWindow._uses_automatic_fit``），提示里必须说出来。
         # 「关闭」只对按测量预设导入、逐个拟合的项目意味着自动路线，联合拟合与手动导入不受它影响。
-        self.expert_toggle = QCheckBox("高级模式")
+        self.expert_toggle = ToggleSwitch("高级模式")
         self.expert_toggle.setObjectName("expertModeToggle")
         self.expert_toggle.setAccessibleName("切换高级模式")
         self.expert_toggle.setToolTip(
@@ -114,7 +130,7 @@ class ParametersPanel(QWidget):
         self.sharing_editor.rules_changed.connect(self.sharing_changed.emit)
         self.constraint_editor = ConstraintEditor(document)
         self.constraint_editor.constraints_changed.connect(self.constraints_changed.emit)
-        self.status_label = QLabel()
+        self.status_label = ParameterNotice()
         self.status_label.setObjectName("parameterStatus")
         self.status_label.setProperty("mutedText", True)
         self.status_label.setWordWrap(True)
