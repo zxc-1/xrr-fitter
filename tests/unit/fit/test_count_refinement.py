@@ -335,7 +335,7 @@ def test_count_refit_accounts_for_both_coordinates_and_keeps_the_better_point(mo
     np.testing.assert_array_equal(result.unit_vector, start * (0.8 if second_better else 0.9))
 
 
-@pytest.mark.parametrize("seed", [7831002, 7831029])
+@pytest.mark.parametrize("seed", [7831002, 7831029, 9041228, 9041398, 9041272])
 def test_count_widths_can_escape_a_new_cap_within_the_original_budget(tmp_path, seed):
     from tests.support.default_import_metrics import reported_problem, truth_evaluation
     from tests.support.default_import_recovery import DEVELOPMENT_CASES, Acquisition, default_count_project
@@ -397,3 +397,32 @@ def test_new_cap_retry_compares_to_first_fit_and_accounts_for_every_step(monkeyp
     assert calls[1][0] <= 40 - 3
     np.testing.assert_array_equal(result.unit_vector, start if improved else hit)
     assert ("rejected" in result.stop_reason) is not improved
+
+
+def test_new_cap_does_not_displace_a_better_width_probe(monkeypatch):
+    from xrr_fitter.fit.local_search import LocalSearchResult
+
+    problem = _instrument_problem("backing.roughness_a")
+    start = scale_candidate(problem).unit_vector
+    evaluation = evaluate_model(problem, start)
+    hit = start.copy()
+    hit[0] = 1.0
+    probe = start * 0.9
+    calls = []
+
+    def solve(problem, unit, **kwargs):
+        calls.append(kwargs["method"])
+        if len(calls) == 1:
+            return LocalSearchResult(hit, evaluation, "xtol", 3)
+        if kwargs["method"] == "trf":
+            return LocalSearchResult(start, replace(evaluation, objective=0.9 * evaluation.objective), "ftol", 4)
+        return LocalSearchResult(probe, replace(evaluation, objective=0.5 * evaluation.objective), "ftol", 5)
+
+    monkeypatch.setattr(count_refinement, "solve_local", solve)
+    monkeypatch.setattr(count_refinement, "_width_probes", lambda _, u: (probe,) if np.array_equal(u, hit) else ())
+    monkeypatch.setattr(
+        count_refinement, "evaluate_vector", lambda *_: replace(evaluation, objective=0.8 * evaluation.objective)
+    )
+    result = count_refinement._solve_count(problem, start, 40, None)
+    np.testing.assert_array_equal(result.unit_vector, probe)
+    assert result.nfev == 9

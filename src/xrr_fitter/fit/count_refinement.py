@@ -158,7 +158,7 @@ def _reflect_from_start(problem, unit, remaining, cancelled, widths):
     probe = solve_local(
         problem, unit, max_nfev=max(1, remaining // 3), cancelled=cancelled, method="trf", scaled_widths=widths
     )
-    if not evaluation_budget_exhausted(probe.stop_reason) or not probe.evaluation.valid:
+    if probe.nfev == remaining or not evaluation_budget_exhausted(probe.stop_reason) or not probe.evaluation.valid:
         return probe
     _poll(cancelled)
     finish = solve_local(
@@ -172,36 +172,18 @@ def _reflect_from_start(problem, unit, remaining, cancelled, widths):
     return _compare_steps(probe, finish, "polish")
 
 
-def _solve_widths(problem, unit, maximum, cancelled, widths):
-    # At a moving roughness cap a poorly scaled step can trap dogbox.
-    # Escaping needs the original start, since the stalled iterate can
-    # already lie on the same active face in both coordinate systems.
-    roughness = tuple(i for i in widths if problem.variables[i].transform == "roughness_fraction")
-    first = (maximum + 1) // 2 if roughness and maximum >= 4 else maximum
+def _solve_widths(problem, unit, maximum, cancelled, widths, started_at_cap):
+    # The unit-coordinate retry needs the original start at an active face.
+    first = (maximum + 1) // 2 if started_at_cap and maximum >= 4 else maximum
     solved = solve_local(problem, unit, max_nfev=first, cancelled=cancelled, method="dogbox", scaled_widths=widths)
-    if first == maximum:
-        return solved
-    remaining = maximum - solved.nfev
-    started_at_cap = _at_width_cap(unit, roughness)
-    if not started_at_cap and _at_width_cap(solved.unit_vector, roughness):
-        _poll(cancelled)
-        retry = _reflect_from_start(problem, unit, remaining, cancelled, widths)
-        return _compare_steps(solved, retry, "cap_retry")
-    if not evaluation_budget_exhausted(solved.stop_reason):
+    if first == maximum or not evaluation_budget_exhausted(solved.stop_reason):
         return solved
     _poll(cancelled)
-    if started_at_cap:
-        retry = solve_local(problem, unit, max_nfev=remaining, cancelled=cancelled, method="dogbox")
-        return _compare_steps(solved, retry, "unit_retry")
-    retry = solve_local(
-        problem, solved.unit_vector, max_nfev=remaining, cancelled=cancelled, method="dogbox", scaled_widths=widths
-    )
-    return _compare_steps(solved, retry, "continue_widths")
+    retry = solve_local(problem, unit, max_nfev=maximum - solved.nfev, cancelled=cancelled, method="dogbox")
+    return _compare_steps(solved, retry, "unit_retry")
 
 
-def _solve_count(problem, unit, maximum, cancelled):
-    widths = _count_width_indices(problem)
-    solved = _solve_widths(problem, unit, maximum, cancelled, widths)
+def _probe_widths(problem, solved, maximum, cancelled, widths, roughness):
     probes = tuple(_width_probes(problem, solved.unit_vector))
     spent = solved.nfev + len(probes)
     if not probes or spent >= maximum or not solved.evaluation.valid:
@@ -209,9 +191,30 @@ def _solve_count(problem, unit, maximum, cancelled):
     start, best = _improving_probe(problem, solved, probes, cancelled)
     if start is None:
         return replace(solved, nfev=spent)
-    trial = _solve_widths(problem, start, maximum - spent, cancelled, widths)
+    trial = _solve_widths(problem, start, maximum - spent, cancelled, widths, _at_width_cap(start, roughness))
     chosen = trial if trial.evaluation.valid and trial.evaluation.objective <= best else solved
     return replace(chosen, stop_reason="width_probe:" + chosen.stop_reason, nfev=spent + trial.nfev)
+
+
+def _solve_count(problem, unit, maximum, cancelled):
+    widths = _count_width_indices(problem)
+    roughness = tuple(i for i in widths if problem.variables[i].transform == "roughness_fraction")
+    started_at_cap = _at_width_cap(unit, roughness)
+    # Reserve work for a new active face. Check zero derivatives before
+    # changing solver so a real improvement at a narrow width is retained.
+    reserve = bool(roughness) and not started_at_cap and maximum >= 4
+    first = (maximum + 1) // 2 if reserve else maximum
+    solved = _solve_widths(problem, unit, first, cancelled, widths, started_at_cap)
+    solved = _probe_widths(problem, solved, first, cancelled, widths, roughness)
+    if not reserve:
+        return solved
+    capped = _at_width_cap(solved.unit_vector, roughness)
+    if not capped and not evaluation_budget_exhausted(solved.stop_reason):
+        return solved
+    _poll(cancelled)
+    start = unit if capped else solved.unit_vector
+    retry = _reflect_from_start(problem, start, maximum - solved.nfev, cancelled, widths)
+    return _compare_steps(solved, retry, "cap_retry" if capped else "reflect_retry")
 
 
 def _refine(problem, old, cancelled):
