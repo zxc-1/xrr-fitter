@@ -8,6 +8,8 @@ sampling counts never acquire an export-specific confidence interpretation.
 
 from __future__ import annotations
 
+from math import isfinite
+
 from xrr_fitter.io.codec_inference import (
     bootstrap_to_dict,
     covariance_to_dict,
@@ -119,7 +121,10 @@ def _parameter_sigma(
     index = _parameter_axis_index(report, name, dataset_id)
     if index is None:
         return None, "parameter not in covariance axis"
-    return float(report.parameter_sigma[index]), None
+    sigma = float(report.parameter_sigma[index])
+    if not isfinite(sigma):
+        return None, "parameter unidentifiable in covariance subspace"
+    return sigma, None
 
 
 def parameter_uncertainty(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 
 from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.fitting import FitCheckpoint
@@ -22,13 +23,13 @@ def _joint_checkpoints(
     return tuple(value for value in values if value is not None)
 
 
-def _joint_final_ids(searches: tuple[object, ...]) -> tuple[str, ...]:
+def _joint_final_summary(searches: tuple[object, ...]):
     summaries = tuple(
         next(summary for summary in reversed(search.stage_summaries) if summary.stage == "E") for search in searches
     )
     if any(summary != summaries[0] for summary in summaries[1:]):
         raise ValueError("joint Stage-E history is not aligned")
-    return summaries[0].candidate_ids
+    return summaries[0]
 
 
 def _joint_candidate_maps(searches: tuple[object, ...]) -> tuple[dict[str, object], ...]:
@@ -45,11 +46,27 @@ def _joint_candidate_rows(
 
 
 def _joint_objectives(rows: tuple[tuple[object, ...], ...]) -> tuple[float, ...]:
-    return tuple(float(candidates[0].ranking_objective) for candidates in rows)
+    return tuple(_aligned_objective(candidates) for candidates in rows)
+
+
+def _aligned_objective(candidates):
+    if not all(candidate.valid for candidate in candidates):
+        return float("inf")
+    ranking = candidates[0].ranking_objective
+    if ranking is None:
+        raise ValueError("valid joint candidate requires a ranking objective")
+    return float(ranking)
 
 
 def _joint_validity(rows: tuple[tuple[object, ...], ...]) -> tuple[bool, ...]:
     return tuple(all(candidate.valid for candidate in candidates) for candidates in rows)
+
+
+def _joint_stop_reasons(summary, rows: tuple[tuple[object, ...], ...]) -> tuple[str, ...]:
+    for reason, candidates in zip(summary.stop_reasons, rows, strict=True):
+        if any(candidate.stop_reason != reason for candidate in candidates):
+            raise ValueError("joint Stage-E stop reasons are not aligned")
+    return summary.stop_reasons
 
 
 def _joint_diagnostics(
@@ -138,11 +155,13 @@ def _analyze_joint_searches(
     prior_conflicts: Callable,
     bootstrap: Callable | None = None,
     bootstrap_owner: Callable | None = None,
+    profiles: Callable | None = None,
 ) -> tuple[FitResult, ...]:
     incomplete = _incomplete_joint_results(searches)
     if incomplete is not None:
         return incomplete
-    candidate_ids = _joint_final_ids(searches)
+    final = _joint_final_summary(searches)
+    candidate_ids = final.candidate_ids
     candidate_maps = _joint_candidate_maps(searches)
     vectors = joint_candidate_vectors(
         problem,
@@ -158,10 +177,12 @@ def _analyze_joint_searches(
         objectives=_joint_objectives(aligned),
         valid=_joint_validity(aligned),
         diagnostics=_joint_diagnostics(aligned),
+        stop_reasons=_joint_stop_reasons(final, aligned),
         thresholds=problem.problems[0].config.confidence,
         point_evidence=lambda vector: joint_point_evidence(problem, vector),
         bootstrap=bootstrap,
         bootstrap_owner=bootstrap_owner,
+        profiles=None if profiles is None else partial(profiles, problem),
     )
     report = replace(
         report,

@@ -133,7 +133,11 @@ def _sigma_by_name(report: object | None, candidate_id: str | None) -> dict[str,
     """
     if not _owned(report, candidate_id) or report.parameter_sigma is None:
         return {}
-    return {name: float(value) for name, value in zip(report.correlation_names, report.parameter_sigma, strict=True)}
+    return {
+        name: float(value)
+        for name, value in zip(report.correlation_names, report.parameter_sigma, strict=True)
+        if math.isfinite(value)
+    }
 
 
 def _sigma_reason(report: object | None, candidate_id: str | None) -> str:

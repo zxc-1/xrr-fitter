@@ -128,6 +128,55 @@ def _uncertainty(*, mcmc: api.McmcReport | None = None) -> api.UncertaintyReport
     )
 
 
+def _profile_comparison(profile):
+    bootstrap = bootstrap_evidence(tuple((name, 0.9, 1.1) for name in NAMES))
+    return replace(
+        _uncertainty(),
+        bootstrap_evidence=bootstrap,
+        bootstrap_failure_rate=bootstrap.failure_rate,
+        bootstrap_intervals=bootstrap.intervals,
+        profiles=(profile,),
+    )
+
+
+def test_bootstrap_agreement_excludes_detached_profile_support():
+    from xrr_fitter.gui.results.inspector import profile_agreement
+
+    profile = api.ParameterProfile(
+        NAMES[0],
+        np.array([0.0, 0.2, 0.6, 1.0, 1.4]),
+        np.array([4.0, 0.0, 4.0, 0.1, 4.0]),
+        True,
+        True,
+        delta_total=1.0,
+        objective_threshold=1.0,
+    )
+    report = _profile_comparison(profile)
+    assert profile_agreement(report)[1] == "warn"
+
+
+def test_bootstrap_agreement_reads_the_square_root_crossing_of_a_closed_profile():
+    from xrr_fitter.gui.results.inspector import profile_agreement
+
+    profile = api.ParameterProfile(
+        NAMES[0],
+        np.array([0.0, 0.5, 1.5]),
+        np.array([4.0, 0.0, 4.0]),
+        True,
+        True,
+        delta_total=1.0,
+        objective_threshold=1.0,
+    )
+    report = _profile_comparison(profile)
+    assert profile_agreement(report)[1] == "ok"
+    for probe in (
+        replace(profile, upper_closed=False),
+        replace(profile, objectives=np.array([4.0, 0.0, np.inf])),
+        replace(profile, interval_kind="unavailable"),
+    ):
+        assert profile_agreement(replace(report, profiles=(probe,)))[1] == "info"
+
+
 def _result(*, mcmc: api.McmcReport | None = None) -> api.FitResult:
     """一份带 MCMC 证据的结果。
 

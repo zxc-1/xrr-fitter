@@ -202,58 +202,13 @@ def quantile_target(report: object, mcmc: object) -> int | None:
     return 0
 
 
-def _crossing(
-    low_value: float,
-    low_objective: float,
-    high_value: float,
-    high_objective: float,
-    threshold: float,
-) -> float:
-    """两个采样点之间目标值穿过阈值的位置，线性内插。"""
-    span = high_objective - low_objective
-    if span == 0.0:
-        return low_value
-    return low_value + (threshold - low_objective) / span * (high_value - low_value)
-
-
-def _closed_profile_samples(profile: object) -> tuple[tuple[float, ...], tuple[float, ...], float] | None:
-    """只让两端闭合、坐标与目标值都完整的扫描参与区间比较。"""
-    threshold = profile.objective_threshold
-    if threshold is None or not (profile.lower_closed and profile.upper_closed):
-        return None
-    values = _finite_values(profile.values)
-    objectives = _finite_values(profile.objectives)
-    if values is None or objectives is None or len(values) != len(objectives):
-        return None
-    return values, objectives, threshold
-
-
 def _profile_interval(profile: object) -> tuple[float, float] | None:
-    """这条 Profile 曲线圈出的区间，圈不出来时是 ``None``。
-
-    阈值是绝对标度（``analysis.profiles`` 拿 ``objectives >= threshold`` 判两端闭合），所以
-    「在里面」就是目标值低于阈值。两端都闭合才给区间：有一端跑到边界还没抬上去，那一侧根本
-    没有界可言，把最后一个采样点当界会把一个敞开的方向报成一个数。
-    """
-    samples = _closed_profile_samples(profile)
-    if samples is None:
+    """只比较两侧闭合且完整的剖面，沿用报告中包含最小值的连续支撑范围。"""
+    if profile.objective_threshold is None or not (profile.lower_closed and profile.upper_closed):
         return None
-    values, objectives, threshold = samples
-    inside = [index for index, objective in enumerate(objectives) if objective < threshold]
-    if not inside:
+    if profile.successful_samples != len(profile.values):
         return None
-    first, last = inside[0], inside[-1]
-    low = (
-        values[first]
-        if first == 0
-        else _crossing(values[first - 1], objectives[first - 1], values[first], objectives[first], threshold)
-    )
-    high = (
-        values[last]
-        if last == len(values) - 1
-        else _crossing(values[last], objectives[last], values[last + 1], objectives[last + 1], threshold)
-    )
-    return (min(low, high), max(low, high))
+    return profile.support_interval
 
 
 def _finite_pair(lower: object, upper: object) -> tuple[float, float] | None:

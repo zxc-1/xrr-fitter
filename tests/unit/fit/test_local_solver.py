@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 from tests.support.model_cases import prepared_data, simple_structure
 
+from xrr_fitter.fit.joint_problem import compile_joint_problem
+from xrr_fitter.fit.joint_solvers import solve_joint
 from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.fitting import FitConfig, SearchBudget
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -54,6 +56,24 @@ def _fixed_problem(*, scale_prior: bool = False):
     )
 
 
+def _zero_background_problem():
+    data = prepared_data(size=48, two_theta_deg=np.linspace(0.1, 5.2, 48))
+    structure, instrument = simple_structure(), InstrumentSpec(footprint_mode="none")
+    config = replace(FitConfig.fast(701), scale_prior_enabled=False)
+    base = compile_fit_problem(data, structure, instrument, config)
+    settings = tuple(
+        ParameterSetting(item.name, 0.0, 0.0, 0.1)
+        if item.name == "instrument.background"
+        else ParameterSetting(item.name, item.initial, item.lower, item.upper, freedom=ParameterFreedom.FIXED)
+        for item in base.parameter_definitions
+    )
+    problem = compile_fit_problem(data, structure, instrument, config, settings)
+    # Positive background only worsens the fit to observations below the zero-background prediction.
+    observed = 0.9 * _api().evaluate_vector(problem, np.zeros(1)).model_normalized
+    data = replace(data, intensity_normalized=observed, intensity_raw=observed * data.normalization)
+    return compile_fit_problem(data, structure, instrument, config, settings)
+
+
 def test_local_solver_reports_its_iteration_evaluation_and_step_length() -> None:
     """信赖域求解器要自报迭代数、评估数和实际步长。
 
@@ -97,6 +117,129 @@ def test_local_solver_reduces_objective_deterministically() -> None:
     assert first.nfev == second.nfev
 
 
+def test_local_solver_reports_function_evaluation_budget_exhaustion() -> None:
+    api = _api()
+    problem = _problem()
+    start = np.full(len(problem.variables), 0.72)
+
+    result = api.solve_local(problem, start, max_nfev=1)
+
+    assert result.evaluation.valid
+    assert result.nfev == 1
+    assert result.stop_reason == "max_nfev"
+
+
+def test_local_solver_retains_budget_reason_when_restoring_boundary_start() -> None:
+    api = _api()
+    problem = _zero_background_problem()
+    start = np.zeros(1)
+
+    result = api.solve_local(problem, start, max_nfev=1)
+
+    np.testing.assert_array_equal(result.unit_vector, start)
+    assert result.evaluation.valid
+    assert result.nfev == 1
+    assert result.stop_reason == "local_objective_increased:max_nfev"
+
+
+def test_joint_solver_retains_budget_reason_when_restoring_boundary_start() -> None:
+    member = _zero_background_problem()
+    problem = compile_joint_problem(("left", "right"), (member, member), ())
+    start = np.zeros(2)
+
+    result = solve_joint(problem, start, 1, None)
+
+    np.testing.assert_array_equal(result.unit_vector, start)
+    assert result.evaluation.valid
+    assert result.nfev == 1
+    assert result.objective_increased is True
+    assert result.converged is False
+    assert result.stop_reason == "local_objective_increased:max_nfev"
+
+
+@pytest.mark.parametrize("joint", (False, True))
+def test_converged_solver_projects_active_bound_without_losing_the_boundary_optimum(monkeypatch, joint):
+    member = _zero_background_problem()
+    problem = compile_joint_problem(("left", "right"), (member, member), ()) if joint else member
+    size = 2 if joint else 1
+    solver = import_module("xrr_fitter.fit.joint_solvers") if joint else _api()
+    # TRF keeps its iterates strictly feasible even when the optimum is exactly zero.
+    monkeypatch.setattr(
+        solver,
+        "least_squares",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            x=np.full(size, 1e-10),
+            active_mask=-np.ones(size, dtype=int),
+            message="ftol",
+            nfev=2,
+            status=2,
+            success=True,
+        ),
+    )
+    start = np.zeros(size)
+    result = solve_joint(problem, start, 40, None) if joint else solver.solve_local(problem, start, max_nfev=40)
+
+    np.testing.assert_array_equal(result.unit_vector, start)
+    assert result.evaluation.valid
+    assert result.stop_reason == "ftol:active_bound_projection"
+    if joint:
+        assert result.converged and not result.objective_increased
+
+
+@pytest.mark.parametrize("joint", (False, True))
+def test_converged_solver_reports_an_exact_active_bound_that_evaluates_equal(monkeypatch, joint):
+    member = _zero_background_problem()
+    problem = compile_joint_problem(("left", "right"), (member, member), ()) if joint else member
+    size = 2 if joint else 1
+    solver = import_module("xrr_fitter.fit.joint_solvers") if joint else _api()
+    # An interior offset far below the model's resolution leaves the objective unchanged,
+    # so it carries no information and the converged point is the exact bound.
+    offset = np.full(size, 1e-300)
+    evaluate = solver.evaluate_joint_vector if joint else _api().evaluate_vector
+    assert evaluate(problem, offset).objective == evaluate(problem, np.zeros(size)).objective
+    monkeypatch.setattr(
+        solver,
+        "least_squares",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            x=offset,
+            active_mask=-np.ones(size, dtype=int),
+            message="ftol",
+            nfev=2,
+            status=2,
+            success=True,
+        ),
+    )
+    start = np.zeros(size)
+    result = solve_joint(problem, start, 40, None) if joint else solver.solve_local(problem, start, max_nfev=40)
+
+    np.testing.assert_array_equal(result.unit_vector, np.zeros(size))
+    assert result.stop_reason == "ftol:active_bound_projection"
+
+
+def test_active_bound_projection_keeps_each_bound_that_evaluates_no_worse() -> None:
+    """一个活动坐标投影后变差，不能连带否决另一个打平的精确边界。
+
+    TRF 把容差内的坐标都标成活动，包括最优值本来就在界内几个 ulp 的坐标。留出集 H2
+    短程批量 W2：基底粗糙度 backing.roughness_a 停在 4e-18、relative_sigma 停在界内
+    1.4e-13，两个都标成活动。只投影粗糙度时目标值不变，relative_sigma 投影到 0 目标值
+    大 7e-16。旧代码整组投影、整组拒绝，粗糙度于是以 2.7e-17 Å 发布，质量门读成
+    "贴零但剖面未解决"。
+    """
+    api = _api()
+    unit = np.array([4.4e-18, 1.4e-13, 0.5])
+
+    def evaluate(value):
+        # Only the second coordinate's interior offset changes the evaluated objective.
+        return SimpleNamespace(valid=True, objective=1.0 + (7e-16 if value[1] == 0.0 else 0.0))
+
+    result = SimpleNamespace(status=2, message="ftol", active_mask=np.array([-1, -1, 0]))
+    published, evaluation, reason = api.evaluated_solver_point(result, unit, evaluate)
+
+    np.testing.assert_array_equal(published, np.array([0.0, 1.4e-13, 0.5]))
+    assert evaluation.objective == 1.0
+    assert reason == "ftol:active_bound_projection"
+
+
 def test_local_solver_retains_the_start_when_scipy_returns_a_worse_objective(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -116,6 +259,8 @@ def test_local_solver_retains_the_start_when_scipy_returns_a_worse_objective(
             x=worse,
             message="synthetic worse result",
             nfev=7,
+            status=2,
+            active_mask=np.zeros(worse.size, dtype=int),
         ),
     )
 
@@ -171,6 +316,7 @@ def test_local_solver_passes_an_analytic_jacobian_to_scipy(
     result = api.solve_local(problem, start, max_nfev=5)
 
     assert result.nfev == 1
+    assert result.stop_reason == "captured analytic jacobian"
     assert system_calls > 0
 
 
@@ -188,6 +334,8 @@ def test_local_solver_scales_trust_region_steps_from_the_analytic_jacobian(
             x=np.asarray(x0, dtype=float),
             message="captured trust-region scaling",
             nfev=1,
+            status=1,
+            active_mask=np.zeros(len(x0), dtype=int),
         )
 
     monkeypatch.setattr(api, "least_squares", fake_least_squares)
@@ -378,6 +526,13 @@ def test_local_solver_propagates_unexpected_evaluation_errors(
 def test_invalid_local_residual_and_jacobian_are_finite_and_shape_compatible() -> None:
     api = _api()
     problem = _problem()
+    # Default compilation excludes nonpositive angles; explicitly inject this
+    # invalid domain to retain coverage of the evaluator's infeasible barrier.
+    definitions = tuple(
+        replace(item, lower=-0.1) if item.name == "instrument.angle_offset_deg" else item
+        for item in problem.parameter_definitions
+    )
+    problem = replace(problem, parameter_definitions=definitions)
     invalid = np.zeros(len(problem.variables))
 
     residual = api.local_residual(problem, invalid)

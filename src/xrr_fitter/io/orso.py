@@ -26,7 +26,7 @@ from xrr_fitter.io.export_evidence import (
     parameter_uncertainty,
     residual_metadata,
 )
-from xrr_fitter.io.export_tables import DatasetExportData
+from xrr_fitter.io.export_tables import DatasetExportData, automatic_metadata
 from xrr_fitter.version import __version__ as PACKAGE_VERSION
 
 # Measurement start date is not recorded anywhere in the export context; a fixed
@@ -198,6 +198,7 @@ def _confidence_payload(context, mask):
         )
     else:
         confidence["covariance"] = covariance
+    confidence.update(automatic_metadata(context))
     return confidence
 
 

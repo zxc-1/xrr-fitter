@@ -14,7 +14,6 @@ from tests.unit.analysis.covariance_cases import scale_problem
 from xrr_fitter.analysis.automatic import assess_automatic_quality
 from xrr_fitter.analysis.bootstrap import bootstrap_local
 from xrr_fitter.analysis.bootstrap_samples import bootstrap_result_from_fits
-from xrr_fitter.analysis.report import AnalysisRequest
 from xrr_fitter.evaluation import encode_physical_vector
 from xrr_fitter.fit.joint_candidates import consensus_joint_vector
 from xrr_fitter.fit.joint_pipeline import JointFitRequest, _project_candidate, _summary
@@ -168,10 +167,10 @@ def test_operation_cache_is_exact_owner_scoped_not_a_global_fit_cache():
     )
     new_problem = compile_joint_problem(problem.dataset_ids, changed, problem.sharing_rules)
     different = fitting._joint_point_evidence(new_problem, unit, cache=cache)
-    assert different[1][0].unavailable_reason == "diagnostic_budget_insufficient"
-    assert different[1][0].owner_sha256 != first[1][0].owner_sha256
+    assert different.residuals[0].unavailable_reason == "diagnostic_budget_insufficient"
+    assert different.residuals[0].owner_sha256 != first.residuals[0].owner_sha256
     moved = fitting._joint_point_evidence(problem, unit + 0.001, cache=cache)
-    assert moved[1][0].unavailable_reason == "diagnostic_refit_mismatch"
+    assert moved.residuals[0].unavailable_reason == "diagnostic_refit_mismatch"
     assert len(cache) == 3
 
 
@@ -192,10 +191,19 @@ def test_cancelling_last_joint_null_fit_cannot_publish_a_report(monkeypatch):
         fitting._analyze_joint_searches(problem, searches, ((), ()), cancelled=lambda: bool(cancelled))
 
 
-def test_automatic_shared_poisson_uses_joint_evidence_without_local_analysis():
-    problem, searches = _joint_searches()
+def _assert_shared_covariance_owner(local, result, dataset_ids):
+    assert local.uncertainty.covariance_evidence is result.uncertainty.covariance_evidence
+    assert local.uncertainty.covariance_evidence.matrix is not None
+    assert local.uncertainty.parameter_members == result.uncertainty.parameter_members
+    assert local.uncertainty.correlation_names == ("shared-scale",)
+    assert {reference.dataset_id for reference in local.uncertainty.parameter_members[0]} == set(dataset_ids)
+
+
+@pytest.mark.parametrize("noise_model", ("poisson", "gaussian", "robust_log"))
+def test_automatic_shared_fit_uses_joint_evidence_without_local_analysis(noise_model):
+    problem, searches = _joint_searches(modes=(noise_model, noise_model))
     prepared = _prepared(problem)
-    _problem, results, local_results, decisions = joint_selection._run_automatic_joint_refinement(
+    _problem, _searches, results, local_results, decisions = joint_selection._run_automatic_joint_refinement(
         prepared,
         problem.sharing_rules,
         {dataset_id: search.best_candidate for dataset_id, search in zip(problem.dataset_ids, searches, strict=True)},
@@ -206,8 +214,6 @@ def test_automatic_shared_poisson_uses_joint_evidence_without_local_analysis():
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
         run_joint_fit=lambda *_args, **_kwargs: searches,
-        analysis_request=AnalysisRequest,
-        run_analysis=_forbidden,
         assess_automatic_quality=assess_automatic_quality,
         analyze_joint_searches=fitting._analyze_joint_searches,
     )
@@ -217,6 +223,7 @@ def test_automatic_shared_poisson_uses_joint_evidence_without_local_analysis():
         assert len(members) == 1 and members[0].dataset_id == dataset_id
         assert members[0] in result.uncertainty.member_residuals
         assert members[0].calibration is result.uncertainty.member_residuals[0].calibration
+        _assert_shared_covariance_owner(local, result, problem.dataset_ids)
 
 
 def test_prefit_isolation_uses_effective_evidence_not_a_stale_raw_advisory():
@@ -226,10 +233,10 @@ def test_prefit_isolation_uses_effective_evidence_not_a_stale_raw_advisory():
     result = _result(problem, search, profile_names=())
     advisory = result.uncertainty.member_residuals[0].advisories[0]
     candidate = replace(result.best_candidate, diagnostics=(*result.best_candidate.diagnostics, advisory))
-    result = replace(result, candidates=(candidate,))
+    result = replace(result, candidates=(candidate,), classification_evidence=())
     prepared = PreparedDatasetFit("curve", 0, dataset_project("curve"), problem)
     prefit = AutomaticPreparedResult(prepared, result, True, None)
-    assert joint_selection._prefit_isolation_reason(prefit) is None
+    assert joint_selection._prefit_isolation_reason(prefit, assess_automatic_quality) is None
 
 
 def test_unknown_joint_member_diagnostics_require_refinement_review():
@@ -258,10 +265,10 @@ def test_prefit_without_usable_diagnostics_cannot_enter_shared_fit(missing_repor
         result = replace(result, uncertainty=None)
     prepared = PreparedDatasetFit("curve", 0, dataset_project("curve"), problem)
     prefit = AutomaticPreparedResult(prepared, result, True, None)
-    assert "unavailable" in (joint_selection._prefit_isolation_reason(prefit) or "")
+    assert "unavailable" in (joint_selection._prefit_isolation_reason(prefit, assess_automatic_quality) or "")
 
 
-def test_prefit_keeps_genuine_physics_diagnostics_even_when_residuals_are_clean():
+def test_prefit_nevot_croce_notice_does_not_isolate_an_accurate_layer():
     from tests.unit.services.test_diagnostic_calibration_flow import _result, _scale_search
 
     from xrr_fitter.model.instrument import PhysicsDiagnostic
@@ -270,16 +277,18 @@ def test_prefit_keeps_genuine_physics_diagnostics_even_when_residuals_are_clean(
     result = _result(problem, search, profile_names=())
     diagnostic = PhysicsDiagnostic("nevot_croce_applicability_exceeded", "roughness exceeds validity")
     candidate = replace(result.best_candidate, diagnostics=(diagnostic,))
-    result = replace(result, candidates=(candidate,))
+    result = replace(result, candidates=(candidate,), classification_evidence=())
     prepared = PreparedDatasetFit("curve", 0, dataset_project("curve"), problem)
-    reason = joint_selection._prefit_isolation_reason(AutomaticPreparedResult(prepared, result, True, None))
-    assert "nevot_croce_applicability_exceeded" in reason
+    reason = joint_selection._prefit_isolation_reason(
+        AutomaticPreparedResult(prepared, result, True, None), assess_automatic_quality
+    )
+    assert reason is None
 
 
 def test_joint_consumer_validates_layout_owner_and_seal_before_covariance():
     problem, searches = _joint_searches()
     unit = searches[0].best_candidate.unit_vector
-    _covariance, members = fitting._joint_point_evidence(problem, unit)
+    members = fitting._joint_point_evidence(problem, unit).residuals
     evaluation = fitting.evaluate_joint_vector(problem, unit)
     arguments = (
         tuple(variable.name for variable in problem.global_variables),
@@ -290,11 +299,17 @@ def test_joint_consumer_validates_layout_owner_and_seal_before_covariance():
         _forbidden,
     )
     with pytest.raises(ValueError, match="owner"):
-        fitting.analyze_joint_point(*arguments, residual_evidence=members, layout_fingerprint="different-layout")
+        fitting.analyze_joint_point(
+            *arguments,
+            scatter_maps=problem.scatter_maps,
+            residual_evidence=members,
+            layout_fingerprint="different-layout",
+        )
     damaged = replace(members[0], calibration=replace(members[0].calibration, provenance_sha256="b" * 64))
     with pytest.raises(ValueError, match="provenance"):
         fitting.analyze_joint_point(
             *arguments,
+            scatter_maps=problem.scatter_maps,
             residual_evidence=(damaged, members[1]),
             layout_fingerprint=problem.layout_fingerprint,
         )

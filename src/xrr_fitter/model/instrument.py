@@ -11,6 +11,23 @@ FWHM_TO_SIGMA = 1.0 / (2.0 * sqrt(2.0 * log(2.0)))
 RESOLUTION_KINDS = frozenset({"sigma_q_a_inv", "fwhm_q_a_inv", "sigma_two_theta_deg", "fwhm_two_theta_deg"})
 
 
+def acquisition_angle_scale(two_theta_deg: np.ndarray, angle_offset_deg: float) -> tuple[float, float]:
+    """Return angular spacing and extent from the complete recorded acquisition.
+
+    A fitted mask or an optical edge does not change the instrument's sampled
+    angle scale. Nonphysical acquisition rows do not define a spill angle.
+    """
+    theta = np.asarray(two_theta_deg, dtype=float) / 2.0 + angle_offset_deg
+    angles = np.unique(theta[np.isfinite(theta) & (theta >= 0.0) & (theta <= 90.0)])
+    if angles.size < 2:
+        raise ValueError("footprint sampling requires distinct finite acquisition angles")
+    spacing = float(np.median(np.diff(angles)))
+    maximum = float(angles[-1])
+    if spacing <= 0.0 or maximum <= 0.0:
+        raise ValueError("footprint sampling requires a positive acquisition angle scale")
+    return spacing, maximum
+
+
 def _nonempty(value: str, field: str) -> None:
     if not value.strip():
         raise ValueError(f"{field} must not be empty")
@@ -30,6 +47,18 @@ def _validate_modes(footprint: str, background: str, resolution: str) -> None:
         raise ValueError("background_kind must be constant, linear, or powerlaw")
     if resolution not in {"q", "theta"}:
         raise ValueError("resolution_domain must be q or theta")
+
+
+def _relative_resolution_bounds(bounds, value) -> tuple[float, float]:
+    limits = tuple(bounds)
+    if len(limits) != 2 or not all(isfinite(item) for item in limits):
+        raise ValueError("relative_sigma_bounds requires two finite limits")
+    lower, upper = limits
+    if not 0.0 <= lower <= upper:
+        raise ValueError("relative_sigma_bounds requires 0 <= lower <= upper")
+    if value is not None and not lower <= value <= upper:
+        raise ValueError("relative_sigma must lie within its calibrated bounds")
+    return limits
 
 
 def _geometry_sizes(length: float | None, width: float | None) -> tuple[float, float]:
@@ -94,6 +123,8 @@ class InstrumentSpec:
     beam_width_mm: float | None = None
     background_kind: str = "constant"
     resolution_domain: str = "q"
+    relative_sigma: float | None = None
+    relative_sigma_bounds: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         if self.instrument_id is not None:
@@ -103,6 +134,18 @@ class InstrumentSpec:
         if not isfinite(angle) or not 0.0 <= angle <= 90.0:
             raise ValueError("footprint_spill_angle_deg must be finite and in [0, 90]")
         self._validate_footprint()
+        self._validate_relative_resolution()
+
+    def _validate_relative_resolution(self) -> None:
+        value, bounds = self.relative_sigma, self.relative_sigma_bounds
+        if value is None and bounds is None:
+            return
+        if self.resolution_domain != "q":
+            raise ValueError("relative_sigma calibration requires q-domain resolution")
+        if value is not None and (not isfinite(value) or value < 0.0):
+            raise ValueError("relative_sigma must be finite and nonnegative")
+        if bounds is not None:
+            object.__setattr__(self, "relative_sigma_bounds", _relative_resolution_bounds(bounds, value))
 
     def _validate_footprint(self) -> None:
         if self.footprint_mode == "geometry":

@@ -138,7 +138,9 @@ def test_footprint_candidates_respect_fit_and_locked_modes() -> None:
     )
     disabled = InstrumentSpec(footprint_mode="none", footprint_spill_angle_deg=0.0)
 
-    assert footprint_angle_candidates(data, FIT_INSTRUMENT, 0.22, None) == (0.0, 0.22)
+    fitted = footprint_angle_candidates(data, FIT_INSTRUMENT, 0.22, None)
+    assert {0.0, 0.22}.issubset(fitted)
+    assert max(fitted) == pytest.approx(float(np.max(data.two_theta_deg) / 2.0))
     assert footprint_angle_candidates(data, geometry, 0.22, 0.18) == (geometry.footprint_spill_angle_deg,)
     assert footprint_angle_candidates(data, disabled, 0.22, 0.18) == (0.0,)
     initial = estimate_initial_candidates(
@@ -148,6 +150,14 @@ def test_footprint_candidates_respect_fit_and_locked_modes() -> None:
         np.random.default_rng(1),
     )
     assert 0.0 in initial.footprint_angles_deg
+
+
+@pytest.mark.parametrize("angles", (np.empty(0), np.zeros(40)))
+def test_footprint_sampling_requires_a_resolved_acquisition_domain(angles):
+    data = _prepared_data(np.zeros(angles.size), np.ones(angles.size), two_theta_deg=angles)
+
+    with pytest.raises(ValueError, match="distinct finite acquisition angles"):
+        footprint_angle_candidates(data, FIT_INSTRUMENT, 0.2, None)
 
 
 def test_angle_offset_candidates_are_not_a_round_trip_of_import_qz() -> None:
@@ -183,13 +193,29 @@ def test_unreliable_single_method_peaks_fall_back_to_wide_observable_grid() -> N
 
     observed_min = max(2.0, 2.0 * np.pi / np.ptp(qz))
     observed_max = min(2e5, np.pi / (2.0 * np.median(np.diff(qz))))
-    expected = np.geomspace(
-        max(2.0, 0.25 * observed_min),
-        min(2e5, 4.0 * observed_max),
-        8,
-    )
     assert "初始特征不足" in initial.warnings
-    np.testing.assert_allclose(initial.thickness_a, expected)
+    values = np.asarray(initial.thickness_a)
+    assert values[0] == pytest.approx(max(2.0, 0.25 * observed_min))
+    assert values[-1] == pytest.approx(min(2e5, 4.0 * observed_max))
+    # At least two starts per independent Fourier thickness interval through
+    # the observable range; an eight-point log grid skips whole fringe basins.
+    resolved = values[values <= observed_max]
+    assert np.max(np.diff(resolved)) <= 0.5 * observed_min * (1.0 + 1e-12)
+
+
+def test_unresolved_bilayer_grid_does_not_expand_into_quadratic_peak_combinations():
+    from xrr_fitter.fit.global_search import _ordinary_geometry_group
+
+    qz = np.linspace(0.015, 0.45, 256)
+    data = _prepared_data(qz, (1.0 + qz) / qz**4)
+    structure = StructureSpec(AIR, (LayerSpec("cap", SILICON, 70.0), LayerSpec("film", MOLYBDENUM, 200.0)), SILICON)
+    rng = np.random.default_rng(18)
+    initial = estimate_initial_candidates(data, structure, FIT_INSTRUMENT, rng)
+    assert "初始特征不足" in initial.warnings
+    geometries = _ordinary_geometry_group(list(enumerate(structure.components)), initial, rng)
+    # Grid samples without measured peaks are total-thickness hypotheses. All
+    # declared ratio families fit within this linear bound, independent of N.
+    assert len(geometries) <= 20 * len(initial.thickness_a)
 
 
 def test_extreme_q_range_keeps_fallback_thicknesses_inside_hard_bounds() -> None:

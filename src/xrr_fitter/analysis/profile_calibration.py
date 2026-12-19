@@ -22,7 +22,8 @@ def _unavailable_reason(problem, covariance, residual) -> str | None:
 def _diagnostic_reason(residual) -> str | None:
     if not residual.executed:
         return residual.unavailable_reason
-    if residual.systematic or residual.autocorrelation or residual.diagnostics:
+    blocking_physics = any(item.code != "nevot_croce_applicability_exceeded" for item in residual.diagnostics)
+    if any((residual.systematic, residual.autocorrelation, blocking_physics)):
         return "residual_diagnostics_failed"
     return None
 

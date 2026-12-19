@@ -7,13 +7,34 @@ from math import isfinite
 
 import numpy as np
 
+from xrr_fitter.analysis.bootstrap_samples import bootstrap_failure_blocks
 from xrr_fitter.model.analysis import ConfidenceClass
+from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
 from xrr_fitter.model.fitting import (
     ConfidenceThresholds,
     FitEvaluationContext,
     candidate_selection_objective,
 )
 from xrr_fitter.model.instrument import PhysicsDiagnostic
+
+
+def converged_numerical_witness(vectors, costs, valid, stop_reasons, winner: int) -> bool:
+    """Require a separately converged point equal at floating-point resolution.
+
+    sqrt(eps) is the precision of a stationary location inferred from quadratic
+    objective differences. Statistical basin equivalence is deliberately broader
+    and cannot establish optimizer convergence.
+    """
+    resolution = float(np.sqrt(np.finfo(float).eps))
+    tolerance = max(np.finfo(float).eps, resolution * abs(costs[winner]))
+    for index, reason in enumerate(stop_reasons):
+        if index == winner or not valid[index] or "termination condition is satisfied." not in reason:
+            continue
+        if abs(costs[index] - costs[winner]) <= tolerance and np.allclose(
+            vectors[index], vectors[winner], rtol=0.0, atol=resolution
+        ):
+            return True
+    return False
 
 
 def _validated_vectors(vectors: object) -> np.ndarray:
@@ -97,15 +118,30 @@ def _validity_mask(valid: np.ndarray | None, candidate_count: int) -> np.ndarray
 def _validated_evidence(
     vectors: np.ndarray,
     costs: np.ndarray,
-    clusters: tuple[tuple[int, ...], ...],
+    clusters: tuple[tuple[int, ...], ...] | None,
     valid: np.ndarray | None,
-) -> tuple[np.ndarray, np.ndarray] | None:
+    join_distance: float,
+) -> tuple[np.ndarray, np.ndarray, tuple[tuple[int, ...], ...], tuple[str, ...]]:
     values, objective = _candidate_arrays(vectors, costs)
-    _validate_cluster_partition(clusters, values.shape[0])
+    if clusters is not None:
+        _validate_cluster_partition(clusters, values.shape[0])
     mask = _validity_mask(valid, values.shape[0])
-    if np.any(~np.isfinite(values)) or np.any(~np.isfinite(objective)) or not np.all(mask):
-        return None
-    return values, objective
+    finite = np.all(np.isfinite(values), axis=1) & np.isfinite(objective)
+    usable = mask & finite
+    reasons = _rejected_attempt_evidence(mask, finite)
+    if not np.all(usable) or clusters is None:
+        # Recluster the subset: a rejected point must not connect valid basins.
+        values, objective = values[usable], objective[usable]
+        clusters = cluster_unit_vectors(values, join_distance) if values.shape[0] else ()
+    return values, objective, clusters, reasons
+
+
+def _rejected_attempt_evidence(valid: np.ndarray, finite: np.ndarray) -> tuple[str, ...]:
+    rejected = int(np.count_nonzero(~(valid & finite)))
+    if not rejected:
+        return ()
+    reasons = ("invalid_candidate_evidence",) if not np.any(valid & finite) or np.any(valid & ~finite) else ()
+    return (*reasons, f"invalid_candidate_attempts:{rejected}")
 
 
 def _cluster_representatives(
@@ -168,6 +204,13 @@ def _multiple_reason(
     return None
 
 
+# An approximation inside the forward model left its validated range at some points: the
+# Nevot-Croce roughness factor, or the adaptive Gauss-Hermite tolerance at its 65-point
+# ceiling. The prediction stays defined, so these limit trust to a correlated result
+# instead of condemning the fit; the automatic quality gate still sends them to review.
+ACCURACY_NOTICE_CODES = ("nevot_croce_applicability_exceeded", "gauss_hermite_unconverged")
+
+
 def _correlated_reasons(
     best_cluster: tuple[int, ...],
     boundary_hits: tuple[str, ...],
@@ -176,27 +219,43 @@ def _correlated_reasons(
     systematic_residual: bool | None,
     diagnostics: tuple[PhysicsDiagnostic, ...],
     covariance_available: bool,
+    residual_autocorrelation: bool | None = None,
 ) -> tuple[str, ...]:
+    """Name each reason that keeps an otherwise supported result from 可信.
+
+    A resolved systematic residual or residual ACF is reported under its own name, never
+    as a parameter correlation. It limits the result to 可用但相关 as docs/user-guide.md
+    section 9 defines, because the pattern shows that the model misses some feature of the
+    data, not that the published parameters are wrong: the statistical recovery corpus
+    recovers fits with an unmodelled high-angle background and exact noise-free fits
+    pulled by the weak scale prior, and requires them not to be 不可信. The automatic
+    quality gate still sends every such result to review.
+    """
+    present = {value.code for value in diagnostics}
     conditions = (
         (len(best_cluster) == 2, "two_seed_cluster_support"),
         (bool(boundary_hits), "boundary_hit"),
         (bool(strong_correlations), "strong_correlation"),
         (not profiles_closed, "profile_interval_open"),
         (systematic_residual is True, "systematic_residual"),
+        (residual_autocorrelation is True, "residual_autocorrelation"),
         (systematic_residual is None, "residual_diagnostics_not_executed"),
         (not covariance_available, "covariance_unavailable"),
-        (
-            any(value.code == "nevot_croce_applicability_exceeded" for value in diagnostics),
-            "nevot_croce_applicability_exceeded",
-        ),
+        *((code in present, code) for code in ACCURACY_NOTICE_CODES),
     )
     return tuple(reason for active, reason in conditions if active)
+
+
+def _blocking_model_reasons(diagnostics) -> tuple[str, ...]:
+    """A failed forward model is not correlation: an ideal reflectivity above one blocks."""
+    advisory = RESIDUAL_ADVISORY_CODES | set(ACCURACY_NOTICE_CODES)
+    return tuple(dict.fromkeys(f"physical_diagnostic:{item.code}" for item in diagnostics if item.code not in advisory))
 
 
 def classify_candidate_evidence_with_reasons(
     vectors: np.ndarray,
     costs: np.ndarray,
-    clusters: tuple[tuple[int, ...], ...],
+    clusters: tuple[tuple[int, ...], ...] | None = None,
     *,
     profile_path_merge: Callable[[np.ndarray, np.ndarray, float], bool] | None = None,
     valid: np.ndarray | None = None,
@@ -206,17 +265,21 @@ def classify_candidate_evidence_with_reasons(
     fully_open_primary_profile: bool = False,
     systematic_residual: bool | None = None,
     covariance_available: bool = True,
+    residual_autocorrelation: bool | None = None,
     diagnostics: tuple[PhysicsDiagnostic, ...] = (),
+    cluster_join_distance: float = 0.05,
     distinct_cluster_distance: float = 0.10,
     equivalent_cost_fraction: float = 0.02,
     equivalent_cost_floor: float = 1e-5,
 ) -> tuple[ConfidenceClass, tuple[str, ...]]:
-    if not clusters:
+    if clusters == ():
         return ConfidenceClass.UNTRUSTED, ("missing_candidate_clusters",)
-    evidence = _validated_evidence(vectors, costs, clusters, valid)
-    if evidence is None:
-        return ConfidenceClass.UNTRUSTED, ("invalid_candidate_evidence",)
-    values, objective = evidence
+    values, objective, clusters, attempts = _validated_evidence(vectors, costs, clusters, valid, cluster_join_distance)
+    if not clusters:
+        return ConfidenceClass.UNTRUSTED, attempts
+    blocking = _blocking_model_reasons(diagnostics)
+    if blocking:
+        return ConfidenceClass.UNTRUSTED, (*blocking, *attempts)
     representatives, _raw_best_position, _raw_best_cluster, best_objective, _raw_best_index = _cluster_representatives(
         clusters, objective
     )
@@ -242,11 +305,11 @@ def classify_candidate_evidence_with_reasons(
         profile_path_merge=None if len(best_cluster) < 2 else profile_path_merge,
     )
     if multiple is not None:
-        return ConfidenceClass.MULTIPLE, (multiple,)
+        return ConfidenceClass.MULTIPLE, (multiple, *attempts)
     if len(best_cluster) < 2:
-        return ConfidenceClass.UNTRUSTED, ("insufficient_cluster_support",)
+        return ConfidenceClass.UNTRUSTED, ("insufficient_cluster_support", *attempts)
     if fully_open_primary_profile:
-        return ConfidenceClass.MULTIPLE, ("primary_profile_open",)
+        return ConfidenceClass.MULTIPLE, ("primary_profile_open", *attempts)
     reasons = _correlated_reasons(
         best_cluster,
         tuple(boundary_hits),
@@ -255,9 +318,12 @@ def classify_candidate_evidence_with_reasons(
         systematic_residual,
         tuple(diagnostics),
         covariance_available,
+        residual_autocorrelation,
     )
     confidence = ConfidenceClass.CORRELATED if reasons else ConfidenceClass.TRUSTED
-    return confidence, reasons
+    if "invalid_candidate_evidence" in attempts:
+        confidence = ConfidenceClass.UNTRUSTED
+    return confidence, reasons + attempts
 
 
 def classify_candidate_evidence(*args, **kwargs) -> ConfidenceClass:
@@ -267,6 +333,12 @@ def classify_candidate_evidence(*args, **kwargs) -> ConfidenceClass:
 def _thresholds(problem: object) -> ConfidenceThresholds:
     config = getattr(problem, "config", None)
     return getattr(config, "confidence", ConfidenceThresholds())
+
+
+def profile_closure_flags(profiles: tuple[object, ...]) -> tuple[bool, bool]:
+    """Return whether every profile closed and whether a primary profile is open on both sides."""
+    values = tuple(profiles)
+    return _profiles_closed(values), _fully_open_primary(values)
 
 
 def _profiles_closed(profiles: tuple[object, ...]) -> bool:
@@ -282,6 +354,10 @@ def _fully_open_primary(profiles: tuple[object, ...]) -> bool:
     )
 
 
+def _path_infeasibility_evidence(reasons: list[str]) -> tuple[str, ...]:
+    return tuple(f"profile_path_infeasible:{reason}" for reason in reasons)
+
+
 def classify_result_with_evidence(
     problem: FitEvaluationContext,
     candidates: tuple[object, ...],
@@ -289,7 +365,7 @@ def classify_result_with_evidence(
     *,
     profile_path_merge: Callable[[np.ndarray, np.ndarray, float], bool] | None = None,
 ) -> tuple[ConfidenceClass, tuple[str, ...]]:
-    if report.bootstrap_failure_rate > 0.20:
+    if bootstrap_failure_blocks(report):
         return ConfidenceClass.UNTRUSTED, ("bootstrap_failure_rate",)
     active = tuple(
         candidate for candidate in candidates if getattr(candidate, "stop_reason", None) != "early_eliminated"
@@ -303,32 +379,34 @@ def classify_result_with_evidence(
     )
     valid = np.asarray([candidate.valid for candidate in active], dtype=bool)
     thresholds = _thresholds(problem)
-    clusters = cluster_unit_vectors(vectors, thresholds.cluster_join_distance)
     merge = profile_path_merge
+    infeasible_reasons: list[str] = []
     if merge is None and hasattr(problem, "variables"):
         from xrr_fitter.analysis.profiles import default_profile_path_merge
 
         def merge(first, second, limit):
-            return default_profile_path_merge(problem, first, second, limit)
+            return default_profile_path_merge(problem, first, second, limit, infeasible_reasons=infeasible_reasons)
 
-    profiles = tuple(report.profiles)
-    return classify_candidate_evidence_with_reasons(
+    profiles_closed, fully_open_primary = profile_closure_flags(report.profiles)
+    confidence, evidence = classify_candidate_evidence_with_reasons(
         vectors,
         costs,
-        clusters,
         profile_path_merge=merge,
         valid=valid,
         boundary_hits=tuple(report.boundary_hits),
         strong_correlations=tuple(report.strong_correlations),
-        profiles_closed=_profiles_closed(profiles),
-        fully_open_primary_profile=_fully_open_primary(profiles),
+        profiles_closed=profiles_closed,
+        fully_open_primary_profile=fully_open_primary,
         systematic_residual=report.systematic_residual,
+        residual_autocorrelation=report.residual_autocorrelation,
         covariance_available=report.covariance is not None,
         diagnostics=tuple(report.diagnostics),
+        cluster_join_distance=thresholds.cluster_join_distance,
         distinct_cluster_distance=thresholds.distinct_cluster_distance,
         equivalent_cost_fraction=thresholds.equivalent_cost_fraction,
         equivalent_cost_floor=thresholds.equivalent_cost_floor,
     )
+    return confidence, evidence + _path_infeasibility_evidence(infeasible_reasons)
 
 
 def classify_result(*args, **kwargs) -> ConfidenceClass:

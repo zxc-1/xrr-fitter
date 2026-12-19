@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.data.resolution import ResolutionCalibrationEditor
 from xrr_fitter.gui.data.sources import folder_data_paths
 from xrr_fitter.gui.noise import NOISE_MODE_LABELS, NOISE_MODE_REQUIREMENTS
 from xrr_fitter.gui.sizing import CompactDoubleSpinBox, ContentSizedTable
@@ -52,6 +53,10 @@ PREVIEW_ANGLE_TWO_THETA = "2θ"
 PREVIEW_ANGLE_THETA = "θ"
 PREVIEW_UNKNOWN = "—"
 PREVIEW_READY = "✓ 就绪"
+PREVIEW_DIRECT_BEAM = "ℹ 检查直射束"
+# 导入自己认出了直射束尖峰、并把它仍占计数的前几个点留在了默认拟合之外。提示里写着排除了
+# 哪几个点、怎么恢复；文件照样能导入，所以与「检查直射束」同用信息色。
+PREVIEW_DIRECT_BEAM_MASKED = "ℹ 已排除直射束"
 # 解析成功但有效点不足 30（或 qz 不单调）——文件是好的，只是拟合用不了。既不能报「就绪」
 # 骗人，也不该跟无数据列的坏文件同色，所以第三档信息色单独一行。
 PREVIEW_THIN = "ℹ 点数不足"
@@ -295,6 +300,22 @@ class ColumnMappingDialog(QDialog):
         super().accept()
 
 
+def _beam_notice(warnings: tuple[str, ...]) -> tuple[str, str]:
+    """Preview status for a fit-ready file and the warnings that explain it.
+
+    导入已排除直射束时先报这一条：那是导入替读者做了的事；只在零点附近测过、没认出
+    尖峰时，才退回「检查直射束」。
+    """
+    for prefix, status in (
+        ("direct_beam_excluded:", PREVIEW_DIRECT_BEAM_MASKED),
+        ("near_zero_incident_angle:", PREVIEW_DIRECT_BEAM),
+    ):
+        notices = tuple(value for value in warnings if value.startswith(prefix))
+        if notices:
+            return status, "；".join(notices)
+    return PREVIEW_READY, ""
+
+
 class ImportDialog(QDialog):
     """Require explicit beam selection before an import can be confirmed."""
 
@@ -385,6 +406,7 @@ class ImportDialog(QDialog):
             (self.resolution_domain, instrument.resolution_domain),
         ):
             editor.setCurrentIndex(editor.findData(value))
+        self.relative_resolution.load_instrument(instrument)
         self.theta_convention.setChecked(preset.angle_convention == "theta")
         self.two_theta_convention.setChecked(preset.angle_convention == "two_theta")
         self.angle_row.setEnabled(False)
@@ -457,6 +479,10 @@ class ImportDialog(QDialog):
         self.resolution_domain = _combo(
             "resolutionDomainEditor",
             (("q", "q"), ("θ", "theta")),
+        )
+        self.relative_resolution = ResolutionCalibrationEditor()
+        self.resolution_domain.currentIndexChanged.connect(
+            lambda _index: self.relative_resolution.set_domain(str(self.resolution_domain.currentData()))
         )
         self.footprint.setCurrentIndex(self.footprint.findData("fit"))
         self.footprint.currentIndexChanged.connect(self._refresh_geometry_controls)
@@ -578,7 +604,7 @@ class ImportDialog(QDialog):
             noise_model=self._noise_model,
         )
 
-    def _scan_path(self, path: Path, beam: api.BeamSpec) -> tuple[int, str, str, str]:
+    def _scan_path(self, path: Path, beam: api.BeamSpec) -> tuple[int, str, str, str, api.DataColumnMapping | None]:
         """Row count, angle convention, status and detail for one candidate file.
 
         A source that cannot be parsed is reported rather than raised: the batch
@@ -595,21 +621,24 @@ class ImportDialog(QDialog):
         except Exception as exc:
             LOG.debug("preview scan failed for %s: %s", path, exc)
             status = PREVIEW_MEASUREMENT if str(exc).startswith("wavelength") else PREVIEW_FAILED
-            return 0, PREVIEW_UNKNOWN, status, f"{type(exc).__name__}: {exc}"
+            return 0, PREVIEW_UNKNOWN, status, f"{type(exc).__name__}: {exc}", None
         rows = len(data.two_theta_deg)
         # 这一格报的是「刚才按哪个轴读的」，所以它跟着选择走：θ 那一档读进来的数已经 ×2
         # 归一过了，仍写 ``2θ`` 会把唯一能看出轴选错的地方也遮掉。
         label = PREVIEW_ANGLE_THETA if convention == "theta" else PREVIEW_ANGLE_TWO_THETA
         if data.fit_ready:
-            return rows, label, PREVIEW_READY, str(path)
+            status, detail = _beam_notice(data.warnings)
+            return rows, label, status, detail or str(path), data.column_mapping
         detail = "；".join(data.warnings) or f"有效点不足，无法参与拟合：{path}"
-        return rows, label, PREVIEW_THIN, detail
+        return rows, label, PREVIEW_THIN, detail, data.column_mapping
 
     def _refresh_preview_table(self) -> None:
         """Re-scan every selected file so the table matches the current beam."""
         tokens = theme.palette_tokens(self.palette())
         colours = {
             PREVIEW_READY: tokens.ok,
+            PREVIEW_DIRECT_BEAM: tokens.info,
+            PREVIEW_DIRECT_BEAM_MASKED: tokens.info,
             PREVIEW_THIN: tokens.info,
             PREVIEW_FAILED: tokens.error,
             PREVIEW_MEASUREMENT: tokens.error,
@@ -618,13 +647,13 @@ class ImportDialog(QDialog):
         self.preview_table.setRowCount(len(self._paths))
         self._failed_count = 0
         for row, path in enumerate(self._paths):
-            rows, angle, status, detail = self._scan_path(path, beam)
+            rows, angle, status, detail, inferred_mapping = self._scan_path(path, beam)
             failed = status in (PREVIEW_FAILED, PREVIEW_MEASUREMENT)
             self._failed_count += int(failed)
             name = QTableWidgetItem(path.name)
             name.setToolTip(str(path))
             kind = QTableWidgetItem(angle)
-            mapping_text = PREVIEW_UNKNOWN if failed else preview_mapping_text(self._column_mapping)
+            mapping_text = PREVIEW_UNKNOWN if failed else preview_mapping_text(inferred_mapping)
             mapping = QTableWidgetItem(mapping_text)
             mapping.setToolTip(PREVIEW_MAPPING_TIP)
             count = QTableWidgetItem(str(rows))
@@ -691,8 +720,6 @@ class ImportDialog(QDialog):
             )
         ):
             _wrap2_field(instrument_grid, index, caption, field)
-        beam_box.setEnabled(self._preset is None)
-        instrument_box.setEnabled(self._preset is None)
         layout = QVBoxLayout(self)
         layout.setSpacing(theme.SPACE_XS)
         layout.addWidget(self.heading)
@@ -737,6 +764,9 @@ class ImportDialog(QDialog):
         settings_row.addWidget(beam_box)
         settings_row.addWidget(instrument_box)
         advanced.addLayout(settings_row)
+        # 标定值和上下界共用整行，避免展开后撑宽仪器栏或把导入按钮挤出窗口。
+        advanced.addWidget(self.relative_resolution)
+        self.advanced_box.setEnabled(self._preset is None)
         return self.advanced_box
 
     def _footer(self) -> QHBoxLayout:
@@ -844,6 +874,7 @@ class ImportDialog(QDialog):
                 footprint_mode=mode,
                 background_kind=str(self.background.currentData()),
                 resolution_domain=str(self.resolution_domain.currentData()),
+                **self.relative_resolution.declaration(),
             )
         length = self.sample_length.value()
         width = self.beam_width.value()
@@ -857,6 +888,7 @@ class ImportDialog(QDialog):
             beam_width_mm=width,
             background_kind=str(self.background.currentData()),
             resolution_domain=str(self.resolution_domain.currentData()),
+            **self.relative_resolution.declaration(),
         )
 
     def angle_convention(self) -> str:

@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from math import isfinite
-from statistics import median
 
 from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus
-from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
-from xrr_fitter.model.fitting import FitCheckpoint
-from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting, SharingRule
+from xrr_fitter.model.fitting import FitCheckpoint, FitSearchResult
+from xrr_fitter.model.parameters import ParameterDefinition, ParameterFreedom, ParameterSetting, SharingRule
 from xrr_fitter.model.progress import search_terminated_early
 
 from .base import _scale_prior
@@ -24,58 +21,29 @@ from .common import (
 from .sharing import _automatic_material_occurrences
 
 
-def _prefit_report_reason(report) -> str | None:
-    if _residual_report_unavailable(report):
+def _prefit_isolation_reason(prefit: AutomaticPreparedResult, assess_quality: Callable) -> str | None:
+    if _residual_report_unavailable(prefit.fit_result.uncertainty):
         return "prefit residual diagnostics unavailable"
-    if report.diagnostics:
-        return f"prefit effective diagnostic: {report.diagnostics[0].code}"
-    if report.systematic_residual or report.residual_autocorrelation:
-        return "prefit systematic residual"
-    return None
-
-
-def _prefit_isolation_reason(
-    prefit: AutomaticPreparedResult,
-) -> str | None:
-    best = prefit.fit_result.best_candidate
-    if best is None:
-        return "prefit has no valid candidate"
-    if not best.valid or not isfinite(best.objective):
-        return "prefit candidate is invalid"
-    physical = tuple(item for item in best.diagnostics if item.code not in RESIDUAL_ADVISORY_CODES)
-    if physical:
-        return f"prefit physical diagnostic: {physical[0].code}"
-    reason = _prefit_report_reason(prefit.fit_result.uncertainty)
-    if reason is not None:
-        return reason
+    decision = assess_quality(prefit.prepared.problem, prefit.fit_result)
+    if not decision.passed:
+        return "prefit quality failed: " + "; ".join(decision.reasons)
     if not prefit.passed:
         return f"prefit quality failed: {prefit.reason}"
     return None
 
 
-def _mark_objective_outliers(
-    prefits: tuple[AutomaticPreparedResult, ...],
-    reasons: list[str | None],
-) -> None:
-    qualified = tuple(index for index, reason in enumerate(reasons) if reason is None)
-    if len(qualified) < 3:
-        return
-    objectives = tuple(prefits[index].fit_result.best_candidate.objective for index in qualified)
-    center = float(median(objectives))
-    deviation = float(median(abs(value - center) for value in objectives))
-    floor = prefits[qualified[0]].prepared.problem.config.confidence.equivalent_cost_floor
-    limit = center + 3.0 * max(deviation, floor)
-    for index, objective in zip(qualified, objectives, strict=True):
-        if objective > limit:
-            reasons[index] = f"prefit objective outlier: {objective:.17g} > {limit:.17g}"
-
-
 def _automatic_isolation_reasons(
     prefits: tuple[AutomaticPreparedResult, ...],
+    assess_quality: Callable,
 ) -> tuple[str | None, ...]:
-    reasons = [_prefit_isolation_reason(prefit) for prefit in prefits]
-    _mark_objective_outliers(prefits, reasons)
-    return tuple(reasons)
+    """Isolate exactly the prefits that the blocking quality decision rejects.
+
+    Objectives of different curves are not comparable: their noise draws, count
+    levels and fringe content differ, so correct fits in one batch spread far more
+    than a median-absolute-deviation band of three or four members suggests. A
+    wrong basin is rejected by its own residual and multi-solution evidence.
+    """
+    return tuple(_prefit_isolation_reason(prefit, assess_quality) for prefit in prefits)
 
 
 def _automatic_role_prepared(
@@ -142,34 +110,19 @@ def _unlocked_joint_prepared(
     *,
     compile_fit_problem: Callable,
 ) -> tuple[PreparedDatasetFit, ...]:
-    names_by_dataset: dict[str, set[str]] = {}
-    for rule in rules:
-        for member in rule.members:
-            names_by_dataset.setdefault(member.dataset_id, set()).add(member.parameter_name)
     values = []
     for item, prefit in zip(prepared, prefits, strict=True):
         best = prefit.fit_result.best_candidate
         if best is None or not best.valid:
             raise ValueError(f"joint prefit candidate is invalid: {item.dataset_id}")
-        physical = {parameter.name: parameter.value for parameter in best.parameters}
-        definitions = {definition.name: definition for definition in item.problem.parameter_definitions}
-        replacements = {
-            name: ParameterSetting(
-                name,
-                physical[name],
-                definitions[name].lower,
-                definitions[name].upper,
-                freedom=ParameterFreedom.FREE,
-            )
-            for name in names_by_dataset.get(item.dataset_id, ())
-        }
-        values.append(
-            _recompiled_automatic_prepared(
-                _automatic_role_prepared(item, AutomaticRole.JOINT, None),
-                _merged_settings(item, replacements),
-                compile_fit_problem=compile_fit_problem,
-            )
+        unlocked = _recompiled_automatic_prepared(
+            _automatic_role_prepared(item, AutomaticRole.JOINT, None),
+            item.updated_dataset.parameter_settings,
+            compile_fit_problem=compile_fit_problem,
         )
+        # The conflict check compares each member with its prefit on the same objective.
+        problem = replace(unlocked.problem, weights=prefit.prepared.problem.weights)
+        values.append(replace(unlocked, problem=problem))
     return tuple(values)
 
 
@@ -215,26 +168,15 @@ def _joint_member_quality_result(result: FitResult, dataset_id: str) -> FitResul
     return replace(result, uncertainty=_member_quality_report(report, members[0], names))
 
 
-def _local_quality_results(prepared, searches, joint_results, analysis_request, run_analysis, cancelled, progress):
+def _local_quality_results(prepared, joint_results):
+    """Keep global classification and covariance ownership for every noise model."""
     results = []
-    for item, search, joint_result in zip(prepared, searches, joint_results, strict=True):
-        if item.problem.config.noise_model == "poisson":
-            results.append(_joint_member_quality_result(joint_result, item.dataset_id))
+    for item, joint_result in zip(prepared, joint_results, strict=True):
+        best = joint_result.best_candidate
+        if best is None or not best.valid or joint_result.uncertainty is None:
+            results.append(joint_result)
         else:
-            results.append(
-                run_analysis(
-                    analysis_request(
-                        item.dataset_id,
-                        item.problem,
-                        search,
-                        profile_names=(),
-                        bootstrap_enabled=False,
-                        parameter_priors=item.updated_dataset.parameter_priors,
-                    ),
-                    cancelled=cancelled,
-                    progress=progress,
-                )
-            )
+            results.append(_joint_member_quality_result(joint_result, item.dataset_id))
     return tuple(results)
 
 
@@ -250,12 +192,11 @@ def _run_automatic_joint_refinement(
     consensus_joint_vector: Callable,
     joint_fit_request: Callable,
     run_joint_fit: Callable,
-    analysis_request: Callable,
-    run_analysis: Callable,
     assess_automatic_quality: Callable,
     analyze_joint_searches: Callable,
 ) -> tuple[
     object,
+    tuple[FitSearchResult, ...],
     tuple[FitResult, ...],
     tuple[FitResult, ...],
     tuple[object, ...],
@@ -272,26 +213,62 @@ def _run_automatic_joint_refinement(
         progress=progress,
         checkpoint=checkpoint,
     )
-    joint_results = analyze_joint_searches(
+    return (
         problem,
         searches,
-        tuple(item.updated_dataset.parameter_priors for item in prepared),
-        cancelled=cancelled,
-        progress=progress,
+        *_assess_automatic_joint_refinement(
+            prepared,
+            problem,
+            searches,
+            cancelled=cancelled,
+            progress=progress,
+            assess_automatic_quality=assess_automatic_quality,
+            analyze_joint_searches=analyze_joint_searches,
+        ),
     )
-    local_results = _local_quality_results(
-        prepared,
-        searches,
-        joint_results,
-        analysis_request,
-        run_analysis,
-        cancelled,
-        progress,
+
+
+def _requested_joint_profiles(problem, decisions) -> tuple[str, ...]:
+    """Map blocking roughness checks and advisory footprint requests to their actual joint owners."""
+    requested = {
+        (dataset_id, name)
+        for dataset_id, decision in zip(problem.dataset_ids, decisions, strict=True)
+        for name in decision.profile_names
+        if name == "instrument.footprint_spill_angle_deg" or (not decision.passed and name.endswith("roughness_a"))
+    }
+    return tuple(
+        variable.name
+        for variable in problem.global_variables
+        if any((member.dataset_id, member.parameter_name) in requested for member in variable.members)
     )
+
+
+def _assess_automatic_joint_refinement(
+    prepared,
+    problem,
+    searches,
+    *,
+    cancelled,
+    progress,
+    assess_automatic_quality,
+    analyze_joint_searches,
+):
+    priors = tuple(item.updated_dataset.parameter_priors for item in prepared)
+    analysis_options = {"cancelled": cancelled, "progress": progress}
+    joint_results = analyze_joint_searches(problem, searches, priors, **analysis_options)
+    local_results = _local_quality_results(prepared, joint_results)
     decisions = tuple(
         assess_automatic_quality(item.problem, result) for item, result in zip(prepared, local_results, strict=True)
     )
-    return problem, joint_results, local_results, decisions
+    names = _requested_joint_profiles(problem, decisions)
+    if not names:
+        return joint_results, local_results, decisions
+    joint_results = analyze_joint_searches(problem, searches, priors, profile_names=names, **analysis_options)
+    local_results = _local_quality_results(prepared, joint_results)
+    decisions = tuple(
+        assess_automatic_quality(item.problem, result) for item, result in zip(prepared, local_results, strict=True)
+    )
+    return joint_results, local_results, decisions
 
 
 def _joint_result_conflicts(
@@ -346,26 +323,59 @@ def _material_name_by_path(
 
 
 def _accepted_material_values(
-    prepared: tuple[PreparedDatasetFit, ...],
-    results: tuple[FitResult, ...],
+    results: tuple[AutomaticPreparedResult, ...],
     material_rules: tuple[SharingRule, ...],
 ) -> dict[tuple[str, str], float]:
-    results_by_id = {item.dataset_id: result for item, result in zip(prepared, results, strict=True)}
-    paths_by_id = {item.dataset_id: _material_name_by_path(item) for item in prepared}
+    donors = {result.prepared.dataset_id: result for result in results if _qualified_material_donor(result)}
     values = {}
     for rule in material_rules:
+        if any(member.dataset_id not in donors for member in rule.members):
+            continue
         member = rule.members[0]
-        result = results_by_id[member.dataset_id]
-        if search_terminated_early(result.skipped_stages):
-            continue
-        best = result.best_candidate
-        if best is None or not best.valid:
-            continue
-        parameter = next(value for value in best.parameters if value.name == member.parameter_name)
+        donor = donors[member.dataset_id]
+        parameter = next(
+            value for value in donor.fit_result.best_candidate.parameters if value.name == member.parameter_name
+        )
         path, family = member.parameter_name.rsplit(".", 1)
-        material_name = paths_by_id[member.dataset_id][path]
+        material_name = _material_name_by_path(donor.prepared)[path]
         values[(material_name, family)] = parameter.value
     return values
+
+
+def _qualified_material_donor(donor: AutomaticPreparedResult) -> bool:
+    result = donor.fit_result
+    best = result.best_candidate
+    return donor.passed and best is not None and best.valid and not search_terminated_early(result.skipped_stages)
+
+
+def _compatible_material_lock(
+    definition: ParameterDefinition, setting: ParameterSetting | None, value: float
+) -> ParameterSetting | None:
+    if definition.constrained or not definition.lower <= value <= definition.upper:
+        return None
+    if setting is None:
+        return ParameterSetting(definition.name, value, definition.lower, definition.upper, ParameterFreedom.FIXED)
+    if setting.freedom is not ParameterFreedom.FREE or not setting.lower <= value <= setting.upper:
+        return None
+    return replace(setting, initial=value, freedom=ParameterFreedom.FIXED)
+
+
+def _isolated_material_locks(
+    prepared: PreparedDatasetFit, material_values: dict[tuple[str, str], float]
+) -> dict[str, ParameterSetting]:
+    definitions = {definition.name: definition for definition in prepared.problem.parameter_definitions}
+    declared = {setting.name: setting for setting in prepared.updated_dataset.parameter_settings}
+    replacements = {}
+    for path, material in _automatic_material_occurrences(prepared):
+        for family in ("density_scale", "sld_real_a2", "sld_imag_a2"):
+            value = material_values.get((material.name, family))
+            name = f"{path}.{family}"
+            if value is None or name not in definitions:
+                continue
+            lock = _compatible_material_lock(definitions[name], declared.get(name), value)
+            if lock is not None:
+                replacements[name] = lock
+    return replacements
 
 
 def _locked_material_prepared(
@@ -380,22 +390,9 @@ def _locked_material_prepared(
         AutomaticRole.ISOLATED_RETRY,
         reason,
     )
-    definitions = {definition.name: definition for definition in isolated.problem.parameter_definitions}
-    replacements = {}
-    for path, material in _automatic_material_occurrences(isolated):
-        for family in ("density_scale", "sld_real_a2", "sld_imag_a2"):
-            key = (material.name, family)
-            name = f"{path}.{family}"
-            if key not in material_values or name not in definitions:
-                continue
-            definition = definitions[name]
-            replacements[name] = ParameterSetting(
-                name,
-                material_values[key],
-                definition.lower,
-                definition.upper,
-                freedom=ParameterFreedom.FIXED,
-            )
+    replacements = _isolated_material_locks(isolated, material_values)
+    if not replacements:
+        return replace(isolated, updated_dataset=replace(isolated.updated_dataset, checkpoint=None))
     return _recompiled_automatic_prepared(
         isolated,
         _merged_settings(isolated, replacements),
@@ -416,9 +413,11 @@ def _insufficient_joint_results(
         isolation_reasons,
         strict=True,
     ):
-        role = AutomaticRole.ISOLATED_RETRY if isolation_reason is not None else AutomaticRole.JOINT
+        role = AutomaticRole.ISOLATED_RETRY if isolation_reason is not None else AutomaticRole.SINGLE
         updated = _automatic_role_prepared(item, role, isolation_reason)
-        values.append(AutomaticPreparedResult(updated, prefit.fit_result, False, reason))
+        passed = prefit.passed and isolation_reason is None
+        result = replace(prefit.fit_result, warnings=(*prefit.fit_result.warnings, reason))
+        values.append(AutomaticPreparedResult(updated, result, passed, None if passed else reason))
     return tuple(values)
 
 

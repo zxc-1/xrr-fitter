@@ -61,7 +61,7 @@ def _has_layer_distinct_sld(rows) -> bool:
     return any(len({value for _name, value in row}) > 1 for row in rows if row)
 
 
-def test_direct_sld_real_is_free_but_absorption_starts_locked() -> None:
+def test_direct_sld_real_and_passive_absorption_are_free() -> None:
     definitions = parameter_definitions(
         prepared_data(),
         _unknown_structure(),
@@ -73,8 +73,8 @@ def test_direct_sld_real_is_free_but_absorption_starts_locked() -> None:
     assert (
         by_name["component.0.sld_real_a2"].lower,
         by_name["component.0.sld_real_a2"].upper,
-    ) == (-150e-6, 150e-6)
-    assert by_name["component.0.sld_imag_a2"].locked is True
+    ) == (0.0, 150e-6)
+    assert by_name["component.0.sld_imag_a2"].locked is False
 
 
 def test_direct_sld_density_is_locked_at_one_and_backing_is_compiled() -> None:
@@ -91,12 +91,12 @@ def test_direct_sld_density_is_locked_at_one_and_backing_is_compiled() -> None:
         assert definition.initial == definition.lower == definition.upper == 1.0
         assert definition.locked is True
     assert by_name["backing.sld_real_a2"].locked is False
-    assert by_name["backing.sld_imag_a2"].locked is True
+    assert by_name["backing.sld_imag_a2"].locked is False
 
 
 def test_direct_sld_rows_cover_layers_periodic_cells_and_backing_in_stable_order() -> None:
     structure = _all_direct_locations_structure()
-    anchors = tuple(value * 1e-6 for value in (-20.0, 0.0, 10.0, 20.0, 40.0, 80.0, 120.0))
+    anchors = tuple(value * 1e-6 for value in (0.0, 10.0, 20.0, 40.0, 80.0, 120.0))
     candidates = tuple(sorted({*anchors, 33e-6}))
 
     rows = direct_sld_start_rows(structure, candidates)
@@ -117,11 +117,11 @@ def test_critical_sld_candidates_include_sorted_bounded_anchors() -> None:
         prepared_data(size=96),
         _all_direct_locations_structure(),
     )
-    anchors = {value * 1e-6 for value in (-20.0, 0.0, 10.0, 20.0, 40.0, 80.0, 120.0)}
+    anchors = {value * 1e-6 for value in (0.0, 10.0, 20.0, 40.0, 80.0, 120.0)}
 
     assert candidates == tuple(sorted(set(candidates)))
     assert anchors <= set(candidates)
-    assert all(-150e-6 <= value <= 150e-6 for value in candidates)
+    assert all(0.0 <= value <= 150e-6 for value in candidates)
 
 
 def test_direct_sld_candidate_rows_are_seed_independent_and_layer_distinct() -> None:

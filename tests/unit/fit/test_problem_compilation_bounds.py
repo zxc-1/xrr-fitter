@@ -64,8 +64,9 @@ def test_footprint_parameter_bounds_and_locking() -> None:
     assert "instrument.footprint_spill_angle_deg" not in {coordinate.name for coordinate in disabled.variables}
 
 
-def test_fit_footprint_bound_stays_inside_physical_angle_domain(monkeypatch) -> None:
-    monkeypatch.setattr("xrr_fitter.fit.parameters._footprint_upper_deg", lambda _data: 120.0)
+@pytest.mark.parametrize("edge", (1e-4, 0.01, 0.1))
+def test_fit_footprint_domain_does_not_use_an_optical_edge(monkeypatch, edge) -> None:
+    monkeypatch.setattr("xrr_fitter.fit.initialization.critical_edge_candidates", lambda *_args: (edge,))
 
     problem = _problem(instrument=InstrumentSpec(footprint_mode="fit"))
     definition = next(
@@ -173,3 +174,41 @@ def test_unit_upper_bound_decodes_to_a_strictly_legal_roughness() -> None:
 
     film_thickness = values["component.0.thickness_a"]
     assert values["component.0.roughness_a"] < 0.49 * film_thickness
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    (
+        ({"relative_sigma": 0.004}, (0.004, 0.004, 0.004, True)),
+        ({"relative_sigma_bounds": (0.002, 0.008)}, (0.005, 0.002, 0.008, False)),
+        ({"relative_sigma": 0.004, "relative_sigma_bounds": (0.002, 0.008)}, (0.004, 0.002, 0.008, False)),
+    ),
+)
+def test_instrument_resolution_calibration_defines_the_compiled_domain(fields, expected):
+    problem = _problem(instrument=InstrumentSpec(**fields))
+    definition = next(item for item in problem.parameter_definitions if item.name == "instrument.relative_sigma")
+    assert (definition.initial, definition.lower, definition.upper, definition.locked) == expected
+
+
+@pytest.mark.parametrize("stage", ("B", "C", "D", "E"))
+def test_every_search_stage_respects_the_resolution_calibration(stage):
+    instrument = InstrumentSpec(relative_sigma=0.004, relative_sigma_bounds=(0.002, 0.008))
+    problem = _problem(instrument=instrument)
+    staged = compile_stage_problem(problem, stage, _initial_values(problem))
+    definition = next(item for item in staged.parameter_definitions if item.name == "instrument.relative_sigma")
+    assert 0.002 <= definition.lower <= definition.initial <= definition.upper <= 0.008
+
+
+@pytest.mark.parametrize(
+    "setting",
+    (
+        ParameterSetting("instrument.relative_sigma", 0.004, 0.0, 0.1),
+        ParameterSetting("instrument.relative_sigma", 0.02, 0.02, 0.02, freedom=ParameterFreedom.FIXED),
+    ),
+)
+def test_parameter_settings_cannot_silently_expand_calibrated_resolution(setting):
+    with pytest.raises(ValueError, match="calibrated relative_sigma"):
+        _problem(
+            instrument=InstrumentSpec(relative_sigma=0.004, relative_sigma_bounds=(0.002, 0.008)),
+            settings=(setting,),
+        )

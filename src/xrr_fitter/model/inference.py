@@ -46,6 +46,18 @@ def _covariance_matrix(value: object, dimension: int) -> np.ndarray:
     return matrix
 
 
+def _subspace_covariance(value, names, unknown):
+    matrix = np.array(value, dtype=float, copy=True)
+    if matrix.shape != (len(names), len(names)):
+        raise ValueError("covariance matrix must match names")
+    keep = np.array([name not in unknown for name in names], dtype=bool)
+    _covariance_matrix(matrix[np.ix_(keep, keep)], int(np.count_nonzero(keep)))
+    if not np.all(np.isnan(matrix[~keep])) or not np.all(np.isnan(matrix[:, ~keep])):
+        raise ValueError("unidentifiable covariance rows and columns must be explicitly unavailable")
+    matrix.setflags(write=False)
+    return matrix
+
+
 @dataclass(frozen=True, slots=True)
 class CovarianceEvidence:
     """Physical covariance, or an explicit reason no full matrix is estimable."""
@@ -72,9 +84,9 @@ class CovarianceEvidence:
         if self.matrix is None:
             _nonempty(self.unavailable_reason, "unavailable covariance reason")
         else:
-            if self.unavailable_reason is not None or self.rank != len(names) or unknown:
-                raise ValueError("available covariance requires full rank and no unavailable evidence")
-            object.__setattr__(self, "matrix", _covariance_matrix(self.matrix, len(names)))
+            if self.unavailable_reason is not None or self.rank != len(names) - len(unknown):
+                raise ValueError("available covariance requires full rank in its identifiable subspace")
+            object.__setattr__(self, "matrix", _subspace_covariance(self.matrix, names, unknown))
 
     def __reduce__(self) -> tuple[object, tuple[object, ...]]:
         return type(self), tuple(getattr(self, field.name) for field in fields(self))

@@ -25,7 +25,6 @@ from xrr_fitter.model.parameters import (
     ConstraintRule,
     ParameterCoordinate,
     ParameterDefinition,
-    ParameterFreedom,
     ParameterReference,
     ParameterSetting,
     _iter_references,
@@ -354,31 +353,57 @@ def recompile_resampled_problem(problem: FitEvaluationContext, data: PreparedDat
     )
 
 
+def with_parameter_freedom(
+    problem: FitEvaluationContext,
+    names: tuple[str, ...],
+    values: dict[str, float],
+    *,
+    locked: bool,
+) -> FitEvaluationContext:
+    """Switch fitted axes without reinterpreting compiled bounds as user edits."""
+    selected = frozenset(names)
+    known = {definition.name for definition in problem.parameter_definitions if not definition.constrained}
+    if not selected <= known:
+        raise ValueError("freedom changes require known, unconstrained parameters")
+    definitions = tuple(
+        replace(definition, initial=values[definition.name], locked=locked)
+        if definition.name in selected
+        else definition
+        for definition in problem.parameter_definitions
+    )
+    return _with_compiled_definitions(problem, definitions)
+
+
+def _with_compiled_definitions(
+    problem: FitEvaluationContext,
+    definitions: tuple[ParameterDefinition, ...],
+) -> FitEvaluationContext:
+    validate_compiled_definitions(definitions)
+    validate_instrument_modes(definitions, problem.instrument)
+    validate_transition_modes(definitions, problem.structure)
+    validate_gradient_modes(definitions, problem.structure)
+    return replace(problem, parameter_definitions=definitions, variables=_variables(definitions))
+
+
 def compile_stage_problem(
     problem: FitEvaluationContext,
     stage: str,
     current_values: dict[str, float],
 ) -> FitEvaluationContext:
     settings = stage_parameter_settings(problem.parameter_definitions, stage, current_values)
-    compiled = compile_fit_problem(
-        problem.data,
-        problem.structure,
-        problem.instrument,
-        problem.config,
-        settings,
-        problem.constraint_rules,
+    # Settings here describe a subproblem of an already compiled domain. Sending
+    # them through the user-edit compiler would expand generated drift bounds.
+    definitions = tuple(
+        replace(
+            definition,
+            initial=setting.initial,
+            lower=setting.lower,
+            upper=setting.upper,
+            locked=setting.locked,
+        )
+        for definition, setting in zip(problem.parameter_definitions, settings, strict=True)
     )
-    return replace(
-        compiled,
-        region_labels=problem.region_labels,
-        weights=problem.weights,
-        scale_prior_center=problem.scale_prior_center,
-        scale_prior_tau_decades=problem.scale_prior_tau_decades,
-        scale_prior_reason=problem.scale_prior_reason,
-        warnings=problem.warnings,
-        objective_point_count=problem.objective_point_count,
-        sampling_multipliers=problem.sampling_multipliers,
-    )
+    return _with_compiled_definitions(problem, definitions)
 
 
 def compile_fixed_parameter_problem(
@@ -394,34 +419,10 @@ def compile_fixed_parameter_problem(
         raise ValueError(f"cannot fix constrained parameter: {parameter_name}")
     if selected.locked:
         raise ValueError(f"parameter is already locked: {parameter_name}")
-    settings = tuple(
-        ParameterSetting(
-            definition.name,
-            value if definition.name == parameter_name else definition.initial,
-            value if definition.name == parameter_name else definition.lower,
-            value if definition.name == parameter_name else definition.upper,
-            freedom=ParameterFreedom.FIXED
-            if definition.name == parameter_name
-            else ParameterFreedom.from_locked(definition.locked),
-        )
+    fixed = tuple(
+        replace(definition, initial=value, lower=value, upper=value, locked=True)
+        if definition.name == parameter_name
+        else definition
         for definition in problem.parameter_definitions
     )
-    compiled = compile_fit_problem(
-        problem.data,
-        problem.structure,
-        problem.instrument,
-        problem.config,
-        settings,
-        problem.constraint_rules,
-    )
-    return replace(
-        compiled,
-        region_labels=problem.region_labels,
-        weights=problem.weights,
-        scale_prior_center=problem.scale_prior_center,
-        scale_prior_tau_decades=problem.scale_prior_tau_decades,
-        scale_prior_reason=problem.scale_prior_reason,
-        warnings=problem.warnings,
-        objective_point_count=problem.objective_point_count,
-        sampling_multipliers=problem.sampling_multipliers,
-    )
+    return _with_compiled_definitions(problem, fixed)

@@ -32,6 +32,11 @@ def layer_kz(qz_a_inv: np.ndarray, sld_a2: np.ndarray) -> np.ndarray:
     sld = np.asarray(sld_a2, dtype=np.complex128)
     if sld.ndim != 1 or sld.size == 0 or np.any(~np.isfinite(sld.real)) or np.any(~np.isfinite(sld.imag)):
         raise ValueError("SLD must be a nonempty finite vector")
+    return _layer_wavevectors(qz, sld)
+
+
+def _layer_wavevectors(qz: np.ndarray, sld: np.ndarray) -> np.ndarray:
+    """Calculate finite wavevectors from validated query and medium arrays."""
     relative = (sld - sld[0]).copy()
     relative.imag[relative.imag == 0.0] = BRANCH_EPSILON_A2
     with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
@@ -67,6 +72,11 @@ def fresnel_interfaces(kz: np.ndarray, roughness_a: np.ndarray) -> np.ndarray:
     """Return exact Nevot-Croce corrected Fresnel amplitudes."""
     wavevectors = _validated_wavevectors(kz)
     roughness = _validated_roughness(roughness_a, wavevectors.shape[1])
+    return _fresnel_amplitudes(wavevectors, roughness)
+
+
+def _fresnel_amplitudes(wavevectors: np.ndarray, roughness: np.ndarray) -> np.ndarray:
+    """Retain arithmetic failure checks without repeating input validation."""
     upper = wavevectors[:, :-1]
     lower = wavevectors[:, 1:]
     with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
@@ -81,8 +91,9 @@ def fresnel_interfaces(kz: np.ndarray, roughness_a: np.ndarray) -> np.ndarray:
 
 
 def _standard_reflectivity(qz: np.ndarray, stack: SlabStack) -> np.ndarray:
-    kz = layer_kz(qz, stack.sld_a2)
-    reflection = fresnel_interfaces(kz, stack.roughness_a)
+    # The entry point owns q validation and SlabStack owns its immutable arrays.
+    kz = _layer_wavevectors(qz.ravel(), stack.sld_a2)
+    reflection = _fresnel_amplitudes(kz, stack.roughness_a)
     amplitude = reflection[:, -1]
     for interface in range(reflection.shape[1] - 2, -1, -1):
         lower = interface + 1
@@ -94,11 +105,18 @@ def _standard_reflectivity(qz: np.ndarray, stack: SlabStack) -> np.ndarray:
     return (np.abs(amplitude) ** 2).reshape(qz.shape)
 
 
-def normalize_mobius(matrix: np.ndarray) -> np.ndarray:
-    scale = np.max(np.abs(matrix), axis=(1, 2))
+def mobius_inverse_scale(matrix: np.ndarray) -> np.ndarray:
+    """Compute one real multiplier per 2x2 transform, shared by all its derivatives."""
+    upper = np.maximum(np.abs(matrix[:, 0, 0]), np.abs(matrix[:, 0, 1]))
+    lower = np.maximum(np.abs(matrix[:, 1, 0]), np.abs(matrix[:, 1, 1]))
+    scale = np.maximum(upper, lower)
     if np.any(~np.isfinite(scale)) or np.any(scale == 0.0):
         raise FloatingPointError("invalid periodic Parratt transform: nonfinite matrix")
-    return matrix / scale[:, None, None]
+    return np.reciprocal(scale)
+
+
+def normalize_mobius(matrix: np.ndarray) -> np.ndarray:
+    return matrix * mobius_inverse_scale(matrix)[:, None, None]
 
 
 def _compose_mobius(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -133,25 +151,39 @@ class _PeriodicOptics:
     qz: np.ndarray
     stack: SlabStack
     flat_qz: np.ndarray = field(init=False)
-    kz_cache: dict[int, np.ndarray] = field(default_factory=dict)
-    interface_cache: dict[int, np.ndarray] = field(default_factory=dict)
+    kz_cache: dict[complex, np.ndarray] = field(default_factory=dict)
+    interface_cache: dict[tuple[complex, complex, float], np.ndarray] = field(default_factory=dict)
+    phase_cache: dict[tuple[complex, float], np.ndarray] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.flat_qz = self.qz.ravel()
 
     def kz_at(self, medium: int) -> np.ndarray:
-        cached = self.kz_cache.get(medium)
+        key = complex(self.stack.sld_a2[medium])
+        cached = self.kz_cache.get(key)
         if cached is not None:
             return cached
         relative = complex(self.stack.sld_a2[medium] - self.stack.sld_a2[0])
         if relative.imag == 0.0:
             relative = complex(relative.real, BRANCH_EPSILON_A2)
         kz = select_decaying_branch(np.sqrt(((self.flat_qz / 2.0) ** 2 - 4.0 * np.pi * relative).astype(np.complex128)))
-        self.kz_cache[medium] = kz
+        self.kz_cache[key] = kz
         return kz
 
+    def phase_at(self, medium: int) -> np.ndarray:
+        thickness = self.stack.thickness_a[medium]
+        key = (complex(self.stack.sld_a2[medium]), float(thickness))
+        if key not in self.phase_cache:
+            self.phase_cache[key] = np.exp(-2j * self.kz_at(medium) * thickness)
+        return self.phase_cache[key]
+
     def interface_at(self, interface: int) -> np.ndarray:
-        cached = self.interface_cache.get(interface)
+        key = (
+            complex(self.stack.sld_a2[interface]),
+            complex(self.stack.sld_a2[interface + 1]),
+            float(self.stack.roughness_a[interface]),
+        )
+        cached = self.interface_cache.get(key)
         if cached is not None:
             return cached
         upper = self.kz_at(interface)
@@ -161,13 +193,13 @@ class _PeriodicOptics:
             raise FloatingPointError("zero Fresnel denominator")
         reflection = (upper - lower) / denominator
         reflection *= np.exp(-2.0 * upper * lower * self.stack.roughness_a[interface] ** 2)
-        self.interface_cache[interface] = reflection
+        self.interface_cache[key] = reflection
         return reflection
 
 
 def _layer_transform(optics: _PeriodicOptics, medium: int) -> np.ndarray:
     reflection = optics.interface_at(medium - 1)
-    phase = np.exp(-2j * optics.kz_at(medium) * optics.stack.thickness_a[medium])
+    phase = optics.phase_at(medium)
     matrix = np.empty((optics.flat_qz.size, 2, 2), dtype=np.complex128)
     matrix[:, 0, 0] = phase
     matrix[:, 0, 1] = reflection
@@ -193,7 +225,7 @@ def _apply_transform(matrix: np.ndarray, amplitude: np.ndarray) -> np.ndarray:
 
 def _apply_layer(optics: _PeriodicOptics, amplitude: np.ndarray, medium: int) -> np.ndarray:
     reflection = optics.interface_at(medium - 1)
-    propagated = amplitude * np.exp(-2j * optics.kz_at(medium) * optics.stack.thickness_a[medium])
+    propagated = amplitude * optics.phase_at(medium)
     denominator = 1.0 + reflection * propagated
     if np.any(denominator == 0.0):
         raise FloatingPointError("zero periodic Parratt denominator")

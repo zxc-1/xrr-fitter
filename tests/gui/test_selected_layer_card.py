@@ -405,7 +405,7 @@ def test_the_material_field_offers_the_formulas_the_app_knows_a_density_for(qtbo
     """设计稿这一格右端是一枚 ``▾``：常见材料点一下就有，不用记怎么拼。
 
     ``services/materials.py`` 里那张初始密度表是这个应用唯一「认得」的化学式集合——填表
-    以外的化学式一样能算，但这五个是它能立刻给出体密度的。把它们摆在框里，比让读者
+    以外的化学式一样能算，表内材料能立刻给出体密度。把它们摆在框里，比让读者
     先去别处查一遍再手打回来省一次往返。
     """
     from xrr_fitter.gui.structure.selection import KNOWN_FORMULAS
@@ -418,7 +418,7 @@ def test_the_material_field_offers_the_formulas_the_app_knows_a_density_for(qtbo
     menu = button.menu()
     assert menu is not None
     assert tuple(action.text() for action in menu.actions()) == KNOWN_FORMULAS
-    assert KNOWN_FORMULAS == ("Si", "SiO2", "Si3N4", "TaN", "Zr")
+    assert KNOWN_FORMULAS == tuple(api.INITIAL_DENSITIES_G_CM3)
 
     next(action for action in menu.actions() if action.text() == "Si3N4").trigger()
 

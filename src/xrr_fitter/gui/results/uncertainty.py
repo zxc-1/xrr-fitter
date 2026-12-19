@@ -53,6 +53,7 @@ CLASSIFICATION_LABELS = {
     "bootstrap_failure_rate": "Bootstrap 失败率超过阈值",
     "boundary_hit": "参数触及边界",
     "distinct_equivalent_clusters": "存在相互分离的近等价候选簇",
+    "gauss_hermite_unconverged": "Gauss-Hermite 积分未收敛",
     "insufficient_cluster_support": "最佳聚类支持不足",
     "invalid_candidate_evidence": "候选证据无效",
     "missing_candidate_clusters": "缺少候选聚类证据",
@@ -63,6 +64,7 @@ CLASSIFICATION_LABELS = {
     "profile_path_merge_failed": "profile 路径合并失败",
     "strong_correlation": "参数强相关",
     "systematic_residual": "检出系统性残差",
+    "residual_autocorrelation": "检出残差自相关",
     "two_seed_cluster_support": "最佳聚类仅有两个种子支持",
     "covariance_unavailable": "协方差不可用",
     "residual_diagnostics_not_executed": "残差诊断未执行",
@@ -70,6 +72,8 @@ CLASSIFICATION_LABELS = {
 
 # ``FitResult.from_incomplete_search`` 拼的那句证据是英文句子而不是码，前缀固定，阶段列在后面。
 INCOMPLETE_SEARCH_PREFIX = "incomplete search: skipped stages "
+# 阻断置信度的物理诊断以「前缀:诊断码」报出，诊断码按下面的诊断表翻译。
+PHYSICAL_DIAGNOSTIC_PREFIX = "physical_diagnostic:"
 
 DIAGNOSTIC_LABELS = {
     "gauss_hermite_unconverged": "Gauss-Hermite 积分未收敛",
@@ -78,18 +82,6 @@ DIAGNOSTIC_LABELS = {
     "surface_thin_layer_residual": "疑似表面薄层残差",
     "suspected_diffuse_background": "疑似漫散射背景",
     "suspected_unmodeled_footprint": "疑似未建模的足迹效应",
-}
-
-# Stage warnings arrive as stable machine codes, unlike the prose some stages
-# already emit. Rendering the code alone left a Chinese surface showing raw
-# identifiers, so a known code gains an explanation while keeping the code for
-# users matching against logs.
-FIT_WARNING_LABELS = {
-    "fringe_count_screen_disabled": "条纹计数筛选已关闭",
-    "stage_a_all_candidates_rejected": "阶段 A 的候选解全部被剔除",
-    "stage_a_fringe_candidate_rejected": "部分候选解因条纹特征不符被剔除",
-    "stage_a_invalid_candidate_evaluation": "部分候选解的评估结果无效",
-    "stage_a_physical_candidate_rejected": "候选解因不满足物理约束被剔除",
 }
 
 LENGTH_SUFFIXES = (
@@ -312,6 +304,9 @@ def classification_label(code: str) -> str:
     if code.startswith(INCOMPLETE_SEARCH_PREFIX):
         stages = code.removeprefix(INCOMPLETE_SEARCH_PREFIX).split(", ")
         return f"搜索未完成：跳过了阶段 {'、'.join(stages)}"
+    if code.startswith(PHYSICAL_DIAGNOSTIC_PREFIX):
+        diagnostic = code.removeprefix(PHYSICAL_DIAGNOSTIC_PREFIX)
+        return f"物理诊断：{DIAGNOSTIC_LABELS.get(diagnostic, diagnostic)}"
     return CLASSIFICATION_LABELS.get(code, code)
 
 
@@ -352,20 +347,8 @@ def _owned_warning(owner: str | None, text: str) -> str:
     return text if owner is None else f"{owner}: {text}"
 
 
-def _fit_warning_text(warning: object) -> str:
-    """Explain a known stage warning code, passing anything else through.
-
-    Some stages already emit Chinese prose, so only exact code matches are
-    translated; an unrecognised value is never reworded, because losing an
-    unmapped warning would hide evidence the user needs.
-    """
-    text = str(warning)
-    label = FIT_WARNING_LABELS.get(text)
-    return text if label is None else f"{label}（{text}）"
-
-
 def _warning_lines(result: object) -> tuple[str, ...]:
-    lines = [_fit_warning_text(warning) for warning in result.warnings]
+    lines = list(result.warning_messages)
     for candidate in result.candidates:
         lines.extend(
             _owned_warning(candidate.candidate_id, _diagnostic_text(diagnostic)) for diagnostic in candidate.diagnostics

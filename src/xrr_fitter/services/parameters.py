@@ -357,14 +357,14 @@ def _soft_range_prior(
     setting: ParameterSetting,
     definition: ParameterDefinition,
 ) -> ParameterPrior:
-    """Turn a 「仅范围」 interval into the prior that actually enforces it.
+    """Turn a prior-range interval into an MCMC-only soft prior.
 
     The interval is clamped to the declaration because priors are truncated to a
     definition's bounds; an interval reaching past the box would lose its penalty
     region on that side and read as flat. ``std`` is a tenth of the interval, so
     drifting out by 10% of the width costs ``-0.5`` in log-prior (a nudge) while a
-    full width out costs ``-50`` (refused in practice but never a hard wall) — that
-    graded edge is the whole difference between 「仅范围」 and 「固定」.
+    full width out costs ``-50``. Deterministic fitting remains prior-free;
+    a FREE setting's bounds provide the hard fitting interval.
     """
     low = max(setting.lower, definition.lower)
     high = min(setting.upper, definition.upper)

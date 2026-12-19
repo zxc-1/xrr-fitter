@@ -159,7 +159,8 @@ def test_angle_offset_candidates_keep_import_center_when_edges_hit_bound() -> No
         np.random.default_rng(5),
     )
 
-    assert -0.1 in initial.angle_offsets_deg
+    assert min(initial.angle_offsets_deg) == np.nextafter(-float(theta[0]), np.inf)
+    assert np.all(theta[0] + np.asarray(initial.angle_offsets_deg) > 0.0)
     assert import_offset in initial.angle_offsets_deg
 
 

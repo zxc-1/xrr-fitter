@@ -308,6 +308,35 @@ def values_and_jacobians(
     return values, value_jacobians
 
 
+def constraint_slack_system(
+    problem: FitEvaluationContext,
+    unit_vector: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return normalized local constraint slacks and analytic unit tangents.
+
+    Keep declared and geometry-dependent upper bounds separately so a tie
+    retains both inequalities. Constant targets have zero tangent unless a
+    moving roughness cap restricts their support.
+    """
+    targets = tuple(d for d in problem.parameter_definitions if d.constrained)
+    if not targets:
+        return np.empty(0), np.empty((0, len(problem.variables)))
+    values, jacobians = values_and_jacobians(problem, unit_vector)
+    dynamic = _roughness_dynamic_upper_jacobians(problem, values, jacobians)
+    rows = []
+    for definition in targets:
+        name = definition.name
+        value, tangent = values[name], jacobians[name]
+        scale = max(abs(definition.lower), abs(definition.upper), abs(value), np.finfo(float).tiny)
+        rows.append(((value - definition.lower) / scale, tangent / scale))
+        rows.append(((definition.upper - value) / scale, -tangent / scale))
+        if definition.transform == "roughness_fraction":
+            upper, upper_tangent = dynamic[name]
+            rows.append(((upper - value) / scale, (upper_tangent - tangent) / scale))
+    slacks, tangents = zip(*rows, strict=True)
+    return np.asarray(slacks), np.asarray(tangents)
+
+
 def values_by_name(
     problem: FitEvaluationContext,
     unit_vector: np.ndarray,
@@ -359,6 +388,26 @@ def roughness_dynamic_uppers(
         target_names=geometry_constraint_targets(problem),
     )
     return _roughness_dynamic_uppers(problem, values)
+
+
+def roughness_domain_uppers(problem: FitEvaluationContext) -> dict[str, float]:
+    """Return the largest roughness any admissible geometry can represent.
+
+    Every cap is 49 percent of the thinnest neighbouring slab, so it grows with
+    each declared thickness. Free thicknesses at their declared upper bounds,
+    locked ones at their values, therefore bound the cap of every geometry the
+    problem admits; a roughness above this limit has no representable model.
+    """
+    values = _declared_values(problem)
+    values.update(
+        {
+            definition.name: definition.upper
+            for definition in problem.parameter_definitions
+            if definition.name.endswith(".thickness_a") and not definition.locked
+        }
+    )
+    uppers = {definition.name: definition.upper for definition in problem.parameter_definitions}
+    return {name: min(cap, uppers[name]) for name, cap in _roughness_dynamic_uppers(problem, values).items()}
 
 
 def _physical_parameter_pair(

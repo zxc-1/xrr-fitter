@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from xrr_fitter.model.slab_stack import PeriodicSpan, SlabStack
-from xrr_fitter.physics.parratt import BRANCH_EPSILON_A2, parratt_reflectivity
+from xrr_fitter.physics.parratt import BRANCH_EPSILON_A2, mobius_inverse_scale, parratt_reflectivity
 from xrr_fitter.physics.resolution import (
     MAX_QUERY_VALUES,
     RULES,
@@ -152,11 +152,9 @@ def _standard_jacobian(stack: SlabStack, inputs: _Inputs) -> tuple[np.ndarray, n
 
 
 def _normalize(matrix: np.ndarray, tangent: np.ndarray) -> ComplexTangent:
-    scale = np.max(np.abs(matrix), axis=(1, 2))
-    if np.any(~np.isfinite(scale)) or np.any(scale == 0.0):
-        raise FloatingPointError("invalid periodic Parratt transform")
+    inverse = mobius_inverse_scale(matrix)[:, None, None]
     # A common scalar does not change the represented Mobius map or its tangent.
-    return matrix / scale[:, None, None], tangent / scale[:, None, None, None]
+    return matrix * inverse, tangent * inverse[..., None]
 
 
 def _compose(
@@ -167,21 +165,34 @@ def _compose(
     for row in range(2):
         for column in range(2):
             matrix[:, row, column] = left[:, row, 0] * right[:, 0, column] + left[:, row, 1] * right[:, 1, column]
-    tangent = np.einsum(
-        "qijp,qjk->qikp",
-        left_tangent,
-        right,
-        optimize=True,
-    ) + np.einsum(
-        "qij,qjkp->qikp",
-        left,
-        right_tangent,
-        optimize=True,
-    )
+    queries, _, _, count = right_tangent.shape
+    # For each left row, R.T @ dL contracts the two inner terms for all
+    # parameter columns together. Keep the single-column rounding order
+    # and avoid dispatching an empty matrix product.
+    if count < 2:
+        tangent = np.einsum("qijp,qjk->qikp", left_tangent, right, optimize=True)
+    else:
+        tangent = np.swapaxes(right, 1, 2)[:, None] @ left_tangent
+    # Combine the last two axes for the right product. A contiguous layer
+    # derivative can be used directly, including a zero-length parameter axis.
+    tangent += (left @ right_tangent.reshape(queries, 2, 2 * count)).reshape(right_tangent.shape)
     return _normalize(matrix, tangent)
 
 
 def _power(matrix: np.ndarray, tangent: np.ndarray, exponent: int) -> ComplexTangent:
+    # The top interface and the backing can affect a stack without entering
+    # its repeating cell. Zero columns stay zero through every power.
+    if exponent > 1:
+        active = np.any(tangent, axis=(0, 1, 2))
+        if not np.all(active):
+            powered, columns = _binary_power(matrix, np.ascontiguousarray(tangent[..., active]), exponent)
+            expanded = np.zeros_like(tangent)
+            expanded[..., active] = columns
+            return powered, expanded
+    return _binary_power(matrix, tangent, exponent)
+
+
+def _binary_power(matrix: np.ndarray, tangent: np.ndarray, exponent: int) -> ComplexTangent:
     result: np.ndarray | None = None
     result_tangent: np.ndarray | None = None
     base, base_tangent = matrix, tangent
@@ -213,6 +224,7 @@ class _PeriodicTangents:
     qz_tangent: np.ndarray = field(init=False)
     kz_cache: dict[tuple[complex, bytes], ComplexTangent] = field(default_factory=dict)
     interface_cache: dict[tuple[object, ...], ComplexTangent] = field(default_factory=dict)
+    phase_cache: dict[tuple[object, ...], ComplexTangent] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.qz = self.inputs.qz.ravel()
@@ -286,12 +298,18 @@ class _PeriodicTangents:
         return reflection, tangent
 
     def phase_at(self, medium: int) -> ComplexTangent:
-        kz, kz_tangent = self.kz_at(medium)
         thickness = self.stack.thickness_a[medium]
+        derivative = self.inputs.thickness_jacobian[medium]
+        key = (self._kz_key(medium), float(thickness), derivative.tobytes())
+        cached = self.phase_cache.get(key)
+        if cached is not None:
+            return cached
+        kz, kz_tangent = self.kz_at(medium)
         exponent = -2j * kz * thickness
-        exponent_tangent = -2j * (kz_tangent * thickness + kz[:, None] * self.inputs.thickness_jacobian[medium])
+        exponent_tangent = -2j * (kz_tangent * thickness + kz[:, None] * derivative)
         phase = np.exp(exponent)
-        return phase, phase[:, None] * exponent_tangent
+        self.phase_cache[key] = phase, phase[:, None] * exponent_tangent
+        return self.phase_cache[key]
 
 
 def _layer_transform_tangent(optics: _PeriodicTangents, medium: int) -> ComplexTangent:

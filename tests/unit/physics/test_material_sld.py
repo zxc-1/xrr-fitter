@@ -38,10 +38,11 @@ def test_formula_material_reuses_parsed_formula_across_sld_calls(
         return original(formula)
 
     monkeypatch.setattr(materials_module.periodictable, "formula", counted)
-    clear_cache = getattr(materials_module, "_parsed_formula", None)
-    if clear_cache is not None:
-        clear_cache.cache_clear()
+    # The outer SLD cache may be warm from an earlier material or stack test.
+    materials_module._nominal_formula_sld.cache_clear()
+    materials_module._parsed_formula.cache_clear()
     material_sld(material, 1.0, 1.5406)
+    assert calls == ["Si"]
     material_sld(material, 0.73, 1.54439)
 
     assert calls == ["Si"]
@@ -93,3 +94,20 @@ def test_material_sld_rejects_finite_inputs_that_overflow_the_sld() -> None:
     for material in (direct, formula):
         with pytest.raises(ValueError, match="SLD.*finite"):
             material_sld(material, 1e308, 1.5406)
+
+
+def test_scattering_calculation_is_reused_across_density_changes(monkeypatch):
+    import xrr_fitter.physics.materials as materials
+
+    material = MaterialSpec("CuO", "CuO", 6.31)
+    original = materials.periodictable.xray_sld
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(materials.periodictable, "xray_sld", counted)
+    results = [material_sld(material, scale, 1.5406) for scale in (0.8, 0.9, 1.0)]
+    np.testing.assert_allclose(results, np.array([0.8, 0.9, 1.0]) * results[-1], rtol=1e-14)
+    assert len(calls) == 1

@@ -12,6 +12,7 @@ from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.fitting import FitConfig
 from xrr_fitter.model.instrument import InstrumentSpec
+from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
 from xrr_fitter.model.structure import MAX_EXPANDED_SLABS, GradientLayerSpec
 
 
@@ -112,6 +113,30 @@ def test_multiple_gradient_bounds_share_the_global_slab_budget() -> None:
     )
 
     assert total <= MAX_EXPANDED_SLABS
+
+
+@pytest.mark.parametrize("freedom", (ParameterFreedom.FREE, ParameterFreedom.FIXED))
+def test_roughness_domain_uppers_bound_the_cap_of_every_admissible_geometry(freedom) -> None:
+    """A native-oxide-like film below 30 Å caps both interfaces below their 50 Å declarations."""
+    thickness = ParameterSetting("component.0.thickness_a", 20.0, 7.0, 30.0, freedom=freedom)
+    problem = compile_fit_problem(
+        prepared_data(size=48),
+        simple_structure(),
+        InstrumentSpec(footprint_mode="none"),
+        replace(FitConfig.fast(master_seed=18), scale_prior_enabled=False),
+        (thickness,),
+    )
+    definitions = {definition.name: definition for definition in problem.parameter_definitions}
+    largest = 30.0 if freedom is ParameterFreedom.FREE else 20.0
+
+    domain = evaluation.roughness_domain_uppers(problem)
+
+    assert domain == dict.fromkeys(
+        ("component.0.roughness_a", "backing.roughness_a"), np.nextafter(0.49 * largest, 0.0)
+    )
+    for unit in np.random.default_rng(18).uniform(size=(16, len(problem.variables))):
+        caps = evaluation.roughness_dynamic_uppers(problem, unit)
+        assert all(min(caps[name], definitions[name].upper) <= domain[name] for name in domain)
 
 
 def test_gradient_roughness_uses_parent_thickness_limit_and_tangent() -> None:

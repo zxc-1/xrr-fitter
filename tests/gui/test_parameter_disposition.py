@@ -103,6 +103,17 @@ def test_the_setting_gear_wins_over_the_declaration(qtbot) -> None:
     assert widget.range_button.isEnabled()
 
 
+def test_range_prior_explains_its_mcmc_scope_and_hard_bound_alternative(qtbot) -> None:
+    widget = _row(qtbot)
+    widget.show_definition(_definition(), quantity="厚度 d", freedom=api.ParameterFreedom.RANGE_ONLY)
+
+    assert "先验" in widget.range_button.text()
+    assert "MCMC" in widget.range_button.toolTip()
+    assert "不限制自动拟合" in widget.range_button.toolTip()
+    assert "自由" in widget.range_button.toolTip()
+    assert "上下限" in widget.range_button.toolTip()
+
+
 def test_nothing_selected_leaves_the_row_disabled_and_silent(qtbot) -> None:
     """没有当前行时三档全灰、徽章全不占地方。
 

@@ -124,7 +124,7 @@ def test_coarse_grid_freezes_complete_data_prior_evidence() -> None:
 def test_current_project_declares_only_the_v2_algorithm() -> None:
     project = XrrProject.new((), master_seed=5)
     assert project.schema_version == 5
-    assert project.algorithm_version == "xrr-fit-v2-poisson-5"
+    assert project.algorithm_version == "xrr-fit-v2-poisson-21"
     assert project.fit_config.objective_version == "2"
 
 

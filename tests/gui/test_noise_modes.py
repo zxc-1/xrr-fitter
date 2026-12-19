@@ -87,7 +87,7 @@ def test_gui_mode_selection_roundtrips_the_config_and_user_mask(qtbot, tmp_path,
     loaded = api.load_project(path)
     assert loaded.fit_config == updated.fit_config
     assert loaded.schema_version == 5
-    assert loaded.algorithm_version == "xrr-fit-v2-poisson-5"
+    assert loaded.algorithm_version == "xrr-fit-v2-poisson-21"
     restored = _panel(qtbot, loaded)
     assert _selector(restored).currentData() == mode
 

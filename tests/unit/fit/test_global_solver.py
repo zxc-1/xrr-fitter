@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from tests.support.model_cases import prepared_data, simple_structure
 
+from xrr_fitter.evaluation import encode_physical_vector
 from xrr_fitter.fit.feature_grid import feature_grid_indices
 from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.fitting import FitConfig, SearchBudget
@@ -294,6 +295,56 @@ def test_stage_e_population_contains_centers_perturbations_and_lhs() -> None:
     assert np.all((first >= 0.0) & (first <= 1.0))
     assert all(any(np.array_equal(row, center) for row in first) for center in centers)
     assert first.shape[0] - (1 + 2) * len(centers) == 4
+
+
+def _stage_e_footprint_population(monkeypatch, center_count=1):
+    stages = import_module("xrr_fitter.fit.stages")
+    data = prepared_data(size=601, two_theta_deg=np.linspace(0.01, 6.0, 601))
+    settings = (ParameterSetting("instrument.footprint_spill_angle_deg", 0.2, 0.0, 90.0),)
+    problem = compile_fit_problem(data, simple_structure(), InstrumentSpec(), FitConfig.fast(1234), settings)
+    coarse_data = _api().downsample_prepared_data(data, np.linspace(0, 600, 31, dtype=int))
+    coarse = compile_fit_problem(coarse_data, problem.structure, problem.instrument, problem.config, settings)
+    center = encode_physical_vector(coarse, {})
+    index = next(
+        i for i, variable in enumerate(coarse.variables) if variable.name.endswith("footprint_spill_angle_deg")
+    )
+    centers = tuple(center.copy() for _ in range(center_count))
+    for position, value in enumerate(centers[1:], 1):
+        value[index] = position / center_count
+    setup = SimpleNamespace(coarse_problem=coarse, centers=centers, population_size=80)
+    captured = []
+
+    def capture(_problem, _start, **kwargs):
+        captured.append(kwargs["population"])
+        raise InterruptedError("population captured before any fit")
+
+    monkeypatch.setattr(stages, "solve_global", capture)
+    with pytest.raises(InterruptedError, match="population captured"):
+        stages._stage_e_seed(problem, setup, 0, 1234, None, None, None)
+    return captured[0], centers, index, data
+
+
+@pytest.mark.parametrize("center_count", (1, 3))
+def test_stage_e_footprint_proposals_cover_resolved_angles_without_narrowing_the_domain(monkeypatch, center_count):
+    population, centers, index, data = _stage_e_footprint_population(monkeypatch, center_count)
+    for position, center in enumerate(centers):
+        np.testing.assert_array_equal(population[3 * position], center)
+    spill = 90.0 * population[3 * center_count :, index]
+    scan_max = float(np.max(data.two_theta_deg) / 2.0)
+    assert np.count_nonzero(spill <= scan_max) > spill.size / 2
+    assert np.count_nonzero(spill > scan_max) > 0
+    spacing = float(np.median(np.diff(data.two_theta_deg)) / 2.0)
+    natural = np.log1p(spill / spacing) / np.log1p(90.0 / spacing)
+    np.testing.assert_array_equal(np.sort(np.floor(natural * spill.size)), np.arange(spill.size))
+
+
+def test_footprint_population_replays_other_axes_without_changing_their_draws(monkeypatch):
+    first, centers, index, _data = _stage_e_footprint_population(monkeypatch)
+    second, *_ = _stage_e_footprint_population(monkeypatch)
+    raw = _api().build_stage_e_population(centers, seed=1234, population_size=80)
+    np.testing.assert_array_equal(first, second)
+    np.testing.assert_array_equal(np.delete(first, index, axis=1), np.delete(raw, index, axis=1))
+    assert not first.flags.writeable
 
 
 def test_feature_grid_preserves_a_narrow_reflectivity_peak() -> None:

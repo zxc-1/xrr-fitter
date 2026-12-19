@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 from tests.gui.data_import_support import _panel, _write_curve, _write_headed_curve, api
+from tests.support.direct_beam_scans import zero_start_scan
 
 
 def test_import_dialog_requires_explicit_beam_choice(qtbot, tmp_path) -> None:
@@ -372,3 +373,90 @@ def test_folder_preview_lists_files_and_refreshes_recursion(qtbot, tmp_path) -> 
     assert dialog.preview_table.rowCount() == 2
     assert dialog.import_button().text() == "导入 2 个"
     assert dialog.preview_table.item(1, 0).text() == "second.XY"
+
+
+@pytest.mark.parametrize("mode", ("fixed", "bounded"))
+def test_import_dialog_records_declared_relative_resolution(qtbot, tmp_path, mode):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    dialog = ImportDialog((_write_curve(tmp_path / "sample.xy"),))
+    qtbot.addWidget(dialog)
+    dialog.select_beam_kind("monochromatic")
+    control = dialog.findChild(QComboBox, "relativeResolutionModeEditor")
+    assert control is not None
+    control.setCurrentIndex(control.findData(mode))
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionValueEditor").setValue(0.004)
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionLowerEditor").setValue(0.002)
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionUpperEditor").setValue(0.008)
+    value = dialog.instrument_spec()
+    assert value.relative_sigma == 0.004
+    assert value.relative_sigma_bounds == ((0.002, 0.008) if mode == "bounded" else None)
+
+
+def test_import_dialog_preserves_calibrated_saved_preset(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    instrument = api.InstrumentSpec(relative_sigma=0.004, relative_sigma_bounds=(0.002, 0.008))
+    preset = api.MeasurementPreset("measured", api.BeamSpec("monochromatic"), instrument)
+    dialog = ImportDialog((_write_curve(tmp_path / "sample.xy"),), preset=preset)
+    qtbot.addWidget(dialog)
+    value = dialog.findChild(QDoubleSpinBox, "relativeResolutionValueEditor")
+    assert value is not None
+    assert value.value() == 0.004
+    assert not value.isEnabled()
+    assert dialog.instrument_spec() == instrument
+
+
+def test_import_dialog_rejects_reversed_resolution_calibration(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    dialog = ImportDialog((_write_curve(tmp_path / "sample.xy"),))
+    qtbot.addWidget(dialog)
+    dialog.select_beam_kind("monochromatic")
+    mode = dialog.findChild(QComboBox, "relativeResolutionModeEditor")
+    assert mode is not None
+    mode.setCurrentIndex(mode.findData("bounded"))
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionLowerEditor").setValue(0.008)
+    dialog.findChild(QDoubleSpinBox, "relativeResolutionUpperEditor").setValue(0.002)
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert "relative_sigma" in dialog.validation_text()
+
+
+def test_import_preview_surfaces_near_zero_direct_beam_notice(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    source = tmp_path / "zero-start.xy"
+    source.write_text("\n".join(f"{index * 0.01} {1000 / (1 + index)}" for index in range(60)))
+    dialog = ImportDialog((source,))
+    qtbot.addWidget(dialog)
+    dialog.select_beam_kind("monochromatic")
+    status = dialog.preview_table.item(0, 4)
+    assert "直射束" in status.text()
+    assert "掩码" in status.toolTip()
+    assert dialog.import_button().isEnabled()
+
+
+def test_import_preview_states_the_direct_beam_points_it_leaves_out(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import PREVIEW_DIRECT_BEAM_MASKED, ImportDialog
+
+    angles, counts = zero_start_scan(direct_beam=True)
+    source = tmp_path / "zero-start.xy"
+    source.write_text("\n".join(f"{angle:.4f} {count:.0f}" for angle, count in zip(angles, counts, strict=True)))
+    dialog = ImportDialog((source,))
+    qtbot.addWidget(dialog)
+    dialog.select_beam_kind("monochromatic")
+    status = dialog.preview_table.item(0, 4)
+    assert status.text() == PREVIEW_DIRECT_BEAM_MASKED
+    assert "个点" in status.toolTip() and "恢复" in status.toolTip()
+    assert dialog.import_button().isEnabled()
+
+
+def test_import_preview_shows_the_inferred_named_columns(qtbot, tmp_path):
+    from xrr_fitter.gui.data.import_dialog import ImportDialog
+
+    source = tmp_path / "named.xy"
+    source.write_text("Omega 2Theta Intensity\n" + "\n".join(f"{i * 0.05} {i * 0.1} {1000 / i}" for i in range(1, 65)))
+    dialog = ImportDialog((source,))
+    qtbot.addWidget(dialog)
+    assert dialog.preview_table.item(0, 2).text().startswith("2 → 3")

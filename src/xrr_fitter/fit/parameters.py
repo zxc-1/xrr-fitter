@@ -7,11 +7,13 @@ from math import ceil, isfinite, nextafter
 
 import numpy as np
 
+from xrr_fitter.fit.angle_bounds import angle_offset_bounds
 from xrr_fitter.fit.background_bounds import background_upper
 from xrr_fitter.fit.derived_bounds import synchronize_derived_bounds as _synchronize_derived_bounds
 from xrr_fitter.fit.drift import drift_coefficients
 from xrr_fitter.fit.drift_bounds import drift_scale_bounds as _drift_scale_bounds
 from xrr_fitter.fit.gradient_bounds import component_slab_count as _component_slab_count
+from xrr_fitter.fit.resolution_calibration import relative_resolution_definition, validate_resolution_calibration
 from xrr_fitter.model.data import PreparedData
 from xrr_fitter.model.fitting import FitConfig
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -90,7 +92,7 @@ def _material_definitions(prefix: str, material: MaterialSpec) -> list[Parameter
             "Å⁻²",
             "material",
             material.sld_override_a2.real,
-            -150e-6,
+            0.0,
             150e-6,
             "linear",
             False,
@@ -104,8 +106,7 @@ def _material_definitions(prefix: str, material: MaterialSpec) -> list[Parameter
             0.0,
             20e-6,
             "linear",
-            True,
-            expert_only=True,
+            False,
         ),
     ]
 
@@ -389,26 +390,6 @@ def _component_definitions(
     return _gradient_definitions(prefix, component, bounds, slab_budget)
 
 
-def _footprint_upper_deg(data: PreparedData) -> float:
-    from xrr_fitter.fit.initialization import critical_edge_candidates
-
-    mask = data.fit_mask
-    edges = critical_edge_candidates(
-        data.qz_a_inv[mask],
-        data.intensity_normalized[mask],
-    )
-    if not edges:
-        return 1.0
-    argument = np.clip(
-        edges[0] * data.beam.effective_wavelength_a / (4.0 * np.pi),
-        -1.0,
-        1.0,
-    )
-    theta_c = float(np.rad2deg(np.arcsin(argument)))
-    estimate = 2.0 * theta_c if theta_c > 0.0 else 1.0
-    return float(np.clip(estimate, 0.0, 90.0))
-
-
 def _instrument_definitions(
     data: PreparedData,
     instrument: InstrumentSpec,
@@ -416,10 +397,10 @@ def _instrument_definitions(
     compiled_background_upper = background_upper(data, instrument)
     footprint_locked = instrument.footprint_mode != "fit"
     footprint_initial = instrument.footprint_spill_angle_deg
-    footprint_upper = (
-        footprint_initial if footprint_locked else min(90.0, max(footprint_initial, _footprint_upper_deg(data)))
-    )
+    # The spill angle is beam/sample geometry; an optical edge cannot bound it.
+    footprint_upper = footprint_initial if footprint_locked else 90.0
     q_resolution = instrument.resolution_domain == "q"
+    offset_lower, offset_upper = angle_offset_bounds(data)
     return (
         _definition(
             "instrument.angle_offset_deg",
@@ -427,8 +408,8 @@ def _instrument_definitions(
             "°",
             "instrument",
             data.import_angle_offset_deg,
-            -0.1,
-            0.1,
+            offset_lower,
+            offset_upper,
             "linear",
             False,
         ),
@@ -490,17 +471,7 @@ def _instrument_definitions(
             True,
             expert_only=True,
         ),
-        _definition(
-            "instrument.relative_sigma",
-            "相对分辨率 σq/q",
-            "",
-            "instrument",
-            0.0,
-            0.0,
-            0.1,
-            "linear",
-            not q_resolution,
-        ),
+        relative_resolution_definition(instrument),
         _definition(
             "instrument.footprint_spill_angle_deg",
             "足迹满斑角 θ_fp",
@@ -680,6 +651,7 @@ def validate_instrument_modes(
     instrument: InstrumentSpec,
 ) -> None:
     by_name = {definition.name: definition for definition in definitions}
+    validate_resolution_calibration(by_name, instrument)
     if instrument.resolution_domain == "theta":
         for name in ("instrument.relative_sigma", "instrument.absolute_sigma_a_inv"):
             _require_locked_value(

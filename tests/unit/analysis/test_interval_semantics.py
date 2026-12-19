@@ -9,9 +9,12 @@ import pytest
 from tests.unit.analysis.covariance_cases import scale_candidate, scale_problem
 
 from xrr_fitter.analysis.bootstrap import bootstrap_local
+from xrr_fitter.analysis.covariance import problem_covariance
+from xrr_fitter.analysis.profile_calibration import problem_profile_options
 from xrr_fitter.analysis.profiles import build_problem_profile, profile_covers_value
-from xrr_fitter.model.analysis import BootstrapResult
+from xrr_fitter.model.analysis import BootstrapResult, ResidualEvidence
 from xrr_fitter.model.fitting import FitConfig
+from xrr_fitter.model.instrument import PhysicsDiagnostic
 
 
 @pytest.mark.parametrize(
@@ -154,3 +157,45 @@ def test_low_count_poisson_requires_calibration_before_claiming_likelihood_cover
     assert profile.interval_kind == "loss_support"
     assert profile.confidence_level is None
     assert profile.unavailable_reason == "poisson_diagnostic_calibration_required"
+
+
+@pytest.mark.parametrize("mode", ["gaussian", "poisson"])
+def test_nevot_advisory_preserves_otherwise_calibrated_likelihood_profile(mode) -> None:
+    problem = scale_problem(mode)
+    candidate = scale_candidate(problem)
+    advisory = PhysicsDiagnostic("nevot_croce_applicability_exceeded", "rough interface")
+    residual = ResidualEvidence(None, True, False, False, problem.objective_point_count, (advisory,))
+    covariance = problem_covariance(problem, candidate.unit_vector, (residual,))
+
+    options = problem_profile_options(
+        problem, candidate.unit_vector, residual_evidence=residual, covariance_evidence=covariance
+    )
+
+    assert options["interval_options"]["interval_kind"] == "likelihood_ratio"
+    assert options["interval_options"]["confidence_level"] == 0.95
+    assert options["interval_options"]["unavailable_reason"] is None
+    assert options["objective_delta"] * problem.objective_point_count == pytest.approx(3.841458820694124)
+    assert residual.diagnostics == (advisory,)
+
+
+@pytest.mark.parametrize("failure", ["systematic", "autocorrelation", "physical", "unknown"])
+def test_nevot_advisory_does_not_hide_blocking_profile_evidence(failure) -> None:
+    problem = scale_problem("gaussian")
+    candidate = scale_candidate(problem)
+    diagnostics = (PhysicsDiagnostic("nevot_croce_applicability_exceeded", "rough interface"),)
+    if failure in {"physical", "unknown"}:
+        code = "resolution_quadrature_not_converged" if failure == "physical" else "new_physics_failure"
+        diagnostics += (PhysicsDiagnostic(code, "cannot certify model evaluation"),)
+    residual = ResidualEvidence(
+        None, True, failure == "systematic", failure == "autocorrelation", problem.objective_point_count, diagnostics
+    )
+    covariance = problem_covariance(problem, candidate.unit_vector, (residual,))
+
+    options = problem_profile_options(
+        problem, candidate.unit_vector, residual_evidence=residual, covariance_evidence=covariance
+    )
+
+    assert options["interval_options"]["interval_kind"] == "loss_support"
+    assert options["interval_options"]["confidence_level"] is None
+    assert options["interval_options"]["unavailable_reason"] == "residual_diagnostics_failed"
+    assert options["objective_delta"] is None

@@ -306,6 +306,20 @@ class PreparedData:
         _freeze_prepared_metadata(self, groups)
 
 
+def has_count_observations(data: PreparedData) -> bool:
+    """Exclude averaged, transformed and non-count input. Do not select a noise model."""
+    selected = data.fit_mask
+    counts = data.intensity_raw[selected]
+    return (
+        counts.size >= 2
+        and np.all(np.isfinite(counts))
+        and np.all(counts >= 0)
+        and np.all(counts == np.floor(counts))
+        and all(len(data.source_row_groups[i]) == 1 for i in np.flatnonzero(selected))
+        and np.allclose(counts / data.normalization, data.intensity_normalized[selected], rtol=1e-12, atol=0.0)
+    )
+
+
 def qz_from_two_theta(
     two_theta_deg: np.ndarray,
     wavelength_a: float,

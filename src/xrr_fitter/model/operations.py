@@ -9,6 +9,7 @@ from xrr_fitter.model.analysis import FitResult
 from xrr_fitter.model.automation import ImportFailure
 from xrr_fitter.model.fitting import FitProgress
 from xrr_fitter.model.project import XrrProject
+from xrr_fitter.model.result_messages import automatic_reason_text, warning_message
 
 
 def _nonempty(value: str, field: str) -> None:
@@ -38,6 +39,37 @@ class DatasetFitResult:
         if not isinstance(self.fit_result, FitResult):
             raise TypeError("fit_result must be FitResult")
 
+    def _residual_flags(self) -> tuple[bool | None, bool | None]:
+        """A joint report's summary covers the entire group, not a specific curve."""
+        report = self.fit_result.uncertainty
+        if report is None:
+            return None, None
+        if not report.member_residuals and report.parameter_members is None:
+            return report.systematic_residual, report.residual_autocorrelation
+        owned = [member for member in report.member_residuals if member.dataset_id == self.dataset_id]
+        if len(owned) != 1:
+            return None, None
+        return owned[0].systematic, owned[0].autocorrelation
+
+    @property
+    def residual_review_reasons(self) -> tuple[str, ...]:
+        """Keep unavailable diagnostics distinct from detected residual patterns."""
+        systematic, autocorrelation = self._residual_flags()
+        reasons = []
+        if systematic:
+            reasons.append("systematic residual")
+        if autocorrelation:
+            reasons.append("residual_autocorrelation")
+        if systematic is None or autocorrelation is None:
+            reasons.append("residual diagnostics unavailable")
+        return tuple(reasons)
+
+    @property
+    def residual_review_message(self) -> str | None:
+        """Translate residual evidence that blocks unattended manual success."""
+        reasons = self.residual_review_reasons
+        return automatic_reason_text("; ".join(reasons)) if reasons else None
+
 
 @dataclass(frozen=True, slots=True)
 class ProjectFitResult:
@@ -59,6 +91,11 @@ class ProjectFitResult:
             raise TypeError("cancelled must be bool")
         object.__setattr__(self, "datasets", datasets)
         object.__setattr__(self, "warnings", tuple(self.warnings))
+
+    @property
+    def warning_messages(self) -> tuple[str, ...]:
+        """Use the same dataset-owned explanations as individual fit reports."""
+        return tuple(warning_message(value) for value in self.warnings)
 
 
 @dataclass(frozen=True, slots=True)

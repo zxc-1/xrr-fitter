@@ -6,8 +6,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from tests.support.direct_beam_scans import zero_start_scan
 
-from xrr_fitter.io.xy import _merged_intensity, read_xy, resolution_to_sigma_q, scan_angle_convention, xy_bytes
+import xrr_fitter.api as api
+from xrr_fitter.io.xy import (
+    _merged_intensity,
+    read_xy,
+    read_xy_bytes,
+    resolution_to_sigma_q,
+    scan_angle_convention,
+    xy_bytes,
+)
 from xrr_fitter.model.data import BeamSpec, DataColumnMapping, with_fit_mask
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures/source/header_and_duplicates.xy"
@@ -223,6 +232,55 @@ def test_import_uses_explicit_floor_fallback_when_high_angle_noise_overflows(
     assert not any(item.category is RuntimeWarning for item in caught)
 
 
+ONE_COUNT_FLOOR = 3.0 / (0.67448975 * np.sqrt(2.0))
+
+
+def _counting_curve(tail: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Twenty direct-beam counts of 1e6, a falling body and a sparse high-angle tail."""
+    body = np.geomspace(1e5, 20.0, 60).round()
+    return np.linspace(0.1, 6.0, 100), np.r_[np.full(20, 1e6), body, tail].astype(float)
+
+
+def test_sparse_counting_tail_keeps_one_count_of_noise_resolution(tmp_path: Path) -> None:
+    """Most high-angle steps of a sparse counting tail are zero, so their median deviation is too.
+
+    Counting noise is still present; the smallest nonzero step, one count, is the
+    finest noise the data resolve, the same floor a one-count median would give.
+    """
+    path = tmp_path / "sparse-tail.xy"
+    tail = [0, 0, 1, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+    _write_numeric_curve(path, *_counting_curve(tail))
+
+    data = read_xy(path, beam=MONO)
+
+    assert data.normalization == 1e6
+    assert data.r_floor == pytest.approx(ONE_COUNT_FLOOR / 1e6)
+    assert not any("R_floor" in warning for warning in data.warnings)
+
+
+def test_flat_counting_tail_borrows_the_faintest_recorded_count(tmp_path: Path) -> None:
+    path = tmp_path / "flat-tail.xy"
+    _write_numeric_curve(path, *_counting_curve([0] * 20))
+
+    data = read_xy(path, beam=MONO)
+
+    assert data.r_floor == pytest.approx(ONE_COUNT_FLOOR * 20.0 / 1e6)
+    assert "高角强度没有可分辨的起伏，R_floor 按扫描中最弱的正强度估计" in data.warnings
+
+
+def test_resolved_tail_noise_keeps_its_median_absolute_deviation(tmp_path: Path) -> None:
+    path = tmp_path / "resolved-tail.xy"
+    tail = [40, 47, 38, 52, 44, 41, 50, 36, 45, 49, 39, 43, 51, 37, 46, 42, 48, 35, 44, 40]
+    angles, counts = _counting_curve(tail)
+    _write_numeric_curve(path, angles, counts)
+    steps = np.diff(counts[-20:] / 1e6)
+
+    data = read_xy(path, beam=MONO)
+
+    expected = 3.0 * np.median(np.abs(steps - np.median(steps))) / (0.67448975 * np.sqrt(2.0))
+    assert data.r_floor == pytest.approx(expected)
+
+
 def test_import_rejects_unrepresentable_normalized_intensity_uncertainty(
     tmp_path: Path,
 ) -> None:
@@ -293,6 +351,108 @@ def test_unmapped_extra_columns_are_not_guessed(tmp_path: Path) -> None:
     assert data.intensity_sigma_raw is None
     assert data.resolution_raw is None
     assert data.sigma_q_a_inv is None
+
+
+@pytest.mark.parametrize("delimiter", (" ", "\t", ","))
+def test_named_three_column_header_selects_scattering_angle_and_intensity(tmp_path: Path, delimiter: str) -> None:
+    path = tmp_path / "three-columns.xy"
+    angles = np.linspace(0.1, 4.0, 40)
+    counts = np.geomspace(10000, 1, angles.size)
+    rows = [delimiter.join(("Omega", "2Theta", "Intensity"))]
+    rows.extend(
+        delimiter.join((f"{angle / 2:.17g}", f"{angle:.17g}", f"{count:.17g}"))
+        for angle, count in zip(angles, counts, strict=True)
+    )
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    data = api.import_data(path, MONO)
+
+    assert data.column_mapping == DataColumnMapping(two_theta=1, intensity=2)
+    np.testing.assert_allclose(data.two_theta_deg, angles)
+    np.testing.assert_allclose(data.intensity_raw, counts)
+
+
+@pytest.mark.parametrize(
+    ("header", "convention"),
+    (
+        ("Counts 2θ[deg]", "two_theta"),
+        ("CPS\t2THETA_DEG", "two_theta"),
+        ('"Intensity (counts/s)","2Theta (degrees)"', "two_theta"),
+        ("Intensity[cps] two theta (deg)", "two_theta"),
+        ("Intensity/counts Theta/deg", "theta"),
+        ("counts OMEGA (°)", "theta"),
+    ),
+)
+def test_named_header_units_and_order_determine_mapping(tmp_path: Path, header: str, convention: str) -> None:
+    path = tmp_path / "named-units.xy"
+    path.write_text(header + "\n1000 0.2\n500 0.4\n", encoding="utf-8")
+
+    data = api.import_data(path, MONO, angle_convention=convention)
+
+    assert data.column_mapping == DataColumnMapping(two_theta=1, intensity=0)
+    np.testing.assert_allclose(data.intensity_raw, [1000, 500])
+    np.testing.assert_allclose(data.two_theta_deg, [0.4, 0.8] if convention == "theta" else [0.2, 0.4])
+
+
+@pytest.mark.parametrize("axis", ("Theta", "Omega"))
+def test_named_incident_axis_rejects_an_inconsistent_angle_convention(tmp_path: Path, axis: str) -> None:
+    path = tmp_path / "incident-axis.xy"
+    path.write_text(f"{axis} Intensity\n0.1 1000\n0.2 500\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="angle_convention|column mapping"):
+        api.import_data(path, MONO)
+
+
+@pytest.mark.parametrize(
+    ("header", "rows"),
+    (
+        ("2Theta Counts CPS", "0.1 1000 100\n0.2 500 50"),
+        ("2Theta 2θ Intensity", "0.1 0.1 1000\n0.2 0.2 500"),
+        ("2Theta UnknownSignal", "0.1 1000\n0.2 500"),
+        ("UnknownAngle Counts", "0.1 1000\n0.2 500"),
+        ("2Theta (rad) Intensity", "0.1 1000\n0.2 500"),
+        ("2Theta Extra Intensity", "0.1 1000\n0.2 500"),
+        ("2Theta Intensity\nIntensity 2Theta", "0.1 1000\n0.2 500"),
+    ),
+)
+def test_ambiguous_or_incomplete_named_columns_require_explicit_mapping(tmp_path: Path, header: str, rows: str) -> None:
+    path = tmp_path / "ambiguous-columns.xy"
+    path.write_text(header + "\n" + rows + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="column"):
+        api.import_data(path, MONO)
+
+
+def test_explicit_mapping_remains_authoritative_and_replays_saved_columns(tmp_path: Path) -> None:
+    path = tmp_path / "explicit-columns.xy"
+    content = b"Omega 2Theta Counts CPS\n0.1 0.2 1000 100\n0.2 0.4 500 50\n"
+    path.write_bytes(content)
+    mapping = DataColumnMapping(two_theta=0, intensity=3)
+
+    data = api.import_data(path, MONO, column_mapping=mapping, angle_convention="theta")
+    replayed = read_xy_bytes(
+        content, source_path=path, beam=MONO, column_mapping=data.column_mapping, angle_convention=data.angle_convention
+    )
+
+    assert data.column_mapping is mapping
+    np.testing.assert_allclose(data.two_theta_deg, [0.2, 0.4])
+    np.testing.assert_allclose(data.intensity_raw, [100, 50])
+    np.testing.assert_array_equal(replayed.two_theta_deg, data.two_theta_deg)
+    np.testing.assert_array_equal(replayed.intensity_raw, data.intensity_raw)
+
+
+def test_column_detection_ignores_metadata_and_footer(tmp_path: Path) -> None:
+    path = tmp_path / "header-boundaries.xy"
+    path.write_text(
+        "# scan_axis: Omega\n# 2Theta Intensity; wavelength=1.5406 A\n0.2 1000\n0.4 500\nCounts 2Theta\n",
+        encoding="utf-8",
+    )
+
+    data = api.import_data(path, MONO)
+
+    assert data.column_mapping == DataColumnMapping()
+    np.testing.assert_allclose(data.two_theta_deg, [0.2, 0.4])
+    np.testing.assert_allclose(data.intensity_raw, [1000, 500])
 
 
 def test_import_rejects_incident_angles_above_ninety_degrees(tmp_path: Path) -> None:
@@ -498,3 +658,61 @@ def test_the_scan_survives_a_file_the_reader_cannot_parse(tmp_path: Path) -> Non
 
     assert evidence.convention == "theta"
     assert evidence.declared is True
+
+
+def _zero_start_data(direct_beam: bool):
+    angles, counts = zero_start_scan(direct_beam=direct_beam)
+    content = xy_bytes(angles, counts)
+    return angles, counts, content, read_xy_bytes(content, source_path=Path("zero-start.xy"), beam=MONO)
+
+
+def test_a_direct_beam_spike_leaves_only_the_leading_points_out_of_the_default_fit():
+    angles, counts, content, data = _zero_start_data(direct_beam=True)
+
+    removed = data.validation_mask & ~data.fit_mask
+    assert removed.any()
+    first_kept = angles[data.fit_mask][0]
+    np.testing.assert_array_equal(removed, data.validation_mask & (angles < first_kept))
+    assert float(np.max(angles[removed])) <= 0.09
+    # Validity is a property of the data; only the default fit choice changes.
+    np.testing.assert_array_equal(data.validation_mask, angles > 0.0)
+    assert data.fit_ready
+    np.testing.assert_array_equal(data.intensity_raw, counts)
+    assert data.source_sha256 == sha256(content).hexdigest()
+
+
+def test_the_direct_beam_warning_names_the_excluded_points_and_the_way_back():
+    angles, _, _, data = _zero_start_data(direct_beam=True)
+
+    removed = data.validation_mask & ~data.fit_mask
+    notices = tuple(value for value in data.warnings if value.startswith("direct_beam_excluded:"))
+    assert len(notices) == 1
+    assert f"{np.count_nonzero(removed)} 个点" in notices[0]
+    assert f"2θ ≤ {np.max(angles[removed]):.3f}°" in notices[0]
+    assert "恢复" in notices[0]
+    assert not any(value.startswith("near_zero_incident_angle:") for value in data.warnings)
+
+
+def test_near_zero_acquisition_without_a_spike_keeps_every_point_and_says_so():
+    _, _, _, data = _zero_start_data(direct_beam=False)
+
+    notices = tuple(value for value in data.warnings if value.startswith("near_zero_incident_angle:"))
+    assert len(notices) == 1
+    assert "直射束" in notices[0] and "掩码" in notices[0]
+    assert not any(value.startswith("direct_beam_") for value in data.warnings)
+    np.testing.assert_array_equal(data.fit_mask, data.validation_mask)
+
+
+def test_restoring_the_beam_points_is_a_valid_explicit_mask():
+    angles, _, _, data = _zero_start_data(direct_beam=True)
+
+    restored = with_fit_mask(data, data.validation_mask)
+
+    np.testing.assert_array_equal(restored.fit_mask, angles > 0.0)
+    assert restored.fit_ready
+
+
+def test_resolved_positive_start_does_not_claim_near_zero_acquisition():
+    angles = np.linspace(0.1, 6.0, 601)
+    data = read_xy_bytes(xy_bytes(angles, np.exp(-angles)), source_path=Path("positive.xy"), beam=MONO)
+    assert not any(value.startswith("near_zero_incident_angle:") for value in data.warnings)

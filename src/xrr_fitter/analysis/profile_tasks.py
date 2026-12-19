@@ -23,6 +23,7 @@ import numpy as np
 
 from xrr_fitter.analysis.bootstrap_samples import TaskRunner, run_tasks
 from xrr_fitter.analysis.profile_calibration import problem_profile_options
+from xrr_fitter.analysis.profile_paths import SPILL_ANGLE, spill_sampling
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
 )
@@ -67,6 +68,20 @@ def _problem_profile_plan[Plan](
     if name not in names:
         raise ValueError(f"unknown profile parameter: {name}")
     index = names.index(name)
+    if getattr(problem.variables[index], "transform", None) == "roughness_fraction":
+        from xrr_fitter.analysis.roughness_profiles import prepare_roughness_profile
+
+        return prepare_roughness_profile(
+            problem,
+            unit_vector,
+            name,
+            prepare_plan=prepare_plan,
+            evaluate=evaluate,
+            system=least_squares_system,
+            loss=least_squares_loss,
+            interval_options=interval_options,
+            cancelled=cancelled,
+        )
 
     def objective(unit: np.ndarray) -> float:
         try:
@@ -92,6 +107,7 @@ def _problem_profile_plan[Plan](
         residual_loss=least_squares_loss(problem),
         least_squares_max_nfev=maximum,
         steps=steps,
+        angular_sampling=spill_sampling(problem, unit_vector) if name == SPILL_ANGLE else None,
         cancelled=cancelled,
         **interval_options,
     )

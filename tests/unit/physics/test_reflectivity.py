@@ -7,6 +7,37 @@ from xrr_fitter.model.slab_stack import SlabStack
 from xrr_fitter.physics.parratt import fresnel_interfaces, layer_kz, parratt_reflectivity
 
 
+def test_slab_evaluation_validates_query_once_and_reuses_owned_stack_contract(monkeypatch) -> None:
+    from xrr_fitter.physics import parratt
+
+    stack = SlabStack([0, 150, 12, 0], [0j, 45e-6 + 1e-6j, 20e-6 + 0.2e-6j, 19e-6], [5, 3, 3])
+    calls = {"_validated_qz": 0, "_validated_wavevectors": 0, "_validated_roughness": 0}
+
+    def counted(name, original):
+        def validate(*args):
+            calls[name] += 1
+            return original(*args)
+
+        return validate
+
+    for name in calls:
+        monkeypatch.setattr(parratt, name, counted(name, getattr(parratt, name)))
+
+    result = parratt.parratt_reflectivity(np.linspace(0.003, 0.43, 600), stack)
+
+    assert np.all(np.isfinite(result))
+    assert calls == {"_validated_qz": 1, "_validated_wavevectors": 0, "_validated_roughness": 0}
+
+
+@pytest.mark.parametrize("q", (np.array([np.nan]), np.array([np.inf]), np.array([-0.01])))
+def test_public_optics_boundaries_still_reject_invalid_queries(q):
+    stack = SlabStack([0, 0], [0j, 20e-6 + 0.1e-6j], [0])
+    with pytest.raises(ValueError, match="qz_a_inv must be finite and nonnegative"):
+        parratt_reflectivity(q, stack)
+    with pytest.raises(ValueError, match="qz_a_inv must be finite and nonnegative"):
+        layer_kz(q, stack.sld_a2)
+
+
 def test_bare_substrate_matches_fresnel_amplitude() -> None:
     q = np.geomspace(1e-4, 1, 401)
     sld = 20e-6 + 0.2e-6j

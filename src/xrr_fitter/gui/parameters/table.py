@@ -98,11 +98,10 @@ FREEDOM_BY_CHECK_STATE: dict[Qt.CheckState, api.ParameterFreedom] = dict(
     zip(FREEDOM_CHECK_STATES.values(), FREEDOM_CHECK_STATES.keys(), strict=True)
 )
 #: 三档各自说的是拟合器拿这个量怎么办。名字格的勾和检视区那三个圆点悬停出同一句话：同一个
-#: 档位在两处说法不同，读者会以为自己在调两件事。「仅范围」这句必须点明声明的上下限仍是硬
-#: 边界——省掉这半句，它就和「固定」读不出区别，也解释不了为什么值得单独占一档。
+#: 档位在两处说法不同，读者会以为自己在调两件事。先验范围只作用于 MCMC，拟合硬范围由自由档声明。
 FREEDOM_TOOLTIPS: dict[api.ParameterFreedom, str] = {
     api.ParameterFreedom.FREE: "自由：在声明的上下限内自由拟合",
-    api.ParameterFreedom.RANGE_ONLY: "仅范围：优先待在这一行填的区间内，越界按 soft_range 先验渐进受罚，声明的上下限仍是硬边界",
+    api.ParameterFreedom.RANGE_ONLY: "先验范围：仅用于 MCMC 不确定度分析，不限制自动拟合或手动拟合；要限制拟合范围，请选「自由」并设置上下限",
     api.ParameterFreedom.FIXED: "固定：不参与拟合，值停在初值上",
 }
 

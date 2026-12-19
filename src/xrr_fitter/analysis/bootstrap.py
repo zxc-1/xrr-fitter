@@ -54,6 +54,8 @@ from xrr_fitter.model.analysis import BootstrapResult
 from xrr_fitter.model.fitting import FitEvaluationContext
 from xrr_fitter.model.provenance import bootstrap_provenance_sha256
 
+LOCAL_TOLERANCE = 1e-10
+
 
 def _owned_bootstrap(
     problem: FitEvaluationContext,
@@ -80,33 +82,88 @@ def _local_bootstrap_fit(problem: object, start: np.ndarray) -> np.ndarray | str
     try:
         initial = evaluate_model(problem, start)
         residual, jacobian = cached_least_squares_callbacks(partial(least_squares_system, problem))
+        trust_solver = _trust_region_solver(jacobian(start))
+        measured_jacobian, accepted_step = _tracked_jacobian(jacobian)
         optimized = least_squares(
             residual,
             start,
-            jac=jacobian,
+            jac=measured_jacobian,
             bounds=(0.0, 1.0),
             loss=least_squares_loss(problem),
             max_nfev=maximum,
             method="trf",
+            tr_solver=trust_solver,
             x_scale="jac",
-            ftol=1e-10,
-            xtol=1e-10,
-            gtol=1e-10,
+            ftol=LOCAL_TOLERANCE,
+            xtol=LOCAL_TOLERANCE,
+            gtol=LOCAL_TOLERANCE,
         )
+        optimized.last_accepted_step = accepted_step[0]
         fitted = evaluate_model(problem, np.asarray(optimized.x, dtype=float))
-    except (EvaluationConstraintError, FloatingPointError) as error:
+    except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
         return f"{type(error).__name__}:{error}"
     return _converged_result(initial, optimized, fitted)
 
 
+def _trust_region_solver(jacobian: np.ndarray) -> str:
+    """Regularize rank-deficient tangents without removing physical directions.
+
+    In particular, a footprint plateau produces a zero column. Scaled rank
+    detection must not confuse a small-unit but measurable column with a null
+    direction. LSMR retains every variable, including second-order directions.
+    """
+    scales = np.linalg.norm(jacobian, axis=0)
+    scaled = np.divide(jacobian, scales, out=np.zeros_like(jacobian), where=scales > 0)
+    return "lsmr" if np.linalg.matrix_rank(scaled) < jacobian.shape[1] else "exact"
+
+
+def _tracked_jacobian(callback):
+    """TRF requests a Jacobian only at its accepted iterates."""
+    previous = None
+    accepted_step = [None]
+
+    def jacobian(value):
+        nonlocal previous
+        if previous is not None and not np.array_equal(previous, value):
+            accepted_step[0] = (float(np.linalg.norm(value - previous)), float(np.linalg.norm(previous)))
+        previous = np.array(value, copy=True)
+        return callback(value)
+
+    return jacobian, accepted_step
+
+
+def _budget_converged(initial, optimized, fitted) -> bool:
+    """Require both original TRF convergence scales after strict improvement.
+
+    SciPy's optimality is the bounded Coleman-Li projected gradient norm,
+    not the raw gradient in parameter units. The accepted unit-coordinate
+    step uses the same xtol * (xtol + norm(x)) test as TRF. A last rejected
+    trial or objective reduction alone is not evidence of convergence.
+    """
+    if fitted.objective >= initial.objective or optimized.last_accepted_step is None:
+        return False
+    step, previous_norm = optimized.last_accepted_step
+    return (
+        isfinite(optimized.optimality)
+        and optimized.optimality < LOCAL_TOLERANCE
+        and 0.0 <= step < LOCAL_TOLERANCE * (LOCAL_TOLERANCE + previous_norm)
+    )
+
+
 def _converged_result(initial, optimized, fitted) -> np.ndarray | str:
-    if not optimized.success:
-        return f"optimizer_nonconvergence:{optimized.message}"
     tolerance = max(1e-12, 1e-8 * initial.objective)
     if not fitted.valid or not isfinite(fitted.objective):
         return f"invalid_fit:{fitted.reason}"
     if fitted.objective > initial.objective + tolerance:
         return "local_objective_increased"
+    if not optimized.success:
+        if optimized.status != 0:
+            return f"optimizer_nonconvergence:{optimized.message}"
+        if not _budget_converged(initial, optimized, fitted):
+            return (
+                f"optimizer_budget_exhausted:{optimized.message}; "
+                f"optimality={optimized.optimality:.12g}; accepted_step={optimized.last_accepted_step}"
+            )
     return np.asarray(optimized.x, dtype=float)
 
 

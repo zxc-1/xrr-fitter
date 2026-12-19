@@ -27,7 +27,8 @@ SILICON = api.MaterialSpec("Si", "Si", 2.329)
 SILICA = api.MaterialSpec("SiO2", "SiO2", 2.20)
 ZIRCONIUM = api.MaterialSpec("Zr", "Zr", 6.52)
 MOLYBDENUM = api.MaterialSpec("Mo", "Mo", 10.28)
-DIRECT_SLD = api.MaterialSpec("CrSiC", None, None, 24e-6 + 0.0j)
+# Xx keeps filename material syntax valid while explicitly denying a known composition.
+DIRECT_SLD = api.MaterialSpec("CrXxSiC", None, None, 24e-6 + 0.0j)
 
 FreeSettings = Mapping[str, tuple[float, float, float]]
 
@@ -364,7 +365,7 @@ def build_direct_sld_project(root: Path) -> api.XrrProject:
 
 def build_direct_sld_fixture(root: Path) -> RecoveryFixture:
     path = _write_curve(
-        root / "D1 CrSiC.xy",
+        root / "D1 CrXxSiC.xy",
         _structure(DIRECT_SLD, 130.0),
         seed=1,
         noise_decades=0.015,

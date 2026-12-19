@@ -179,7 +179,9 @@ def test_v2_identity_is_stable_and_invalidates_v1_checkpoints() -> None:
     assert identity.config_fingerprint == "490ba8c14efecafc3f395747a4247963bf7ea2e6f606baeceb60da1143d960f1"
     assert identity.config_fingerprint != "a46179c096592c165806ffa83cf48c6fb06385abbba4e3f8643ef846358d6a51"
     assert identity.config_fingerprint != "c01c649a4142356a1908180a212d96e933db9a87863abeb2df1abd7175bf4bee"
-    assert identity.parameter_settings_fingerprint == "ccfa57dcff3aa2ea9c07d35aba1b94f941f47fb0fd29cf44b618d7fabf3bf751"
+    # The data-derived positive-angle domain intentionally invalidates old parameter identities.
+    assert identity.parameter_settings_fingerprint == "c6c414da103e3402ebf11ea259f33e25142564eead5f6c35666e72f5c2fa8b79"
+    assert identity.parameter_settings_fingerprint != "ccfa57dcff3aa2ea9c07d35aba1b94f941f47fb0fd29cf44b618d7fabf3bf751"
 
 
 def test_configuring_priors_yields_a_distinct_identity() -> None:

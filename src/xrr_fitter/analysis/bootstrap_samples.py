@@ -34,6 +34,16 @@ def run_tasks[T](
     return results
 
 
+def bootstrap_failure_blocks(report: object) -> bool:
+    """Only an interval-capable sampling plan can supply a failure-rate veto.
+
+    The threshold uses attempted draws, so failed refits cannot erase the
+    existing gate for a requested statistical run of 200 or more samples.
+    Smaller diagnostic runs retain every failure and unavailable interval.
+    """
+    return report.bootstrap_failure_rate > 0.20 and report.bootstrap_sample_count >= MIN_BOOTSTRAP_SUCCESS
+
+
 def validated_bootstrap_names(
     parameter_names: tuple[str, ...],
 ) -> tuple[str, ...]:

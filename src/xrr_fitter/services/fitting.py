@@ -15,8 +15,9 @@ from threading import Lock
 from time import sleep as _sleep
 
 from xrr_fitter.analysis import sld_bands as _bands
-from xrr_fitter.analysis.automatic import assess_automatic_quality
+from xrr_fitter.analysis.automatic import assess_automatic_quality, saturated_spill_support
 from xrr_fitter.analysis.bootstrap_generation import poll_cancelled
+from xrr_fitter.analysis.count_sensitivity import count_recovery_mode
 from xrr_fitter.analysis.joint import analyze_joint_ensemble, analyze_joint_point
 from xrr_fitter.analysis.joint_bootstrap import bootstrap_joint_local
 from xrr_fitter.analysis.mcmc import (
@@ -24,39 +25,55 @@ from xrr_fitter.analysis.mcmc import (
     run_problem_mcmc,
     with_parameter_priors,
 )
-from xrr_fitter.analysis.profiles import recover_profile_basin
+from xrr_fitter.analysis.profile_paths import SPILL_ANGLE, spill_sampling
+from xrr_fitter.analysis.profiles import profile_parameter, recover_profile_basin
 from xrr_fitter.analysis.report import AnalysisRequest, uncertainty_seed
 from xrr_fitter.analysis.report import run_analysis as _run_analysis
 from xrr_fitter.analysis.residual_calibration import calibrate_residuals, qualify_poisson_bootstrap
+from xrr_fitter.analysis.roughness_profiles import JointRoughnessCoordinate, fixed_roughness_options
+from xrr_fitter.evaluation import cached_least_squares_callbacks, values_by_name
 from xrr_fitter.fit.automatic import (
-    candidate_from_physical_values,
-    refit_from_physical_values,
+    continue_local_search,
 )
-from xrr_fitter.fit.candidates import best_candidate_index, candidate_from_evaluation
+from xrr_fitter.fit.count_refinement import (
+    refine_count_search,
+    supports_count_refinement,
+)
+from xrr_fitter.fit.count_refinement import (
+    restore_count_weights as _restore_count_weights,
+)
 from xrr_fitter.fit.diagnostic_refit import refit_diagnostic_joint, refit_diagnostic_single
 from xrr_fitter.fit.initialization import structure_evidence
 from xrr_fitter.fit.joint_candidates import (
     consensus_joint_vector,
     joint_candidate_vectors,
 )
-from xrr_fitter.fit.joint_evaluation import evaluate_joint_vector, joint_inference_layout
+from xrr_fitter.fit.joint_continuation import continue_joint_search
+from xrr_fitter.fit.joint_evaluation import (
+    evaluate_joint_vector,
+    joint_inference_layout,
+    joint_least_squares_loss,
+    joint_least_squares_system,
+)
 from xrr_fitter.fit.joint_pipeline import JointFitRequest, run_joint_fit
 from xrr_fitter.fit.joint_problem import compile_joint_problem
 from xrr_fitter.fit.joint_sharing import (
     initial_joint_vector,
+    scatter_joint_vector,
 )
 from xrr_fitter.fit.joint_sharing import (
     validate_sharing_rules as validate_compiled_sharing_rules,
 )
 from xrr_fitter.fit.joint_solvers import refit_resampled_joint
 from xrr_fitter.fit.local_search import SearchCancelled, StageSkipped
-from xrr_fitter.fit.objective import evaluate_declared_initial, evaluate_vector
+from xrr_fitter.fit.objective import evaluate_declared_initial
 from xrr_fitter.fit.parameters import (
     apply_parameter_settings,
     default_parameter_definitions,
 )
 from xrr_fitter.fit.pipeline import (
     FitSearchRequest,
+    completed_search_checkpoint,
     continue_profile_basin,
     run_fit_search,
 )
@@ -74,14 +91,13 @@ from xrr_fitter.model.parameters import (
     SharingRule,
 )
 from xrr_fitter.model.project import DatasetProject, XrrProject
-from xrr_fitter.model.provenance import fit_search_provenance_sha256, joint_residual_owner_sha256
+from xrr_fitter.model.provenance import joint_residual_owner_sha256
 from xrr_fitter.services import bootstrap_ownership as _bootstrap_ownership
 from xrr_fitter.services.datasets import (
     SERVICE_SEED_TREE_VERSION,
     _prepared_current,
     service_seed_branches,
 )
-from xrr_fitter.services.fitting_phases import automatic_absorption as _absorption
 from xrr_fitter.services.fitting_phases import automatic_dataset as _automatic
 from xrr_fitter.services.fitting_phases import base as _base
 from xrr_fitter.services.fitting_phases import joint_analysis as _joint_analysis
@@ -391,19 +407,31 @@ def effective_parameter_definitions(definitions, settings):
     return apply_parameter_settings(tuple(definitions), tuple(settings))
 
 
+def _count_recovery(prepared, search, result, reasons, *, cancelled):
+    problem = prepared.problem
+    role = prepared.updated_dataset.automation.role
+    if not supports_count_refinement(problem):
+        return None
+    mode = count_recovery_mode(role, problem, search.best_candidate, result.uncertainty, reasons)
+    if mode is None:
+        return None
+    return refine_count_search(problem, search, cancelled=cancelled, propagated=mode == "propagated")
+
+
 def _compile_dataset(
     project: XrrProject,
     dataset_id: str,
     *,
     master_seed: int,
 ) -> PreparedDatasetFit:
-    return _base._compile_dataset(
+    prepared = _base._compile_dataset(
         project,
         dataset_id,
         master_seed=master_seed,
         compile_fit_problem=compile_fit_problem,
         structure_evidence=structure_evidence,
     )
+    return replace(prepared, problem=_restore_count_weights(prepared.problem, prepared.updated_dataset))
 
 
 def prepare_dataset_fit(
@@ -412,13 +440,7 @@ def prepare_dataset_fit(
     seed: int,
 ) -> PreparedDatasetFit:
     """Parse and compile one dataset against its persisted source identity."""
-    return _base.prepare_dataset_fit(
-        project,
-        dataset_id,
-        seed,
-        compile_fit_problem=compile_fit_problem,
-        structure_evidence=structure_evidence,
-    )
+    return _compile_dataset(project, dataset_id, master_seed=seed)
 
 
 def validate_project_bootstrap_ownership(project: XrrProject) -> None:
@@ -476,28 +498,7 @@ def _automatic_profile_recovery(
         task_runner=task_runner,
         recover_profile_basin=recover_profile_basin,
         continue_profile_basin=continue_profile_basin,
-    )
-
-
-def _automatic_absorption_search(
-    prepared: PreparedDatasetFit,
-    search,
-    names: tuple[str, ...],
-    *,
-    cancelled: CancellationProbe | None,
-):
-    return _absorption._automatic_absorption_search(
-        prepared,
-        search,
-        names,
-        cancelled=cancelled,
-        compile_fit_problem=compile_fit_problem,
-        refit_from_physical_values=refit_from_physical_values,
-        candidate_from_physical_values=candidate_from_physical_values,
-        evaluate_vector=evaluate_vector,
-        candidate_from_evaluation=candidate_from_evaluation,
-        best_candidate_index=best_candidate_index,
-        fit_search_provenance_sha256=fit_search_provenance_sha256,
+        continue_local_search=continue_local_search,
     )
 
 
@@ -510,7 +511,7 @@ def fit_automatic_prepared_dataset(
     local_workers: int | None = None,
 ) -> AutomaticPreparedResult:
     """Run the bounded automatic search, quality gates, and final report."""
-    return _automatic.fit_automatic_prepared_dataset(
+    outcome = _automatic.fit_automatic_prepared_dataset(
         prepared,
         progress=progress,
         cancelled=cancelled,
@@ -522,8 +523,22 @@ def fit_automatic_prepared_dataset(
         run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
         automatic_profile_recovery=_automatic_profile_recovery,
-        automatic_absorption_search=_automatic_absorption_search,
+        count_recovery=_count_recovery,
+        completed_search_checkpoint=completed_search_checkpoint,
     )
+    if not outcome.passed:
+        return outcome
+    result = outcome.fit_result
+    extra = saturated_spill_support(outcome.prepared.problem, result)
+    if extra is None:
+        return outcome
+    poll_cancelled(cancelled)
+    report = result.uncertainty
+    report = replace(report, profiles=(*report.profiles, extra))
+    updated = replace(result, uncertainty=report)
+    dataset = replace(outcome.prepared.updated_dataset, last_valid_result=updated)
+    prepared = replace(outcome.prepared, updated_dataset=dataset)
+    return replace(outcome, prepared=prepared, fit_result=updated)
 
 
 def _joint_diagnostic_progress(progress, objective):
@@ -575,6 +590,8 @@ def _joint_point_evidence(problem, vector, *, cancelled=None, progress=None, tas
         vector,
         evaluation.local_evaluations,
         lambda: joint_inference_layout(problem, vector),
+        scatter_maps=problem.scatter_maps,
+        joint_objective=partial(_joint_objective_value, problem),
         residual_evidence=residuals,
         layout_fingerprint=problem.layout_fingerprint,
     )
@@ -611,7 +628,7 @@ def _joint_bootstrap(
         progress=progress,
         task_runner=task_runner,
     )
-    _covariance, residuals = point(problem, vector)
+    residuals = point(problem, vector).residuals
 
     def publish(completed, total):
         if progress is not None:
@@ -637,6 +654,105 @@ def _joint_bootstrap(
     return qualify_poisson_bootstrap(sampling, problem.problems, residuals)
 
 
+def _joint_physical_value(problem, index, unit):
+    member = problem.global_variables[index].members[0]
+    dataset_index = problem.dataset_ids.index(member.dataset_id)
+    local = scatter_joint_vector(problem, unit)[dataset_index]
+    return values_by_name(problem.problems[dataset_index], local)[member.parameter_name]
+
+
+def _joint_objective_value(problem, unit):
+    evaluation = evaluate_joint_vector(problem, unit, fit_only=True)
+    return evaluation.objective if evaluation.valid else float("inf")
+
+
+def _joint_profile_options(problem):
+    """Use the loss-support band: the joint objective has no likelihood-ratio calibration."""
+    robust = all(member.config.noise_model == "robust_log" for member in problem.problems)
+    reason = "robust_objective_is_not_a_likelihood" if robust else "joint_profile_not_likelihood_calibrated"
+    metadata = {
+        "interval_kind": "loss_support",
+        "confidence_level": None,
+        "method": "objective_tolerance",
+        "unavailable_reason": reason,
+        "objective_point_count": sum(member.objective_point_count for member in problem.problems),
+    }
+    return {"objective_delta": None, "interval_options": metadata}
+
+
+def _joint_spill_sampling(problem, vector, variable):
+    if not all(member.parameter_name == SPILL_ANGLE for member in variable.members):
+        return None
+    local = scatter_joint_vector(problem, vector)
+    samples = []
+    for member in variable.members:
+        index = problem.dataset_ids.index(member.dataset_id)
+        sampling = spill_sampling(problem.problems[index], local[index])
+        if sampling is None:
+            return None
+        samples.append(sampling)
+    return min(first for first, _ in samples), min(spacing for _, spacing in samples)
+
+
+def _joint_scan_options(problem, vector, index, maximum, cancelled):
+    variable = problem.global_variables[index]
+    objective = partial(_joint_objective_value, problem)
+    mapper = partial(_joint_physical_value, problem, index)
+    loss = joint_least_squares_loss(problem)
+    if variable.transform not in {"roughness_fraction", "shared_roughness_physical"}:
+        residual, jacobian = cached_least_squares_callbacks(partial(joint_least_squares_system, problem))
+        return dict(
+            objective=objective,
+            center_unit=vector,
+            value_mapper=mapper,
+            residual=residual,
+            residual_jacobian=jacobian,
+            residual_loss=loss,
+            least_squares_max_nfev=maximum,
+            angular_sampling=_joint_spill_sampling(problem, vector, variable),
+        )
+    owner = variable.members[0]
+    local = problem.problems[problem.dataset_ids.index(owner.dataset_id)]
+    definition = next(item for item in local.parameter_definitions if item.name == owner.parameter_name)
+
+    def physical_jacobian(unit):
+        return joint_inference_layout(problem, unit)[2]
+
+    coordinate = JointRoughnessCoordinate(
+        problem, variable.name, index, definition.lower, definition.upper, mapper, physical_jacobian
+    )
+    return fixed_roughness_options(coordinate, vector, objective, joint_least_squares_system, loss, maximum, cancelled)
+
+
+def _joint_profiles(problem, vector, *, names, cancelled=None, progress=None):
+    """Hold physical roughness fixed even when the shared geometric cap moves."""
+    variables = tuple(variable.name for variable in problem.global_variables)
+    config = problem.problems[0].config
+    maximum = max(config.budget.local_min_nfev, config.budget.local_nfev_per_parameter * max(1, len(variables)))
+    center = _joint_objective_value(problem, vector)
+
+    def publish(completed, message):
+        if progress is not None:
+            progress(FitProgress(None, "profile", completed, len(names), center, message))
+
+    publish(0, f"joint profile 0/{len(names)}")
+    profiles = []
+    for completed, name in enumerate(names, start=1):
+        index = variables.index(name)
+        profiles.append(
+            profile_parameter(
+                parameter_index=index,
+                name=name,
+                steps=config.profile_steps,
+                cancelled=cancelled,
+                **_joint_scan_options(problem, vector, index, maximum, cancelled),
+                **_joint_profile_options(problem),
+            )
+        )
+        publish(completed, f"joint profile {completed}/{len(names)}: {name}")
+    return tuple(profiles)
+
+
 def _analyze_joint_searches(
     problem,
     searches,
@@ -646,15 +762,23 @@ def _analyze_joint_searches(
     cancelled=None,
     progress=None,
     task_runner=None,
+    profile_names=(),
+    point_cache=None,
 ) -> tuple[FitResult, ...]:
-    # This operation alone owns the cache; even the bootstrap checks the exact
-    # numerical owner before reusing the common family and covariance evidence.
+    # One operation owns the cache; even the bootstrap checks the exact numerical
+    # owner before reusing the common family and covariance evidence. A caller may
+    # pass one cache to repeated analyses of the same joint search.
     point_evidence = partial(
         _joint_point_evidence,
         cancelled=cancelled,
         progress=progress,
         task_runner=task_runner,
-        cache={},
+        cache={} if point_cache is None else point_cache,
+    )
+    profiles = (
+        partial(_joint_profiles, names=tuple(profile_names), cancelled=cancelled, progress=progress)
+        if profile_names
+        else None
     )
     bootstrap = (
         partial(
@@ -680,6 +804,7 @@ def _analyze_joint_searches(
         prior_conflicts=prior_conflicts,
         bootstrap=bootstrap,
         bootstrap_owner=partial(_joint_bootstrap_owner, problem, searches),
+        profiles=profiles,
     )
 
 
@@ -705,10 +830,10 @@ def fit_automatic_joint_group(
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
         run_joint_fit=partial(_run_skippable_search, run_joint_fit),
-        analysis_request=AnalysisRequest,
-        run_analysis=run_analysis,
+        continue_joint_search=continue_joint_search,
         assess_automatic_quality=assess_automatic_quality,
-        analyze_joint_searches=_analyze_joint_searches,
+        # A profile request re-analyzes the same joint point; share its exact-owner cache.
+        analyze_joint_searches=partial(_analyze_joint_searches, point_cache={}),
         fit_automatic_prepared_dataset=fit_automatic_prepared_dataset,
         cancellation_exceptions=(SearchCancelled, InterruptedError),
     )

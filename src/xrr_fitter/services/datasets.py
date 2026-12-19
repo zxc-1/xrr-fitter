@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
+from xrr_fitter.io.direct_beam import restored_direct_beam_warning
 from xrr_fitter.io.source import dataset_index, resolve_source_path
 from xrr_fitter.io.xy import read_xy, read_xy_bytes, scan_angle_convention, scan_wavelength
 from xrr_fitter.model.automation import (
@@ -646,7 +647,15 @@ def _read_current(project: XrrProject, dataset: DatasetProject) -> PreparedData:
 
 def _prepared_current(project: XrrProject, dataset: DatasetProject) -> PreparedData:
     data = _read_current(project, dataset)
-    return with_fit_mask(data, np.asarray(dataset.fit_mask, dtype=bool))
+    masked = with_fit_mask(data, np.asarray(dataset.fit_mask, dtype=bool))
+    # A fresh import's own mask differs from its validity only by the direct-beam
+    # points it left out, so anything the persisted mask enables beyond it is a
+    # restored beam point; results inherit these warnings and must say so.
+    restored = masked.fit_mask & ~data.fit_mask
+    if not restored.any():
+        return masked
+    warning = restored_direct_beam_warning(masked.two_theta_deg[restored])
+    return replace(masked, warnings=(*masked.warnings, warning))
 
 
 def set_fit_mask(

@@ -519,6 +519,8 @@ xrr-rewrite-r23/
 - `operations.py`：跨数据集 `ProjectFitResult`、不可变 `OperationEvent` 和
   `OperationError`；可依赖 project/fitting/analysis 值，任何反向依赖都禁止。
 - `export.py`：导出清单、文件记录和发布结果值。
+- `result_messages.py`：结果码的纯文本解释；通过模型派生属性供 GUI、CLI 和导出共用，
+  不改变持久化原码，也不参与科学分类。
 
 除下述显式 model DAG 外，任何模型模块都不得导入其他 R23 包或
 反向导入高层 model。`TYPE_CHECKING` 也遵守该图：
@@ -530,6 +532,7 @@ analysis -> data + parameters + fitting
 project -> data + instrument + structure + parameters + fitting + analysis
 operations -> fitting + analysis + project
 export -> data + fitting + analysis + project + operations
+automation + analysis + operations -> result_messages
 ```
 
 箭头表示左侧可导入右侧；`fitting` 不依赖 `analysis`，

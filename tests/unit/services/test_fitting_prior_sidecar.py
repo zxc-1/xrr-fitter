@@ -120,8 +120,8 @@ def test_joint_analysis_unions_local_prior_conflicts_as_global_names() -> None:
 
 def test_joint_analysis_deduplicates_shared_roughness_conflict_as_global_name() -> None:
     prepared = (
-        _prepared("left", 0, released_imag=()),
-        _prepared("right", 1, released_imag=()),
+        _prepared("left", 0, free_imag=()),
+        _prepared("right", 1, free_imag=()),
     )
     problems = tuple(item.problem for item in prepared)
     searches = tuple(_joint_stage_e_search(problem) for problem in problems)

@@ -4,9 +4,33 @@ from __future__ import annotations
 
 import numpy as np
 from scipy import signal
+from scipy.ndimage import median_filter
+
+from xrr_fitter.model.data import PreparedData
 
 MIN_THICKNESS_A = 2.0
 MAX_THICKNESS_A = 2e5
+
+
+def signal_feature_view(data: PreparedData) -> tuple[np.ndarray, np.ndarray]:
+    """Retain the contiguous signal-bearing prefix before q**4 amplifies noise.
+
+    R_floor is three robust high-angle noise standard deviations. Requiring
+    three floors above the tail median gives a nine-sigma feature amplitude;
+    the five-point median prevents isolated counts from extending the window.
+    The original rows, including fringe minima, remain in the retained prefix.
+    """
+    qz = data.qz_a_inv[data.fit_mask]
+    observed = data.intensity_normalized[data.fit_mask]
+    tail = observed[-max(20, observed.size // 5) :]
+    background = max(0.0, float(np.median(tail)))
+    floor = data.r_floor
+    if data.intensity_sigma_normalized is not None:
+        sigma = data.intensity_sigma_normalized[data.fit_mask]
+        floor = max(floor, 3.0 * float(np.median(sigma[-tail.size :])))
+    supported = np.flatnonzero(median_filter(observed, size=5, mode="nearest") > background + 3.0 * floor)
+    stop = max(16, int(supported[-1]) + 1) if supported.size else min(16, qz.size)
+    return qz[:stop], observed[:stop]
 
 
 def scaled_qz4_transform(qz_a_inv: np.ndarray, values: np.ndarray) -> np.ndarray:
@@ -80,7 +104,19 @@ def spectral_thickness_candidates(
     peaks, _ = signal.find_peaks(spectrum[valid_indices])
     selected = valid_indices[peaks]
     ranked = selected[np.argsort(spectrum[selected])[::-1]][:max_candidates]
-    return np.sort(thickness[ranked])
+    return np.sort(_interpolated_spectral_peaks(spectrum, thickness, ranked))
+
+
+def _interpolated_spectral_peaks(spectrum, thickness, ranked):
+    """Quadratic log-amplitude interpolation resolves a peak between FFT bins."""
+    values = []
+    bin_width = thickness[1] - thickness[0]
+    for index in ranked:
+        left, center, right = np.log(np.maximum(spectrum[index - 1 : index + 2], np.finfo(float).tiny))
+        curvature = left - 2.0 * center + right
+        shift = 0.0 if curvature == 0.0 else np.clip(0.5 * (left - right) / curvature, -0.5, 0.5)
+        values.append(thickness[index] + shift * bin_width)
+    return np.asarray(values)
 
 
 def autocorrelation_thickness_candidates(

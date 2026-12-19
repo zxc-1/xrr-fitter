@@ -18,6 +18,7 @@ from xrr_fitter.analysis.diagnostics import (
     _normalized_centered_residuals,
     _ordered_data,
     _surface_spectrum,
+    residual_autocorrelation_scores,
 )
 from xrr_fitter.model.diagnostic_calibration import DiagnosticStatistic
 from xrr_fitter.model.fitting import FitEvaluationContext
@@ -35,11 +36,8 @@ def _acf_score(values: np.ndarray) -> float:
     normalized = _normalized_centered_residuals(values)
     if normalized is None:
         return 0.0
-    centered, denominator = normalized
-    lags = sorted(
-        abs(float(centered[:-lag] @ centered[lag:]) / denominator) for lag in range(1, min(20, values.size // 5) + 1)
-    )
-    return float(np.sqrt(values.size) / 3.0 * lags[-2])
+    lags = sorted(residual_autocorrelation_scores(normalized[0]))
+    return lags[-2] / 3.0
 
 
 def _scores(problem: FitEvaluationContext, data) -> tuple[tuple[str, float], ...]:

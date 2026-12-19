@@ -21,6 +21,7 @@ from xrr_fitter.fit.joint_problem import compile_joint_problem
 from xrr_fitter.fit.joint_sharing import initial_joint_vector
 from xrr_fitter.fit.local_search import SearchCancelled
 from xrr_fitter.fit.problem import compile_fit_problem
+from xrr_fitter.model.fitting import SearchBudget
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
 
 
@@ -144,10 +145,37 @@ def test_joint_solver_uses_the_shared_system_callbacks(monkeypatch) -> None:
     calls = _count_systems(monkeypatch)
     solved = module.solve_joint(problem, initial_joint_vector(problem), 5, None)
     assert len(calls) == solved.nfev
+    assert solved.converged
+    assert solved.stop_reason == "`gtol` termination condition is satisfied.:active_bound_projection"
     assert all(
         value.model_normalized.size == member.data.fit_mask.size
         for member, value in zip(problem.problems, solved.evaluation.local_evaluations, strict=True)
     )
+
+
+def test_joint_solver_reports_function_evaluation_budget_exhaustion() -> None:
+    module = import_module("xrr_fitter.fit.joint_solvers")
+    problem = _joint()
+
+    solved = module.solve_joint(problem, initial_joint_vector(problem), 1, None)
+
+    assert solved.evaluation.valid
+    assert solved.nfev == 1
+    assert solved.converged is False
+    assert solved.stop_reason == "max_nfev"
+
+
+def test_joint_bootstrap_rejects_function_evaluation_budget_exhaustion() -> None:
+    module = import_module("xrr_fitter.fit.joint_solvers")
+    original = _joint()
+    members = tuple(
+        replace(member, config=replace(member.config, budget=SearchBudget(0, 0, 1, 1, 1)))
+        for member in original.problems
+    )
+
+    fitted = module.refit_resampled_joint(original, initial_joint_vector(original), members)
+
+    assert fitted == "joint_fit_failed:max_nfev"
 
 
 def test_joint_system_keeps_constraint_failure_sentinels_and_recovers_at_next_point() -> None:

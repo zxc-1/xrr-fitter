@@ -193,3 +193,31 @@ def test_periodic_tangents_reuse_identical_expanded_optics() -> None:
     assert repeated_kz[1] is first_kz[1]
     assert repeated_interface[0] is first_interface[0]
     assert repeated_interface[1] is first_interface[1]
+    assert optics.phase_at(1)[0] is optics.phase_at(3)[0]
+    assert optics.phase_at(1)[1] is optics.phase_at(3)[1]
+
+    tangents[1][3, 1] += 1.0
+    different = module._PeriodicTangents(stack, module._inputs(q, stack, *tangents))
+    assert not np.array_equal(different.phase_at(1)[1], different.phase_at(3)[1])
+
+
+def test_normal_cell_power_omits_inactive_interface_parameters(monkeypatch):
+    module = import_module("xrr_fitter.physics.derivatives")
+    rng = np.random.default_rng(98421)
+    matrix = rng.normal(size=(31, 2, 2)) + 1j * rng.normal(size=(31, 2, 2))
+    tangent = rng.normal(size=(31, 2, 2, 5)) + 1j * rng.normal(size=(31, 2, 2, 5))
+    tangent[..., (1, 3)] = 0.0
+    expected = module._compose(matrix, tangent, matrix, tangent)
+    sizes = []
+    compose = module._compose
+
+    def record(left, dl, right, dr):
+        sizes.append(dl.shape[-1])
+        return compose(left, dl, right, dr)
+
+    monkeypatch.setattr(module, "_compose", record)
+    actual = module._power(matrix, tangent, 2)
+    assert sizes == [3]
+    np.testing.assert_array_equal(actual[0], expected[0])
+    np.testing.assert_allclose(actual[1], expected[1], rtol=1e-14, atol=1e-15)
+    np.testing.assert_array_equal(actual[1][..., (1, 3)], 0.0)

@@ -23,6 +23,7 @@ def test_direct_sld_pool_removes_only_repeated_complete_identities(limit, monkey
     data, structure = prepared_data(size=80), _direct_structure()
     instrument = InstrumentSpec(footprint_mode="none")
     constructed = []
+    generated = []
     make_start, protected_starts = candidates._make_start, candidates._protected_starts
 
     def record_protected(*args):
@@ -32,6 +33,11 @@ def test_direct_sld_pool_removes_only_repeated_complete_identities(limit, monkey
 
     def record_generated(*args):
         start = make_start(*args)
+        # Exercise inactive-axis identity collisions explicitly; the wider
+        # geometry pool need not encounter them by chance in its first 64 rows.
+        if len(generated) % 2:
+            start = generated[-1]
+        generated.append(start)
         constructed.append(start)
         return start
 
@@ -46,7 +52,8 @@ def test_direct_sld_pool_removes_only_repeated_complete_identities(limit, monkey
     assert pool == tuple(dict.fromkeys(constructed))
     assert pool[0].feature_key == "declared-baseline"
     assert pool[0].value("component.0.thickness_a") == structure.components[0].thickness_a
-    np.testing.assert_array_equal(rng.integers(2**32, size=3), [2195314465, 1158725112, 1322117304])
+    expected = {64: [3653403231, 2735729615, 2195314465], 512: [2195314465, 1158725112, 1322117304]}
+    np.testing.assert_array_equal(rng.integers(2**32, size=3), expected[limit])
 
 
 def test_equal_physical_values_keep_distinct_feature_families(monkeypatch) -> None:

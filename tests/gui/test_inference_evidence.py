@@ -157,3 +157,22 @@ def test_result_mode_and_residual_units_come_from_the_selected_candidate(qtbot, 
     text = _view(qtbot, _report(), mode=mode).text()
     assert f"结果模式：{label}" in text
     assert f"{residual} / {unit}" in text
+
+
+def test_partial_covariance_shows_measured_uncertainty_and_names_unidentified_nuisance():
+    from xrr_fitter.gui.results.inference_text import covariance_metadata
+    from xrr_fitter.gui.results.values import _sigma_by_name
+
+    names = ("component.0.thickness_a", "instrument.footprint_spill_angle_deg")
+    matrix = np.array([[4.0, np.nan], [np.nan, np.nan]])
+    evidence = CovarianceEvidence(names, matrix, "robust_sandwich_iid", 1, (names[1],))
+    report = _report(
+        correlation_names=names,
+        correlation_matrix=np.array([[1.0, np.nan], [np.nan, np.nan]]),
+        parameter_sigma=np.array([2.0, np.nan]),
+        covariance_evidence=evidence,
+    )
+    assert _sigma_by_name(report, "candidate-a") == {names[0]: 2.0}
+    text = " ".join(covariance_metadata(report))
+    assert "部分参数可用" in text
+    assert names[1] in text
