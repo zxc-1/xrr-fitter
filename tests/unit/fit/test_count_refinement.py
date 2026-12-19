@@ -335,7 +335,7 @@ def test_count_refit_accounts_for_both_coordinates_and_keeps_the_better_point(mo
     np.testing.assert_array_equal(result.unit_vector, start * (0.8 if second_better else 0.9))
 
 
-@pytest.mark.parametrize("seed", [7831002, 7831029, 9041228, 9041398, 9041272, 9041337])
+@pytest.mark.parametrize("seed", [7831002, 7831029, 7831143, 9041228, 9041398, 9041272, 9041337])
 def test_count_widths_can_escape_stalled_faces_within_the_original_budget(tmp_path, seed):
     from tests.support.default_import_metrics import reported_problem, truth_evaluation
     from tests.support.default_import_recovery import DEVELOPMENT_CASES, Acquisition, default_count_project
@@ -426,3 +426,27 @@ def test_new_cap_does_not_displace_a_better_width_probe(monkeypatch):
     result = count_refinement._solve_count(problem, start, 40, None)
     np.testing.assert_array_equal(result.unit_vector, probe)
     assert result.nfev == 9
+
+
+def test_unspent_work_confirms_the_better_unfinished_solution(monkeypatch):
+    from xrr_fitter.fit.local_search import LocalSearchResult
+
+    problem = _instrument_problem("backing.roughness_a")
+    start = scale_candidate(problem).unit_vector
+    evaluation = evaluate_model(problem, start)
+    calls = []
+
+    def solve(problem, unit, **kwargs):
+        calls.append(kwargs["max_nfev"])
+        if len(calls) == 1:
+            return LocalSearchResult(start * 0.9, evaluation, "max_nfev", calls[0])
+        if len(calls) == 2:
+            return LocalSearchResult(start, replace(evaluation, objective=2 * evaluation.objective), "ftol", 3)
+        np.testing.assert_array_equal(unit, start * 0.9)
+        return LocalSearchResult(unit, evaluation, "xtol", 2)
+
+    monkeypatch.setattr(count_refinement, "solve_local", solve)
+    result = count_refinement._solve_count(problem, start, 40, None)
+    assert calls == [20, 6, 17]
+    assert result.stop_reason.endswith("xtol")
+    assert result.nfev == 25

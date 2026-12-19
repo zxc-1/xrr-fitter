@@ -215,7 +215,24 @@ def _solve_count(problem, unit, maximum, cancelled):
     # Even without an upper hit the first solve can leave a zero width
     # with no derivative. Restart off that face, not at the stalled iterate.
     retry = _reflect_from_start(problem, unit, maximum - solved.nfev, cancelled, widths)
-    return _compare_steps(solved, retry, "cap_retry" if capped else "reflect_retry")
+    chosen = _compare_steps(solved, retry, "cap_retry" if capped else "reflect_retry")
+    return _finish_remaining(problem, chosen, maximum, cancelled, widths)
+
+
+def _finish_remaining(problem, chosen, maximum, cancelled, widths):
+    """A worse completed retry can leave work for the better, unfinished point."""
+    if chosen.nfev >= maximum or not evaluation_budget_exhausted(chosen.stop_reason):
+        return chosen
+    _poll(cancelled)
+    finish = solve_local(
+        problem,
+        chosen.unit_vector,
+        max_nfev=maximum - chosen.nfev,
+        cancelled=cancelled,
+        method="dogbox",
+        scaled_widths=widths,
+    )
+    return _compare_steps(chosen, finish, "resume_widths")
 
 
 def _refine(problem, old, cancelled):
