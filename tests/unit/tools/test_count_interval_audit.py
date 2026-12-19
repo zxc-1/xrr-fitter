@@ -29,13 +29,10 @@ def test_finite_sample_rank_uses_only_calibration_and_retains_failed_trials(load
     assert summary["radius"] == 37 / 16
     assert summary["calibration_count"] == 39
     assert summary["attempted"] == 4
-    assert summary["available"] == 2
-    assert summary["covered"] == 1
-    assert summary["conditional"] == 0.5
-    assert summary["all_trials"] == 0.25
+    assert (summary["available"], summary["covered"]) == (2, 1)
+    assert (summary["conditional"], summary["all_trials"]) == (0.5, 0.25)
     assert summary["median_width"] == pytest.approx(37 / 16 + 0.5)
-    assert summary["wald_available"] == 1
-    assert summary["wald_covered"] == 0
+    assert (summary["wald_available"], summary["wald_covered"]) == (1, 0)
     assert summary["confidence_level"] is None
 
 

@@ -95,17 +95,28 @@ def _coverage(pairs, attempted):
     }
 
 
+def _axes(rows, name):
+    return [row["parameters"][name] for row in rows if _eligible(row)]
+
+
+def _design_summary(axes, training):
+    return {
+        "excluded_covariance_axes": sum(axis["excluded"] for axis in axes),
+        "distinct_calibration_truths": len({axis["truth"] for axis in training}),
+    }
+
+
 def _metric(name, calibration, validation):
-    fit = _calibrate([row["parameters"][name] for row in calibration if _eligible(row)])
-    axes = [row["parameters"][name] for row in validation if _eligible(row)]
+    training = _axes(calibration, name)
+    fit = _calibrate(training)
+    axes = _axes(validation, name)
     n = len(validation)
     estimates = _coverage(((axis, _range(axis, fit["radius"])) for axis in axes), n)
     normal = _coverage(((axis, axis["bounds"]) for axis in axes), n)
     return {
         "attempted": n,
         "ineligible": n - len(axes),
-        "excluded_covariance_axes": sum(axis["excluded"] for axis in axes),
-        "distinct_calibration_truths": len({row["parameters"][name]["truth"] for row in calibration if _eligible(row)}),
+        **_design_summary(axes, training),
         "confidence_level": None,
         **fit,
         **estimates,
@@ -126,19 +137,22 @@ def _read(path):
         return [json.loads(line) for line in stream]
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("calibration", type=Path)
-    parser.add_argument("validation", type=Path)
-    args = parser.parse_args()
-    calibration, validation = _read(args.calibration), _read(args.validation)
+def _report(calibration, validation):
     metrics = compare(calibration, validation)
-    report = {
+    return {
         "scenario": calibration[0]["scenario"],
         "target_marginal_probability": 0.95,
         "scope": "Synthetic split prediction of absolute errors after diagnostics. No per-fit confidence claim.",
         "parameters": metrics,
     }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("calibration", type=Path)
+    parser.add_argument("validation", type=Path)
+    args = parser.parse_args()
+    report = _report(_read(args.calibration), _read(args.validation))
     print(json.dumps(report, allow_nan=False, indent=2))
 
 
