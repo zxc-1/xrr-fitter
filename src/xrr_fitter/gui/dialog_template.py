@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -260,6 +261,21 @@ class StyledDialog(QDialog):
             root.addWidget(self.button_box)
 
 
+def widget_available_geometry(widget: QWidget) -> QRect:
+    """Resolve screen bounds without calling QWidget.screen().
+
+    PySide6 6.11 binds the QScreen wrapper returned by QWidget.screen() as a
+    Shiboken child of the widget; re-parenting that wrapper across two cyclic
+    dialogs and running garbage collection frees QApplication's live QScreen*.
+    """
+    parent = widget.parentWidget()
+    anchor = parent if not widget.isVisible() and parent is not None else widget
+    screen = QGuiApplication.screenAt(anchor.mapToGlobal(anchor.rect().center()))
+    if screen is None:
+        screen = QGuiApplication.primaryScreen()
+    return screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1080)
+
+
 def dialog_layout(
     dialog: QDialog,
     subtitle: str,
@@ -276,7 +292,7 @@ def dialog_layout(
     body.setContentsMargins(pad_h, pad_v, pad_h, pad_v)
     body.setSpacing(10 if compact_header else 14)
     dialog.setProperty("studioDialog", True)
-    available = dialog.screen().availableGeometry()
+    available = widget_available_geometry(dialog)
     dialog.setMinimumWidth(min(width, int(available.width() * 0.9)))
     if heading:
         hdr, title_lbl, rule = build_studio_modal_header(

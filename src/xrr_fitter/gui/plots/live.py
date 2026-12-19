@@ -160,6 +160,12 @@ class ObjectiveTracePlot(pg.PlotWidget):
             axis.setPen(muted)
         self.showGrid(x=True, y=True, alpha=palette.grid[3])
 
+    def paintEvent(self, event: object) -> None:
+        if self.closed:
+            return
+        _owner = self.window()
+        super().paintEvent(event)
+
 
 class LiveReflectivityPlot(LiveAnnotationMixin, pg.PlotWidget):
     """One reflectivity pane with an owned preview curve and native gestures.
@@ -915,25 +921,44 @@ class LiveReflectivityPlot(LiveAnnotationMixin, pg.PlotWidget):
         if not self._released:
             self.apply_palette(theme.current_plot_palette())
 
+    def _disconnect_pairs(self) -> list[tuple[object, object]]:
+        pairs: list[tuple[object, object]] = []
+        scene = self.scene()
+        if scene is not None:
+            pairs.extend(((scene.sigMouseClicked, self._on_scene_clicked), (scene.sigMouseMoved, self._on_scene_moved)))
+        view_box = getattr(self.plot_item, "vb", None)
+        if view_box is not None:
+            pairs.extend(
+                (
+                    (view_box.sigRangeChanged, self._reposition_annotations),
+                    (view_box.sigResized, self._reposition_annotations),
+                    (view_box.sigRangeChangedManually, self._mirror_x_range),
+                )
+            )
+        if self.range_item is not None:
+            pairs.append((self.range_item.sigRegionChangeFinished, self._emit_range))
+        return pairs
+
     def release(self) -> None:
         if self._released:
             return
         self._released = True
         self._x_peers = ()
-        signals: list[tuple[object, object]] = [
-            (self.scene().sigMouseClicked, self._on_scene_clicked),
-            (self.scene().sigMouseMoved, self._on_scene_moved),
-            (self.plot_item.vb.sigRangeChanged, self._reposition_annotations),
-            (self.plot_item.vb.sigResized, self._reposition_annotations),
-            (self.plot_item.vb.sigRangeChangedManually, self._mirror_x_range),
-        ]
-        if self.range_item is not None:
-            signals.append((self.range_item.sigRegionChangeFinished, self._emit_range))
-        for signal, slot in signals:
+        for signal, slot in self._disconnect_pairs():
             try:
                 signal.disconnect(slot)
             except (RuntimeError, TypeError):
                 pass
+
+    def paintEvent(self, event: object) -> None:
+        if self._released or self.closed:
+            return
+        _owner = self.window()
+        super().paintEvent(event)
+
+    def close(self) -> None:
+        self.release()
+        super().close()
 
     def closeEvent(self, event: object) -> None:
         self.release()

@@ -231,6 +231,7 @@ class DiagnosticCanvas(FigureCanvasQTAgg):
             return
         if not self.isVisible():
             return
+        _owner = self.window()
         self._draw_pending = False
         self.renderer = self.get_renderer()
         self.renderer.clear()
@@ -242,6 +243,12 @@ class DiagnosticCanvas(FigureCanvasQTAgg):
             if not self._released and deleted not in str(error):
                 raise
             self._released = True
+
+    def paintEvent(self, event: object) -> None:
+        if self._released:
+            return
+        _owner = self.window()
+        super().paintEvent(event)
 
     def showEvent(self, event: object) -> None:
         super().showEvent(event)
