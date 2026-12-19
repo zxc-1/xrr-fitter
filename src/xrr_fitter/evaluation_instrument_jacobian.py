@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
-
 import numpy as np
 
 from xrr_fitter.evaluation_geometry import (
@@ -82,7 +80,7 @@ from xrr_fitter.model.structure import (
 )
 from xrr_fitter.physics.derivatives import (
     parratt_reflectivity_jacobian,
-    smear_with_widths_jacobian,
+    smear_parratt_jacobian,
 )
 from xrr_fitter.physics.geometry import DifferentiableStack
 from xrr_fitter.physics.parratt import parratt_reflectivity
@@ -352,21 +350,16 @@ def _single_wavelength_smeared_jacobian(
             value_jacobians["instrument.sigma_theta_deg"],
             theta_jacobian.shape,
         ).copy()
-        return smear_with_widths_jacobian(
+        return smear_parratt_jacobian(
             theta_deg,
             theta_jacobian,
             widths,
             width_jacobian,
-            partial(
-                _theta_reflectivity_with_jacobian,
-                differentiable,
-                wavelength_a,
-            ),
-            primal_function=partial(
-                _primal_theta_reflectivity,
-                differentiable.stack,
-                wavelength_a,
-            ),
+            differentiable.stack,
+            differentiable.thickness_jacobian,
+            differentiable.sld_jacobian,
+            differentiable.roughness_jacobian,
+            wavelength_a=wavelength_a,
         )
     if problem.instrument.resolution_domain != "q":
         raise ValueError("resolution_domain must be q or theta")
@@ -385,13 +378,16 @@ def _single_wavelength_smeared_jacobian(
         point_sigma,
         point_sigma_jacobian,
     )
-    return smear_with_widths_jacobian(
+    return smear_parratt_jacobian(
         qz,
         qz_jacobian,
         widths,
         width_jacobian,
-        partial(_reflectivity_with_jacobian, differentiable),
-        primal_function=partial(parratt_reflectivity, stack=differentiable.stack),
+        differentiable.stack,
+        differentiable.thickness_jacobian,
+        differentiable.sld_jacobian,
+        differentiable.roughness_jacobian,
+        wavelength_a=0.0,
     )
 
 

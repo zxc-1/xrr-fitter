@@ -8,6 +8,9 @@ from collections.abc import Callable
 import numpy as np
 
 from xrr_fitter.model.instrument import PhysicsDiagnostic
+from xrr_fitter.model.slab_stack import SlabStack
+from xrr_fitter.physics import _kernel
+from xrr_fitter.physics.parratt import span_tuples
 
 
 def _gauss_rules(orders: tuple[int, ...]) -> dict[int, tuple[np.ndarray, np.ndarray]]:
@@ -16,6 +19,10 @@ def _gauss_rules(orders: tuple[int, ...]) -> dict[int, tuple[np.ndarray, np.ndar
 
 ORDERS = (17, 33, 65)
 RULES = _gauss_rules(ORDERS)
+_C_RULES = tuple(
+    (np.ascontiguousarray(RULES[order][0], dtype=np.float64), np.ascontiguousarray(RULES[order][1], dtype=np.float64))
+    for order in ORDERS
+)
 # Bound temporary arrays while amortizing validation and tangent setup for
 # common 1200-point scans. The quadrature nodes and acceptance rule are unchanged.
 MAX_QUERY_VALUES = 8192
@@ -225,17 +232,12 @@ def smear_with_widths(
     return result.reshape(samples.shape)
 
 
-def gaussian_smear(
-    qz_a_inv: np.ndarray,
-    ideal_reflectivity: Callable[[np.ndarray], np.ndarray],
-    relative_sigma: float = 0.0,
-    absolute_sigma_a_inv: float = 0.0,
-    sigma_q_a_inv: np.ndarray | None = None,
-    diagnostic_callback: Callable[[PhysicsDiagnostic], None] | None = None,
-    *,
-    emit_warning: bool = True,
+def _combined_q_widths(
+    qz: np.ndarray,
+    relative_sigma: float,
+    absolute_sigma_a_inv: float,
+    sigma_q_a_inv: np.ndarray | None,
 ) -> np.ndarray:
-    qz = _nonnegative(qz_a_inv, "qz_a_inv")
     _nonnegative_scalar(relative_sigma, "relative_sigma")
     _nonnegative_scalar(absolute_sigma_a_inv, "absolute_sigma_a_inv")
     point_width = np.zeros_like(qz) if sigma_q_a_inv is None else _nonnegative(sigma_q_a_inv, "sigma_q_a_inv")
@@ -248,6 +250,21 @@ def gaussian_smear(
     if np.any(overflowed):
         stable = np.hypot(np.hypot(relative_width[overflowed], absolute_sigma_a_inv), point_width[overflowed])
         widths[overflowed] = stable
+    return _nonnegative(widths, "smearing widths")
+
+
+def gaussian_smear(
+    qz_a_inv: np.ndarray,
+    ideal_reflectivity: Callable[[np.ndarray], np.ndarray],
+    relative_sigma: float = 0.0,
+    absolute_sigma_a_inv: float = 0.0,
+    sigma_q_a_inv: np.ndarray | None = None,
+    diagnostic_callback: Callable[[PhysicsDiagnostic], None] | None = None,
+    *,
+    emit_warning: bool = True,
+) -> np.ndarray:
+    qz = _nonnegative(qz_a_inv, "qz_a_inv")
+    widths = _combined_q_widths(qz, relative_sigma, absolute_sigma_a_inv, sigma_q_a_inv)
     return smear_with_widths(
         qz,
         widths,
@@ -271,6 +288,83 @@ def theta_domain_smear(
         theta,
         np.full_like(theta, sigma_theta_deg),
         ideal_reflectivity,
+        diagnostic_callback,
+        emit_warning=emit_warning,
+    )
+
+
+def _smear_parratt_samples(
+    samples: np.ndarray,
+    widths: np.ndarray,
+    wavelength_a: float,
+    stack: SlabStack,
+    diagnostic_callback: Callable[[PhysicsDiagnostic], None] | None,
+    *,
+    emit_warning: bool,
+) -> np.ndarray:
+    (n17, w17), (n33, w33), (n65, w65) = _C_RULES
+    accepted, unresolved = _kernel.smear_parratt(
+        np.ascontiguousarray(samples.ravel(), dtype=np.float64),
+        np.ascontiguousarray(widths.ravel(), dtype=np.float64),
+        float(wavelength_a),
+        np.ascontiguousarray(stack.sld_a2, dtype=np.complex128),
+        np.ascontiguousarray(stack.thickness_a, dtype=np.float64),
+        np.ascontiguousarray(stack.roughness_a, dtype=np.float64),
+        span_tuples(stack),
+        n17,
+        w17,
+        n33,
+        w33,
+        n65,
+        w65,
+    )
+    if unresolved:
+        _emit_unconverged(unresolved, diagnostic_callback, emit_warning=emit_warning)
+    return accepted.reshape(samples.shape)
+
+
+def smear_parratt_q(
+    qz_a_inv: np.ndarray,
+    stack: SlabStack,
+    relative_sigma: float = 0.0,
+    absolute_sigma_a_inv: float = 0.0,
+    sigma_q_a_inv: np.ndarray | None = None,
+    diagnostic_callback: Callable[[PhysicsDiagnostic], None] | None = None,
+    *,
+    emit_warning: bool = True,
+) -> np.ndarray:
+    """Evaluate fused q-domain Gauss-Hermite smeared Parratt reflectivity in C11."""
+    qz = _nonnegative(qz_a_inv, "qz_a_inv")
+    widths = _combined_q_widths(qz, relative_sigma, absolute_sigma_a_inv, sigma_q_a_inv)
+    return _smear_parratt_samples(
+        qz,
+        widths,
+        0.0,
+        stack,
+        diagnostic_callback,
+        emit_warning=emit_warning,
+    )
+
+
+def smear_parratt_theta(
+    theta_deg: np.ndarray,
+    stack: SlabStack,
+    wavelength_a: float,
+    sigma_theta_deg: float = 0.0,
+    diagnostic_callback: Callable[[PhysicsDiagnostic], None] | None = None,
+    *,
+    emit_warning: bool = True,
+) -> np.ndarray:
+    """Evaluate fused theta-domain Gauss-Hermite smeared Parratt reflectivity in C11."""
+    if not np.isfinite(wavelength_a) or wavelength_a <= 0.0:
+        raise ValueError("wavelength_a must be positive and finite")
+    theta = _nonnegative(theta_deg, "theta_deg")
+    _nonnegative_scalar(sigma_theta_deg, "sigma_theta_deg")
+    return _smear_parratt_samples(
+        theta,
+        np.full_like(theta, sigma_theta_deg),
+        wavelength_a,
+        stack,
         diagnostic_callback,
         emit_warning=emit_warning,
     )

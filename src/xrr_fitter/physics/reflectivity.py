@@ -11,7 +11,9 @@ from xrr_fitter.model.instrument import PhysicsDiagnostic
 from xrr_fitter.model.slab_stack import SlabStack
 from xrr_fitter.physics.footprint import footprint_factor
 from xrr_fitter.physics.parratt import parratt_reflectivity
-from xrr_fitter.physics.resolution import gaussian_smear, theta_domain_smear
+from xrr_fitter.physics.resolution import gaussian_smear, smear_parratt_q, smear_parratt_theta
+
+_DEFAULT_PARRATT = parratt_reflectivity
 
 
 def qz_from_theta_deg(theta_deg: np.ndarray, wavelength_a: float) -> np.ndarray:
@@ -70,18 +72,42 @@ def _single_wavelength(
     emit_warning: bool,
 ) -> np.ndarray:
     _validate_resolution(domain, relative, absolute, sigma_theta, point_sigma)
+    if parratt_reflectivity is not _DEFAULT_PARRATT:
+        if domain == "theta":
+            return gaussian_smear(
+                theta,
+                lambda query: parratt_reflectivity(qz_from_theta_deg(query, wavelength), stack),
+                absolute_sigma_a_inv=sigma_theta,
+                diagnostic_callback=callback,
+                emit_warning=emit_warning,
+            )
+        qz = qz_from_theta_deg(theta, wavelength)
+        return gaussian_smear(
+            qz,
+            lambda query: parratt_reflectivity(query, stack),
+            relative_sigma=relative,
+            absolute_sigma_a_inv=absolute,
+            sigma_q_a_inv=point_sigma,
+            diagnostic_callback=callback,
+            emit_warning=emit_warning,
+        )
     if domain == "theta":
-        return theta_domain_smear(
+        if sigma_theta == 0.0:
+            return parratt_reflectivity(qz_from_theta_deg(theta, wavelength), stack)
+        return smear_parratt_theta(
             theta,
-            lambda query: parratt_reflectivity(qz_from_theta_deg(query, wavelength), stack),
+            stack,
+            wavelength,
             sigma_theta,
             callback,
             emit_warning=emit_warning,
         )
     qz = qz_from_theta_deg(theta, wavelength)
-    return gaussian_smear(
+    if relative == 0.0 and absolute == 0.0 and point_sigma is None:
+        return parratt_reflectivity(qz, stack)
+    return smear_parratt_q(
         qz,
-        lambda query: parratt_reflectivity(query, stack),
+        stack,
         relative,
         absolute,
         point_sigma,

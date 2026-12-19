@@ -47,6 +47,10 @@ namespaces = false
 [tool.setuptools.dynamic]
 version = {attr = "xrr_fitter.version.__version__"}
 
+[[tool.setuptools.ext-modules]]
+name = "xrr_fitter.physics._kernel"
+sources = ["src/xrr_fitter/physics/_kernel.c"]
+
 # Extra direct requirements needed to freeze the Windows standalone executable.
 # Deliberately not an optional-dependencies group: every extras group is injected
 # into the published wheel's Requires-Dist, and PyInstaller is a build-time tool

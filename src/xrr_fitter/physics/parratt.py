@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
 import numpy as np
 
-from xrr_fitter.model.slab_stack import PeriodicSpan, SlabStack
+from xrr_fitter.model.slab_stack import SlabStack
+from xrr_fitter.physics import _kernel
 
 BRANCH_EPSILON_A2 = 1e-36
 
@@ -90,21 +89,6 @@ def _fresnel_amplitudes(wavevectors: np.ndarray, roughness: np.ndarray) -> np.nd
     return reflection
 
 
-def _standard_reflectivity(qz: np.ndarray, stack: SlabStack) -> np.ndarray:
-    # The entry point owns q validation and SlabStack owns its immutable arrays.
-    kz = _layer_wavevectors(qz.ravel(), stack.sld_a2)
-    reflection = _fresnel_amplitudes(kz, stack.roughness_a)
-    amplitude = reflection[:, -1]
-    for interface in range(reflection.shape[1] - 2, -1, -1):
-        lower = interface + 1
-        propagated = amplitude * np.exp(-2j * kz[:, lower] * stack.thickness_a[lower])
-        denominator = 1.0 + reflection[:, interface] * propagated
-        if np.any(denominator == 0.0):
-            raise FloatingPointError("zero Parratt denominator")
-        amplitude = (reflection[:, interface] + propagated) / denominator
-    return (np.abs(amplitude) ** 2).reshape(qz.shape)
-
-
 def mobius_inverse_scale(matrix: np.ndarray) -> np.ndarray:
     """Compute one real multiplier per 2x2 transform, shared by all its derivatives."""
     upper = np.maximum(np.abs(matrix[:, 0, 0]), np.abs(matrix[:, 0, 1]))
@@ -119,162 +103,19 @@ def normalize_mobius(matrix: np.ndarray) -> np.ndarray:
     return matrix * mobius_inverse_scale(matrix)[:, None, None]
 
 
-def _compose_mobius(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-    product = np.empty_like(left)
-    product[:, 0, 0] = left[:, 0, 0] * right[:, 0, 0] + left[:, 0, 1] * right[:, 1, 0]
-    product[:, 0, 1] = left[:, 0, 0] * right[:, 0, 1] + left[:, 0, 1] * right[:, 1, 1]
-    product[:, 1, 0] = left[:, 1, 0] * right[:, 0, 0] + left[:, 1, 1] * right[:, 1, 0]
-    product[:, 1, 1] = left[:, 1, 0] * right[:, 0, 1] + left[:, 1, 1] * right[:, 1, 1]
-    return normalize_mobius(product)
-
-
-def _mobius_power(matrix: np.ndarray, exponent: int) -> np.ndarray:
-    result: np.ndarray | None = None
-    base = matrix
-    remaining = exponent
-    while remaining:
-        if remaining & 1:
-            result = base.copy() if result is None else _compose_mobius(result, base)
-        remaining >>= 1
-        if remaining:
-            base = _compose_mobius(base, base)
-    if result is not None:
-        return result
-    identity = np.zeros_like(matrix)
-    identity[:, 0, 0] = 1.0
-    identity[:, 1, 1] = 1.0
-    return identity
-
-
-@dataclass(slots=True)
-class _PeriodicOptics:
-    qz: np.ndarray
-    stack: SlabStack
-    flat_qz: np.ndarray = field(init=False)
-    kz_cache: dict[complex, np.ndarray] = field(default_factory=dict)
-    interface_cache: dict[tuple[complex, complex, float], np.ndarray] = field(default_factory=dict)
-    phase_cache: dict[tuple[complex, float], np.ndarray] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        self.flat_qz = self.qz.ravel()
-
-    def kz_at(self, medium: int) -> np.ndarray:
-        key = complex(self.stack.sld_a2[medium])
-        cached = self.kz_cache.get(key)
-        if cached is not None:
-            return cached
-        relative = complex(self.stack.sld_a2[medium] - self.stack.sld_a2[0])
-        if relative.imag == 0.0:
-            relative = complex(relative.real, BRANCH_EPSILON_A2)
-        kz = select_decaying_branch(np.sqrt(((self.flat_qz / 2.0) ** 2 - 4.0 * np.pi * relative).astype(np.complex128)))
-        self.kz_cache[key] = kz
-        return kz
-
-    def phase_at(self, medium: int) -> np.ndarray:
-        thickness = self.stack.thickness_a[medium]
-        key = (complex(self.stack.sld_a2[medium]), float(thickness))
-        if key not in self.phase_cache:
-            self.phase_cache[key] = np.exp(-2j * self.kz_at(medium) * thickness)
-        return self.phase_cache[key]
-
-    def interface_at(self, interface: int) -> np.ndarray:
-        key = (
-            complex(self.stack.sld_a2[interface]),
-            complex(self.stack.sld_a2[interface + 1]),
-            float(self.stack.roughness_a[interface]),
-        )
-        cached = self.interface_cache.get(key)
-        if cached is not None:
-            return cached
-        upper = self.kz_at(interface)
-        lower = self.kz_at(interface + 1)
-        denominator = upper + lower
-        if np.any(denominator == 0.0):
-            raise FloatingPointError("zero Fresnel denominator")
-        reflection = (upper - lower) / denominator
-        reflection *= np.exp(-2.0 * upper * lower * self.stack.roughness_a[interface] ** 2)
-        self.interface_cache[key] = reflection
-        return reflection
-
-
-def _layer_transform(optics: _PeriodicOptics, medium: int) -> np.ndarray:
-    reflection = optics.interface_at(medium - 1)
-    phase = optics.phase_at(medium)
-    matrix = np.empty((optics.flat_qz.size, 2, 2), dtype=np.complex128)
-    matrix[:, 0, 0] = phase
-    matrix[:, 0, 1] = reflection
-    matrix[:, 1, 0] = reflection * phase
-    matrix[:, 1, 1] = 1.0
-    return matrix
-
-
-def _layer_product(optics: _PeriodicOptics, start: int, count: int) -> np.ndarray:
-    result = normalize_mobius(_layer_transform(optics, start))
-    for medium in range(start + 1, start + count):
-        result = _compose_mobius(result, _layer_transform(optics, medium))
-    return result
-
-
-def _apply_transform(matrix: np.ndarray, amplitude: np.ndarray) -> np.ndarray:
-    numerator = matrix[:, 0, 0] * amplitude + matrix[:, 0, 1]
-    denominator = matrix[:, 1, 0] * amplitude + matrix[:, 1, 1]
-    if np.any(denominator == 0.0):
-        raise FloatingPointError("zero periodic Parratt denominator")
-    return numerator / denominator
-
-
-def _apply_layer(optics: _PeriodicOptics, amplitude: np.ndarray, medium: int) -> np.ndarray:
-    reflection = optics.interface_at(medium - 1)
-    propagated = amplitude * optics.phase_at(medium)
-    denominator = 1.0 + reflection * propagated
-    if np.any(denominator == 0.0):
-        raise FloatingPointError("zero periodic Parratt denominator")
-    return (reflection + propagated) / denominator
-
-
-def _apply_range(optics: _PeriodicOptics, amplitude: np.ndarray, indices: range) -> np.ndarray:
-    for medium in indices:
-        amplitude = _apply_layer(optics, amplitude, medium)
-    return amplitude
-
-
-def _apply_span(
-    optics: _PeriodicOptics, amplitude: np.ndarray, cursor: int, span: PeriodicSpan
-) -> tuple[np.ndarray, int]:
-    stop = span.start_medium + span.layer_count * span.repeats
-    amplitude = _apply_range(optics, amplitude, range(cursor, stop - 1, -1))
-    normal = _layer_product(optics, span.start_medium + span.layer_count, span.layer_count)
-    amplitude = _apply_transform(_mobius_power(normal, span.repeats - 1), amplitude)
-    first_stop = span.start_medium + span.layer_count - 1
-    amplitude = _apply_range(optics, amplitude, range(first_stop, span.start_medium - 1, -1))
-    return amplitude, span.start_medium - 1
-
-
-def _periodic_reflectivity(qz: np.ndarray, stack: SlabStack) -> np.ndarray:
-    optics = _PeriodicOptics(qz, stack)
-    amplitude = optics.interface_at(stack.roughness_a.size - 1)
-    cursor = stack.thickness_a.size - 2
-    for span in reversed(stack.periodic_spans):
-        amplitude, cursor = _apply_span(optics, amplitude, cursor, span)
-    amplitude = _apply_range(optics, amplitude, range(cursor, 0, -1))
-    return (np.abs(amplitude) ** 2).reshape(qz.shape)
+def span_tuples(stack: SlabStack) -> tuple[tuple[int, int, int], ...]:
+    """Extract compact integer span coordinates for the C11 optical kernel."""
+    return tuple((span.start_medium, span.layer_count, span.repeats) for span in stack.periodic_spans)
 
 
 def parratt_reflectivity(qz_a_inv: np.ndarray, stack: SlabStack) -> np.ndarray:
     """Evaluate reflectivity through ordinary recurrence or periodic Mobius powers."""
     qz = _validated_qz(qz_a_inv)
-    try:
-        # Treat overflow/invalid/divide as a candidate-domain failure instead of
-        # allowing NumPy warnings to turn into a published NaN curve. Underflow
-        # is benign for exponentially decaying propagation and remains ignored.
-        with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
-            result = _periodic_reflectivity(qz, stack) if stack.periodic_spans else _standard_reflectivity(qz, stack)
-    except FloatingPointError as error:
-        # Preserve explicit denominator/transform diagnostics while normalizing
-        # NumPy's arithmetic errors to the public finite-value contract.
-        if str(error).startswith(("zero ", "invalid periodic Parratt transform")):
-            raise
-        raise FloatingPointError(f"nonfinite Parratt arithmetic: {error}") from error
-    if np.any(~np.isfinite(result)):
-        raise FloatingPointError("nonfinite Parratt reflectivity")
-    return result
+    values = _kernel.parratt_reflectivity(
+        np.ascontiguousarray(qz.ravel(), dtype=np.float64),
+        np.ascontiguousarray(stack.sld_a2, dtype=np.complex128),
+        np.ascontiguousarray(stack.thickness_a, dtype=np.float64),
+        np.ascontiguousarray(stack.roughness_a, dtype=np.float64),
+        span_tuples(stack),
+    )
+    return values.reshape(qz.shape)

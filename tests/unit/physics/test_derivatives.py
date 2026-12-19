@@ -164,60 +164,49 @@ def test_parratt_jacobian_evaluates_only_active_tangent_columns(monkeypatch, per
     np.testing.assert_array_equal(jacobian[:, (1, 3)], 0.0)
 
 
-def test_periodic_tangents_reuse_identical_expanded_optics() -> None:
-    module = import_module("xrr_fitter.physics.derivatives")
-    stack = SlabStack(
-        [0, 28, 42, 28, 42, 0],
-        [
-            0j,
-            55e-6 + 1.4e-6j,
-            20e-6 + 0.2e-6j,
-            55e-6 + 1.4e-6j,
-            20e-6 + 0.2e-6j,
-            24e-6 + 0.3e-6j,
-        ],
-        [2.5, 4, 3, 4, 5],
-        (PeriodicSpan(1, 2, 2),),
-    )
-    q = np.linspace(0.01, 0.3, 80)
-    tangents = _tangents(stack, q)
-    inputs = module._inputs(q, stack, *tangents)
-    optics = module._PeriodicTangents(stack, inputs)
-
-    first_kz = optics.kz_at(1)
-    repeated_kz = optics.kz_at(3)
-    first_interface = optics.interface_at(1)
-    repeated_interface = optics.interface_at(3)
-
-    assert repeated_kz[0] is first_kz[0]
-    assert repeated_kz[1] is first_kz[1]
-    assert repeated_interface[0] is first_interface[0]
-    assert repeated_interface[1] is first_interface[1]
-    assert optics.phase_at(1)[0] is optics.phase_at(3)[0]
-    assert optics.phase_at(1)[1] is optics.phase_at(3)[1]
-
-    tangents[1][3, 1] += 1.0
-    different = module._PeriodicTangents(stack, module._inputs(q, stack, *tangents))
-    assert not np.array_equal(different.phase_at(1)[1], different.phase_at(3)[1])
+def test_periodic_tangents_preserve_distinct_top_and_backing_derivatives() -> None:
+    repeats = 6
+    thickness = np.array([0] + [28, 42] * repeats + [0], float)
+    sld = np.array([0j] + [55e-6 + 1.4e-6j, 20e-6 + 0.2e-6j] * repeats + [24e-6 + 0.3e-6j])
+    roughness = np.array([2.5, 4] + [3, 4] * (repeats - 1) + [5], float)
+    expanded = SlabStack(thickness, sld, roughness)
+    periodic = SlabStack(thickness, sld, roughness, (PeriodicSpan(1, 2, repeats),))
+    q = np.linspace(0.02, 0.4, 80)
+    q_jac = np.zeros((q.size, 5))
+    thick_jac = np.zeros((thickness.size, 5))
+    thick_jac[1:-1:2, 1] = 1.0
+    sld_jac = np.zeros((sld.size, 5), complex)
+    sld_jac[-1, 3] = 1e-6
+    rough_jac = np.zeros((roughness.size, 5))
+    rough_jac[0, 0] = 1.0
+    rough_jac[2:-1:2, 2] = 1.0
+    rough_jac[-1, 4] = 1.0
+    tangents = (q_jac, thick_jac, sld_jac, rough_jac)
+    exp_val, exp_jac = parratt_reflectivity_jacobian(q, expanded, *tangents)
+    per_val, per_jac = parratt_reflectivity_jacobian(q, periodic, *tangents)
+    np.testing.assert_allclose(per_val, exp_val, rtol=5e-12, atol=2e-14)
+    np.testing.assert_allclose(per_jac, exp_jac, rtol=2e-9, atol=2e-10)
+    assert not np.allclose(per_jac[:, 0], per_jac[:, 2])
 
 
-def test_normal_cell_power_omits_inactive_interface_parameters(monkeypatch):
-    module = import_module("xrr_fitter.physics.derivatives")
-    rng = np.random.default_rng(98421)
-    matrix = rng.normal(size=(31, 2, 2)) + 1j * rng.normal(size=(31, 2, 2))
-    tangent = rng.normal(size=(31, 2, 2, 5)) + 1j * rng.normal(size=(31, 2, 2, 5))
-    tangent[..., (1, 3)] = 0.0
-    expected = module._compose(matrix, tangent, matrix, tangent)
-    sizes = []
-    compose = module._compose
-
-    def record(left, dl, right, dr):
-        sizes.append(dl.shape[-1])
-        return compose(left, dl, right, dr)
-
-    monkeypatch.setattr(module, "_compose", record)
-    actual = module._power(matrix, tangent, 2)
-    assert sizes == [3]
-    np.testing.assert_array_equal(actual[0], expected[0])
-    np.testing.assert_allclose(actual[1], expected[1], rtol=1e-14, atol=1e-15)
-    np.testing.assert_array_equal(actual[1][..., (1, 3)], 0.0)
+def test_normal_cell_power_omits_inactive_interface_parameters() -> None:
+    repeats = 16
+    thickness = np.array([0] + [28, 42] * repeats + [0], float)
+    sld = np.array([0j] + [55e-6 + 1.4e-6j, 20e-6 + 0.2e-6j] * repeats + [24e-6 + 0.3e-6j])
+    roughness = np.array([2.5, 4] + [3, 4] * (repeats - 1) + [5], float)
+    expanded = SlabStack(thickness, sld, roughness)
+    periodic = SlabStack(thickness, sld, roughness, (PeriodicSpan(1, 2, repeats),))
+    q = np.linspace(0.01, 0.35, 64)
+    q_jac = np.zeros((q.size, 5))
+    thick_jac = np.zeros((thickness.size, 5))
+    thick_jac[1:-1:2, 0] = 0.8
+    thick_jac[2:-1:2, 2] = 1.2
+    sld_jac = np.zeros((sld.size, 5), complex)
+    rough_jac = np.zeros((roughness.size, 5))
+    rough_jac[0, 4] = 0.5
+    tangents = (q_jac, thick_jac, sld_jac, rough_jac)
+    exp_val, exp_jac = parratt_reflectivity_jacobian(q, expanded, *tangents)
+    per_val, per_jac = parratt_reflectivity_jacobian(q, periodic, *tangents)
+    np.testing.assert_allclose(per_val, exp_val, rtol=5e-12, atol=2e-14)
+    np.testing.assert_allclose(per_jac, exp_jac, rtol=2e-9, atol=2e-10)
+    np.testing.assert_array_equal(per_jac[:, (1, 3)], 0.0)
