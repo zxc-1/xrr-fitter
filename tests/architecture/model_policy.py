@@ -3,7 +3,8 @@
 MODEL_ALLOWED = {
     "data": set(),
     "instrument": set(),
-    "automation": {"data", "instrument"},
+    "automation": {"data", "instrument", "result_messages"},
+    "result_messages": set(),
     "structure": set(),
     "parameters": set(),
     "constraint_expression": {"parameters"},
@@ -27,6 +28,7 @@ MODEL_ALLOWED = {
     "profile": {"fitting"},
     "provenance": {"fitting", "evaluation", "diagnostic_calibration"},
     "analysis": {
+        "result_messages",
         "inference",
         "bootstrap",
         "joint_bootstrap_provenance",
@@ -50,6 +52,6 @@ MODEL_ALLOWED = {
         "project_joint_ranking",
         "joint_bootstrap_provenance",
     },
-    "operations": {"automation", "fitting", "analysis", "project"},
+    "operations": {"automation", "fitting", "analysis", "project", "result_messages"},
     "export": {"data", "fitting", "analysis", "project", "operations"},
 }

@@ -102,10 +102,11 @@ def test_acf_score_is_the_second_absolute_lag_not_lag_one():
     values = np.random.default_rng(119).normal(size=400)
     values[2:] += 0.9 * values[:-2]
     centered = values - values.mean()
-    lags = sorted(abs(float(centered[:-k] @ centered[k:] / (centered @ centered))) for k in range(1, 21))
+    pairs = (centered[:-k] * centered[k:] for k in range(1, 21))
+    lags = sorted(abs(float(pair.sum() / np.linalg.norm(pair))) for pair in pairs)
     result = _statistics().residual_statistics(_problem(), values)
     acf = next(item for item in result if item.kind == "acf")
-    assert acf.observed == pytest.approx(np.sqrt(400) / 3 * lags[-2])
+    assert acf.observed == pytest.approx(lags[-2] / 3)
 
 
 def test_masked_nan_is_allowed_but_fitted_nan_is_unavailable():

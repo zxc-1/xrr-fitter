@@ -18,7 +18,8 @@ def test_analytic_tangent_matches_centered_difference() -> None:
     np.testing.assert_allclose(jacobian[:, 0], finite, rtol=2e-7, atol=2e-10)
 
 
-def test_compose_batches_periodic_tangent_product_rule(monkeypatch) -> None:
+@pytest.mark.parametrize("count", (0, 1, 2, 6))
+def test_compose_batches_periodic_tangent_product_rule(monkeypatch, count) -> None:
     module = import_module("xrr_fitter.physics.derivatives")
     rng = np.random.default_rng(20240607)
 
@@ -27,8 +28,8 @@ def test_compose_batches_periodic_tangent_product_rule(monkeypatch) -> None:
 
     left = complex_values(20, 2, 2)
     right = complex_values(20, 2, 2)
-    left_tangent = complex_values(20, 2, 2, 6)
-    right_tangent = complex_values(20, 2, 2, 6)
+    left_tangent = complex_values(20, 2, 2, count)
+    right_tangent = complex_values(20, 2, 2, count)
     expected_matrix = np.empty_like(left)
     expected_tangent = np.empty_like(left_tangent)
     for row in range(2):
@@ -43,6 +44,10 @@ def test_compose_batches_periodic_tangent_product_rule(monkeypatch) -> None:
                 + left[:, row, 1, None] * right_tangent[:, 1, column]
             )
     expected = module._normalize(expected_matrix, expected_tangent)
+    # Keep the original contraction as a byte-level reference for solver trajectories.
+    reference = np.einsum("qijp,qjk->qikp", left_tangent, right, optimize=True)
+    reference += (left @ right_tangent.reshape(20, 2, 2 * count)).reshape(right_tangent.shape)
+    normalized = module._normalize(expected_matrix, reference)
     calls: list[str] = []
     original_einsum = np.einsum
 
@@ -53,9 +58,29 @@ def test_compose_batches_periodic_tangent_product_rule(monkeypatch) -> None:
     monkeypatch.setattr(np, "einsum", audited_einsum)
     actual = module._compose(left, left_tangent, right, right_tangent)
 
-    assert calls == ["qijp,qjk->qikp", "qij,qjkp->qikp"]
+    # A single column takes the matrix-vector route, with different rounding.
+    assert calls == (["qijp,qjk->qikp"] if count < 2 else [])
+    assert actual[1].tobytes() == normalized[1].tobytes()
     np.testing.assert_allclose(actual[0], expected[0], rtol=1e-14, atol=1e-16)
     np.testing.assert_allclose(actual[1], expected[1], rtol=1e-14, atol=1e-16)
+
+
+def test_mobius_primal_and_tangent_share_one_scale_per_query(monkeypatch):
+    module = import_module("xrr_fitter.physics.derivatives")
+    matrix = np.array([[[1j, 2], [3, 4]], [[2e-80, 1j], [5j, 3]]])
+    tangent = np.broadcast_to(matrix[..., None], (2, 2, 2, 3)).copy()
+    calls = []
+    original = np.reciprocal
+
+    def reciprocal(values):
+        calls.append(values.shape)
+        return original(values)
+
+    monkeypatch.setattr(np, "reciprocal", reciprocal)
+    primal, derivative = module._normalize(matrix.copy(), tangent.copy())
+    assert calls == [(2,)]
+    np.testing.assert_array_equal(primal, matrix / np.array([4, 5])[:, None, None])
+    np.testing.assert_array_equal(derivative, tangent / np.array([4, 5])[:, None, None, None])
 
 
 def test_quadrature_jacobian_reuses_fine_tangent_values_for_order_selection() -> None:

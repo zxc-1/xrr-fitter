@@ -127,6 +127,26 @@ def _workbook_frame(context: DatasetExportData, sheet: str) -> pd.DataFrame:
     return pd.read_excel(io.BytesIO(dataset_workbook_bytes(context)), sheet_name=sheet, keep_default_na=False)
 
 
+def test_workbook_and_json_preserve_the_same_absolute_threshold_and_support():
+    context = evidence_context(available=True, formal=True)
+    report = context.selected_uncertainty
+    profile = replace(report.profiles[0], objective_threshold=1.03)
+    result = replace(context.result, uncertainty=replace(report, profiles=(profile,)))
+    dataset = replace(context.dataset, last_valid_result=result)
+    context = replace(context, dataset=dataset, project=replace(context.project, datasets=(dataset,)))
+    frame = _workbook_frame(context, "Profiles")
+    metadata = _metadata(context, "json")["profiles"][0]
+    expected = {
+        "objective_threshold": 1.03,
+        "support_lower": 1 - 0.2 / np.sqrt(10),
+        "support_upper": 1 + 0.2 / np.sqrt(10),
+    }
+    for name, value in expected.items():
+        assert name in frame.columns
+        np.testing.assert_allclose(frame[name], value)
+        assert metadata[name] == pytest.approx(value)
+
+
 def _orso(context: DatasetExportData) -> fileio.OrsoDataset:
     return fileio.load_orso(io.StringIO(orso_bytes(context).decode()))[0]
 
@@ -306,3 +326,37 @@ def test_workbook_inference_summary_is_not_truncated_by_a_large_covariance() -> 
     metadata = json.loads(cell)
     assert metadata["covariance_evidence"]["rank"] == 64
     assert metadata["covariance_evidence"]["names"] == list(names)
+
+
+def _partial_context():
+    context = evidence_context(available=True)
+    names = context.selected_uncertainty.correlation_names
+    covariance = CovarianceEvidence(
+        names, np.array([[0.0625, np.nan], [np.nan, np.nan]]), "gaussian_known_sigma", 1, (names[1],)
+    )
+    report = replace(
+        context.selected_uncertainty,
+        covariance_evidence=covariance,
+        parameter_sigma=np.array([0.25, np.nan]),
+        correlation_matrix=np.array([[1.0, np.nan], [np.nan, np.nan]]),
+    )
+    dataset = replace(context.dataset, last_valid_result=replace(context.result, uncertainty=report))
+    return replace(context, project=replace(context.project, datasets=(dataset,)), dataset=dataset)
+
+
+def test_partial_covariance_exports_measured_sigma_and_explicit_unknown():
+    context = _partial_context()
+    rows = list(csv.DictReader(io.StringIO(parameters_csv_bytes(context).decode())))
+    assert rows[0]["sigma"] == "0.25"
+    assert rows[1]["sigma"] == ""
+    assert rows[1]["sigma_unavailable_reason"] == "parameter unidentifiable in covariance subspace"
+    sheet = _workbook_frame(context, "Parameters")
+    assert sheet["sigma"].tolist() == [0.25, ""]
+    assert sheet["sigma_unavailable_reason"].tolist() == ["", rows[1]["sigma_unavailable_reason"]]
+
+
+@pytest.mark.parametrize("kind", ("json", "workbook", "orso"))
+def test_partial_covariance_metadata_is_strictly_serializable(kind):
+    metadata = _metadata(_partial_context(), kind)
+    json.dumps(metadata, allow_nan=False)
+    assert metadata["covariance_evidence"]["unidentifiable_names"] == ["instrument.background"]

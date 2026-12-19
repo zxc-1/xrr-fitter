@@ -94,6 +94,22 @@ def test_basin_recovery_keeps_cancellation_inside_nuisance_solves() -> None:
         profiles.recover_profile_basin(problem, _candidate(problem), cancelled=cancelled)
 
 
+def test_basin_scan_reports_each_thickness_before_solving(monkeypatch):
+    problem = _problem()
+    candidate = _candidate(problem)
+    events = []
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("entered a cancelled profile")
+
+    monkeypatch.setattr(profiles, "profile_parameter_with_decision", unexpected)
+    with pytest.raises(InterruptedError, match="cancelled"):
+        profiles.recover_profile_basin(
+            problem, candidate, cancelled=lambda: bool(events), progress=lambda *args: events.append(args)
+        )
+    assert events == [(0, 1, "component.0.thickness_a")]
+
+
 @pytest.mark.parametrize("valid,objective", [(False, 1.0), (True, float("inf")), (True, 0.0)])
 def test_basin_recovery_keeps_ineligible_candidates_out_of_the_solver(valid, objective, monkeypatch) -> None:
     problem = _problem()

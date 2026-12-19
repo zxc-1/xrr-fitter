@@ -66,6 +66,26 @@ def test_unexpected_second_modal_is_rejected_with_its_identity(controls):
     assert not second.isVisible()
 
 
+def test_nested_modal_driver_does_not_treat_return_to_parent_as_an_unexpected_dialog(controls):
+    parent = QDialog()
+    parent.setObjectName("parentDialog")
+    child = QDialog(parent)
+    controls.qtbot.addWidget(parent)
+
+    def answer_parent(dialog):
+        def open_child():
+            child.exec()
+            # Exercise the event turn between the child closing and its click handler returning.
+            controls.qtbot.wait(30)
+
+        controls.modals(open_child, [lambda shown: shown.accept()])
+        assert dialog.isVisible()
+        dialog.accept()
+
+    controls.modals(parent.exec, [answer_parent])
+    assert parent.result() == QDialog.DialogCode.Accepted
+
+
 def test_file_chooser_replaces_a_selected_directory(controls, tmp_path):
     directory = tmp_path / "previous"
     directory.mkdir()

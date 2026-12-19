@@ -236,7 +236,7 @@ def _stage_outcome(
             request.problem,
             request.dataset_id,
             starts,
-            seeds[:2],
+            seeds[: len(starts)],
             progress=progress,
             cancelled=cancelled,
         )
@@ -446,10 +446,11 @@ def _profile_runtime_warnings(
     return tuple(value for value in search_result.warnings if value not in base)
 
 
-def _profile_checkpoint(
+def completed_search_checkpoint(
     problem: FitEvaluationContext,
     search_result: FitSearchResult,
 ) -> FitCheckpoint:
+    """Bind an updated Stage-E search to its compiled problem for resume."""
     return build_checkpoint(
         problem,
         stage="E",
@@ -522,5 +523,5 @@ def continue_profile_basin(
     if result is None:
         return search_result
     if checkpoint is not None:
-        checkpoint(_profile_checkpoint(problem, result))
+        checkpoint(completed_search_checkpoint(problem, result))
     return result

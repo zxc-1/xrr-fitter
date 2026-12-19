@@ -111,6 +111,7 @@ MODE_REGISTRY: Mapping[str, Mode] = {
             + (
                 "tests/integration/test_entrypoints.py",
                 "tests/integration/test_project_roundtrip.py",
+                "tests/integration/test_automatic_publication_roundtrip.py",
                 "tests/integration/test_single_fit_workflow.py",
                 "tests/integration/test_joint_fit_workflow.py",
                 "tests/integration/test_batch_resume.py",
@@ -118,6 +119,7 @@ MODE_REGISTRY: Mapping[str, Mode] = {
                 "tests/integration/test_export_parameter_members.py",
                 "tests/integration/test_locked_fit_workflow.py",
                 "tests/integration/test_cli_workflow.py",
+                "tests/integration/test_documented_example_workflow.py",
                 "-q",
             ),
         )
@@ -139,6 +141,8 @@ MODE_REGISTRY: Mapping[str, Mode] = {
             ),
         )
     ),
+    "default-import": Mode((PYTEST_PREFIX + ("tests/acceptance/test_default_import_recovery.py", "-q"),)),
+    "manual-recovery": Mode((PYTEST_PREFIX + ("tests/acceptance/test_documented_manual_recovery.py", "-q"),)),
     "statistical": Mode((PYTEST_PREFIX + ("tests/acceptance/test_synthetic_recovery_corpus.py", "-q"),)),
     "approved-data": Mode(
         (

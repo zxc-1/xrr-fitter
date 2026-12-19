@@ -147,8 +147,19 @@ def test_joint_review_excludes_nuisance_distances_and_keeps_structural_full_winn
     assert 11 in calls
 
 
+def _infeasible_offset_domain(problem):
+    # Explicitly inject an infeasible angle domain; normal compilation prevents it.
+    definitions = tuple(
+        replace(item, lower=-0.1) if item.name == "instrument.angle_offset_deg" else item
+        for item in problem.parameter_definitions
+    )
+    return replace(problem, parameter_definitions=definitions)
+
+
 def test_full_only_review_separates_initial_grid_work_from_extra_full_cache_misses(monkeypatch):
-    problem = compile_fit_problem(prepared_data(size=80), simple_structure(), InstrumentSpec(), FitConfig.fast(17))
+    problem = _infeasible_offset_domain(
+        compile_fit_problem(prepared_data(size=80), simple_structure(), InstrumentSpec(), FitConfig.fast(17))
+    )
     real_evaluate = adaptive_review.evaluate_vector
     calls = []
 

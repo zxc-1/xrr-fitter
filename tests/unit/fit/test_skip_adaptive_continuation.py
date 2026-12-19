@@ -91,8 +91,11 @@ def test_stage_a_completion_follows_full_review_and_records_its_work(monkeypatch
     assert sum(value.completed == value.total for value in events) == 1
     assert tuple(value.completed for value in events) == tuple(range(1, len(events) + 1))
     assert {value.total for value in events} == {len(events)}
-    (evidence,) = summary.search_evidence
-    assert events[-1].nfev == evidence.grid_review_evaluations + evidence.full_review_evaluations
+    # Full-data feature review is now a separate, explicitly accounted contribution.
+    assert len(summary.search_evidence) == 2
+    assert events[-1].nfev == sum(
+        evidence.grid_review_evaluations + evidence.full_review_evaluations for evidence in summary.search_evidence
+    )
 
 
 def test_stage_a_scan_telemetry_excludes_physical_rejections(monkeypatch):

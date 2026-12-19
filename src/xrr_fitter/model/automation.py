@@ -6,6 +6,7 @@ from math import isfinite
 
 from xrr_fitter.model.data import ANGLE_CONVENTIONS, AngleConvention, BeamSpec
 from xrr_fitter.model.instrument import InstrumentSpec
+from xrr_fitter.model.result_messages import AUTOMATIC_STATUS_LABELS, automatic_reason_text
 
 
 class AutomaticRole(StrEnum):
@@ -91,6 +92,14 @@ class DatasetAutomation:
         _validate_automation_types(self)
         _validate_automation_route(self)
         _validate_automation_status(self)
+
+    @property
+    def status_label(self) -> str:
+        return AUTOMATIC_STATUS_LABELS[self.status.value]
+
+    @property
+    def reason_text(self) -> str | None:
+        return automatic_reason_text(self.reason)
 
 
 @dataclass(frozen=True, slots=True)

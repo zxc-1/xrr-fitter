@@ -45,7 +45,8 @@ def _point(
     direct_sld: float | None = None,
     passed: bool,
 ):
-    tokens = ("Si3N4", "CrSiC") if len(thicknesses) == 2 else ("Zr",)
+    # CrSiC is valid chemistry; unknown composition needs an unparseable token.
+    tokens = ("Si3N4", "custom-alloy") if len(thicknesses) == 2 else ("Zr",)
     structure, settings = automatic_structure(tokens, "Al2O3")
     parameters = []
     for index, (layer, thickness) in enumerate(zip(structure.components, thicknesses, strict=True)):
@@ -168,6 +169,8 @@ def test_known_and_unknown_material_results_do_not_confuse_mass_density() -> Non
     summary = summarize_automatic_results(value, "batch-1")
 
     known, unknown = summary.datasets[0].layers
+    assert unknown.material_name == "custom-alloy"
+    assert unknown.sld_real_a2 == pytest.approx(24e-6)
     assert (
         known.fitted_density_g_cm3,
         unknown.nominal_density_g_cm3,

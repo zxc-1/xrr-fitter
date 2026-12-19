@@ -22,6 +22,8 @@ def _registry_names() -> tuple[str, ...]:
         "integration",
         "spawn",
         "regression",
+        "default-import",
+        "manual-recovery",
         "statistical",
         "approved-data",
         "distribution",
@@ -124,6 +126,7 @@ def test_registry_commands_are_exact_for_completed_suites(load_tool_module) -> N
         + (
             "tests/integration/test_entrypoints.py",
             "tests/integration/test_project_roundtrip.py",
+            "tests/integration/test_automatic_publication_roundtrip.py",
             "tests/integration/test_single_fit_workflow.py",
             "tests/integration/test_joint_fit_workflow.py",
             "tests/integration/test_batch_resume.py",
@@ -131,6 +134,7 @@ def test_registry_commands_are_exact_for_completed_suites(load_tool_module) -> N
             "tests/integration/test_export_parameter_members.py",
             "tests/integration/test_locked_fit_workflow.py",
             "tests/integration/test_cli_workflow.py",
+            "tests/integration/test_documented_example_workflow.py",
             "-q",
         ),
     )

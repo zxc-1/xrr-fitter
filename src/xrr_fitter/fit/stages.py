@@ -46,6 +46,7 @@ from xrr_fitter.evaluation import (
     PhysicalValueError,
     encode_physical_vector,
     least_squares_system,
+    values_by_name,
 )
 from xrr_fitter.fit.adaptive_grid import initial_grid_points
 from xrr_fitter.fit.adaptive_review import (
@@ -65,6 +66,8 @@ from xrr_fitter.fit.candidates import (
     select_coarse_candidates,
     select_full_search_candidates,
 )
+from xrr_fitter.fit.feature_starts import first_bin_start, native_interface_start, thickness_feature_starts
+from xrr_fitter.fit.footprint_sampling import footprint_population
 from xrr_fitter.fit.global_search import (
     GlobalSearchResult,
     build_de_population,
@@ -93,7 +96,7 @@ from xrr_fitter.fit.tasking import TaskRunner
 from xrr_fitter.fit.tasking import run_tasks as _run_tasks
 from xrr_fitter.model.fitting import FitCandidate, FitEvaluationContext, FitProgress, FitStageSummary
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
-from xrr_fitter.model.search import SearchEvidence
+from xrr_fitter.model.search import GridReview, SearchEvidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +126,7 @@ class _StageESetup:
     centers: tuple[np.ndarray, ...]
     full_incumbents: tuple[np.ndarray, ...]
     population_size: int
+    feature_starts: tuple[np.ndarray, ...] = ()
     local_candidates: dict[bytes, FitCandidate] = field(default_factory=dict, compare=False)
 
 
@@ -205,8 +209,7 @@ def _published_candidate(
     evaluation receives one additional work count because publication itself
     performs a complete model evaluation.
     """
-    stage_evaluation = evaluate_vector(stage_problem, stage_unit)
-    values = {value.name: value.value for value in stage_evaluation.parameters}
+    values = values_by_name(stage_problem, stage_unit)
     full_unit = encode_physical_vector(problem, values)
     full_evaluation = evaluate_vector(problem, full_unit)
     return candidate_from_evaluation(
@@ -261,11 +264,12 @@ def _unique_feature_ids(starts: tuple[CandidateStart, ...]) -> tuple[str, ...]:
 # Ensure two starts
 #
 def _ensure_two_starts(starts: tuple[CandidateStart, ...]) -> tuple[CandidateStart, ...]:
-    if len(starts) >= 2:
-        return starts[:2]
     if not starts:
         raise ValueError("stage A produced no valid fitting candidates")
-    return starts + (replace(starts[0], feature_key=f"{starts[0].feature_key}:alternate"),)
+    unique: dict[tuple[tuple[str, float], ...], CandidateStart] = {}
+    for start in starts:
+        unique.setdefault(start.values, start)
+    return tuple(unique.values())[:2]
 
 
 #
@@ -383,18 +387,64 @@ def _stage_a_stop_reasons(
 def _screen_stage_a(
     problem: FitEvaluationContext,
     reviewed: tuple[tuple[CandidateStart, FitCandidate], ...],
-) -> tuple[tuple[tuple[CandidateStart, FitCandidate], ...], FringeScreenResult, int]:
+) -> tuple[tuple[tuple[CandidateStart, FitCandidate], ...], FringeScreenResult, int, tuple]:
     screen = fringe_count_screen(problem, tuple(candidate for _start, candidate in reviewed))
     survivors = {candidate.candidate_id for candidate in screen.candidates}
     accepted = tuple(item for item in reviewed if item[1].candidate_id in survivors)
     screen_accepted_count = len(accepted)
+    expanded = _expanded_feature_review(problem)
     if not accepted and reviewed:
-        # A strict fringe screen can reject every launch after full-grid review
-        # (for example, a user-supplied initial thickness one fringe away).
-        # Keep the best complete objective as an auditable Stage-B baseline so
-        # the run can recover instead of failing before any optimizer starts.
-        accepted = reviewed[:1]
-    return accepted, screen, screen_accepted_count
+        accepted = reviewed
+        screen = replace(screen, warnings=screen.warnings + ("stage_a_expanded_geometry_after_screen_rejection",))
+    feasible = tuple(item for item in expanded if item[1].valid)
+    distinct: dict[tuple[tuple[str, float], ...], tuple[CandidateStart, FitCandidate]] = {}
+    for start, candidate in (*accepted, *feasible):
+        distinct.setdefault(start.values, (start, candidate))
+    return tuple(distinct.values()), screen, screen_accepted_count, expanded
+
+
+def _expanded_feature_review(problem: FitEvaluationContext) -> tuple[tuple[CandidateStart, FitCandidate], ...]:
+    baseline = {item.name: item.initial for item in problem.parameter_definitions}
+    expanded = []
+    for index, unit in enumerate(thickness_feature_starts(problem, baseline)):
+        values = values_by_name(problem, unit)
+        start = CandidateStart(tuple(sorted(values.items())), f"expanded-feature-{index}")
+        evaluation = evaluate_vector(problem, unit)
+        candidate = candidate_from_evaluation(
+            problem, unit, evaluation, f"A-feature-{index}", -1, "full_grid_reviewed", 1
+        )
+        expanded.append((start, candidate))
+    return tuple(expanded)
+
+
+def _feature_review_evidence(
+    problem: FitEvaluationContext, expanded: tuple[tuple[CandidateStart, FitCandidate], ...]
+) -> SearchEvidence:
+    identifiers = tuple(candidate.candidate_id for _start, candidate in expanded)
+    costs = tuple(candidate.objective for _start, candidate in expanded)
+    review = GridReview(
+        (int(np.count_nonzero(problem.data.fit_mask)),), identifiers, costs, costs, False, len(expanded), 0
+    )
+    reasons = tuple(candidate.stop_reason for _start, candidate in expanded if not candidate.valid)
+    status = "full_grid_reviewed" if not reasons else "infeasible_features:" + ";".join(reasons)
+    return SearchEvidence("observed-thickness-modes", problem.config.master_seed, (review,), (), status)
+
+
+def _select_stage_a_starts(
+    scored: tuple[tuple[float, CandidateStart], ...],
+    curves: dict[CandidateStart, np.ndarray],
+    expanded: tuple[tuple[CandidateStart, FitCandidate], ...],
+) -> tuple[CandidateStart, ...]:
+    ranked = select_full_search_candidates(scored, curves, limit=8)
+    # A wrong starting material can give a strong observed fringe basin a poor
+    # initial cost. Protect that measured geometry until the material is free.
+    strongest = tuple(
+        item
+        for item in expanded
+        if item[1].valid and item[0].feature_key in ("expanded-feature-0", "expanded-feature-1", "expanded-feature-2")
+    )
+    protected = () if not strongest else (min(strongest, key=lambda item: item[1].objective)[0],)
+    return _ensure_two_starts((*protected, *ranked))
 
 
 #
@@ -417,11 +467,12 @@ def run_stage_a(
     """
     coarse = compile_coarse_problem(problem) if coarse_problem is None else coarse_problem
     pool = build_candidate_pool(
-        coarse.data,
-        coarse.structure,
-        coarse.instrument,
+        problem.data,
+        problem.structure,
+        problem.instrument,
         np.random.default_rng(problem.config.master_seed),
         limit=512,
+        parameter_definitions=problem.parameter_definitions,
     )
     evaluated, rejected_count, invalid_count = _evaluate_stage_a_pool(
         coarse,
@@ -431,11 +482,11 @@ def run_stage_a(
         cancelled,
     )
     reviewed, evidence = review_stage_a(problem, evaluated, len(pool) - rejected_count, cancelled)
-    accepted, screen, screen_accepted_count = _screen_stage_a(problem, reviewed)
+    accepted, screen, screen_accepted_count, expanded = _screen_stage_a(problem, reviewed)
     scored = tuple((candidate.objective, start) for start, candidate in accepted)
     curves = {start: _coarse_log_curve(problem, candidate) for start, candidate in accepted}
     reported = select_coarse_candidates(scored, curves, limit=24)
-    selected = _ensure_two_starts(select_full_search_candidates(scored, curves, limit=8))
+    selected = _select_stage_a_starts(scored, curves, expanded)
     warnings = _stage_a_warnings(
         tuple(screen.warnings),
         len(reviewed),
@@ -455,9 +506,9 @@ def run_stage_a(
         "A",
         _unique_feature_ids(reported),
         min(cost for cost, _start in scored),
-        len(pool) - rejected_count,
+        len(pool) - rejected_count + len(expanded),
         stop_reasons,
-        (evidence,),
+        (evidence, _feature_review_evidence(problem, expanded)),
     )
     _emit(
         progress,
@@ -468,7 +519,7 @@ def run_stage_a(
         summary.best_objective,
         "completed initial full-grid review and screening",
         _best_candidate(tuple(candidate for _start, candidate in accepted)),
-        nfev=evidence.grid_review_evaluations + evidence.full_review_evaluations,
+        nfev=evidence.grid_review_evaluations + evidence.full_review_evaluations + len(expanded),
     )
     return selected, summary, warnings
 
@@ -495,10 +546,12 @@ def _stage_b_candidate(
         solved = solve_local(full_problem, unit, max_nfev=1, cancelled=cancelled)
         evidence = (optimizer_evidence(f"B-{index}", seed, f"B-{index}", 1, solved, 0),)
     else:
-        population = build_de_population(
-            unit,
-            seed=seed,
-            population_size=max(32, 6 * unit.size),
+        population = footprint_population(
+            coarse_problem,
+            problem.data,
+            (unit,),
+            lambda centers: build_de_population(centers[0], seed=seed, population_size=max(32, 6 * unit.size)),
+            (0,),
         )
 
         #
@@ -1000,6 +1053,9 @@ def _stage_e_setup(problem: FitEvaluationContext, parents: tuple[FitCandidate, .
         centers,
         tuple(incumbents),
         max(64, 8 * len(coarse_problem.variables)),
+        thickness_feature_starts(
+            full_problem, {definition.name: definition.initial for definition in problem.parameter_definitions}
+        ),
     )
 
 
@@ -1020,7 +1076,7 @@ def _incumbent_starts(
     cannot supply an independent challenge and is omitted.
     """
     if seed_index == 0:
-        return setup.full_incumbents
+        return setup.full_incumbents + setup.feature_starts
     incumbents = setup.full_incumbents + (() if elite is None else (elite,))
     starts: list[np.ndarray] = []
     for index, incumbent in enumerate(incumbents):
@@ -1165,6 +1221,21 @@ def _run_stage_e_locals(
 #
 # Stage e seed
 #
+def _stage_e_restart_starts(
+    problem: FitEvaluationContext, setup: _StageESetup, winner: FitCandidate, seed: int
+) -> tuple[np.ndarray, ...]:
+    values = _candidate_values(winner)
+    starts = bounded_perturbations(encode_physical_vector(setup.full_problem, values), 2, seed=seed)
+    declared = {item.name: item.initial for item in problem.parameter_definitions}
+    interface = native_interface_start(setup.full_problem, values, declared)
+    first, second = starts
+    if winner.seed_index == 0 and setup.feature_starts:
+        low = first_bin_start(setup.full_problem, declared)
+        if low is not None and low.tobytes() not in setup.local_candidates:
+            first = low
+    return first, second if interface is None else interface
+
+
 def _stage_e_seed(
     problem: FitEvaluationContext,
     setup: _StageESetup,
@@ -1195,11 +1266,17 @@ def _stage_e_seed(
             source_seed=child_seed,
             round_index=0,
         )
-    population = build_stage_e_population(
+    population = footprint_population(
+        setup.coarse_problem,
+        problem.data,
         setup.centers,
-        seed=child_seed,
-        population_size=setup.population_size,
-        perturbations_per_center=2,
+        lambda centers: build_stage_e_population(
+            centers,
+            seed=child_seed,
+            population_size=setup.population_size,
+            perturbations_per_center=2,
+        ),
+        tuple(3 * index for index in range(len(setup.centers))),
     )
 
     #
@@ -1279,11 +1356,7 @@ def _stage_e_seed(
             dtype=np.uint64,
         )[0]
     )
-    restart_starts = bounded_perturbations(
-        encode_physical_vector(setup.full_problem, _candidate_values(fallback)),
-        2,
-        seed=restart_seed,
-    )
+    restart_starts = _stage_e_restart_starts(problem, setup, fallback, restart_seed)
     attempts.extend(
         _run_stage_e_locals(
             problem,

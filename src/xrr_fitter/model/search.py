@@ -7,6 +7,14 @@ from math import isfinite
 from numbers import Real
 
 
+def evaluation_budget_exhausted(stop_reason: str) -> bool:
+    """Recognize local budget exhaustion, including persisted SciPy messages."""
+    return stop_reason.rsplit(":", 1)[-1] in {
+        "max_nfev",
+        "The maximum number of function evaluations is exceeded.",
+    }
+
+
 def _count(value: int, name: str, minimum: int = 0) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise ValueError(f"{name} must be an integer >= {minimum}")

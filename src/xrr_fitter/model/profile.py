@@ -82,8 +82,55 @@ class ParameterProfile:
         return None if self.delta_total is None else self.delta_total / self.objective_point_count
 
     @property
+    def support_interval(self) -> tuple[float, float] | None:
+        """The connected range around the minimum at the recorded objective level."""
+        return connected_support(self, None)
+
+    @property
     def successful_samples(self) -> int:
         return int(np.count_nonzero(np.isfinite(self.objectives)))
 
     def __reduce__(self) -> tuple[object, tuple[object, ...]]:
         return type(self), _pickle_values(self)
+
+
+def _support_level(profile: ParameterProfile, minimum: float, objective_delta: float | None) -> float | None:
+    """An explicit delta is relative to the sampled minimum and overrides the saved level."""
+    if objective_delta is None and profile.objective_threshold is not None:
+        return profile.objective_threshold
+    delta = profile.objective_delta if objective_delta is None else objective_delta
+    if delta is None or not isfinite(delta) or delta < 0.0:
+        return None
+    level = minimum + delta
+    return level if isfinite(level) else None
+
+
+def connected_support(profile: ParameterProfile, objective_delta: float | None) -> tuple[float, float] | None:
+    """Interpolate only within the measured component containing the minimum."""
+    if profile.interval_kind == "unavailable":
+        return None
+    order = np.argsort(profile.values, kind="stable")
+    x, first = np.unique(profile.values[order], return_index=True)
+    # An unmeasured probe cannot erase a successful solve at the same coordinate.
+    costs = np.where(np.isfinite(profile.objectives), profile.objectives, np.inf)
+    y = np.minimum.reduceat(costs[order], first)
+    best = int(np.argmin(y))
+    if not isfinite(y[best]):
+        return None
+    threshold = _support_level(profile, float(y[best]), objective_delta)
+    if threshold is None or y[best] > threshold:
+        return None
+    outside = np.flatnonzero(y > threshold)
+    left = int(np.max(outside[outside < best], initial=-1) + 1)
+    right = int(np.min(outside[outside > best], initial=x.size) - 1)
+    lower = x[left] if left == 0 else _support_crossing(x, y, left, left - 1, threshold)
+    upper = x[right] if right == x.size - 1 else _support_crossing(x, y, right, right + 1, threshold)
+    return float(lower), float(upper)
+
+
+def _support_crossing(x: np.ndarray, y: np.ndarray, inside: int, outside: int, threshold: float) -> float:
+    if not np.isfinite(y[outside]):
+        return x[inside]
+    minimum = float(np.min(y))
+    a, b, target = np.sqrt(np.maximum(0.0, np.array([y[inside], y[outside], threshold]) - minimum))
+    return x[inside] + (target - a) / (b - a) * (x[outside] - x[inside])

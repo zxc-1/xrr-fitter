@@ -22,6 +22,22 @@ def test_zero_roughness_sld_profile_is_piecewise_constant() -> None:
     assert not depth.flags.writeable and not sld.flags.writeable
 
 
+@pytest.mark.parametrize("sigma", (np.nextafter(0.0, 1.0), np.finfo(float).tiny, 32.0 * np.finfo(float).tiny))
+@pytest.mark.parametrize("other_roughness", (0.0, 3.0))
+def test_positive_roughness_near_zero_has_finite_sharp_limit(sigma, other_roughness):
+    sharp = SlabStack([0, 20, 0], [0j, 10e-6 + 1e-6j, 20e-6 + 2e-6j], [0.0, other_roughness])
+    smooth = SlabStack(sharp.thickness_a, sharp.sld_a2, [sigma, other_roughness])
+    expected_depth, expected = sld_depth_profile(sharp, step_a=0.5)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        depth, actual = sld_depth_profile(smooth, step_a=0.5)
+
+    np.testing.assert_array_equal(depth, expected_depth)
+    np.testing.assert_array_equal(actual, expected)
+    assert caught == []
+
+
 def test_zero_thickness_media_are_collapsed_at_sharp_interfaces() -> None:
     stack = SlabStack(
         [0, 0, 20, 0],

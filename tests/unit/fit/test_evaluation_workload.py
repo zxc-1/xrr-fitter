@@ -11,7 +11,7 @@ from tests.support.model_cases import prepared_data, simple_structure
 
 import xrr_fitter.evaluation as evaluation
 from xrr_fitter.fit.global_search import downsample_prepared_data
-from xrr_fitter.fit.problem import compile_fit_problem
+from xrr_fitter.fit.problem import compile_fit_problem, compile_stage_problem
 from xrr_fitter.model.data import BeamSpec, DataColumnMapping
 from xrr_fitter.model.fitting import FitConfig
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -100,6 +100,55 @@ def test_publication_still_evaluates_the_full_model_axis(monkeypatch) -> None:
     assert published.objective == expected.objective
 
 
+@pytest.mark.parametrize("mode", ["robust_log", "gaussian", "poisson"])
+@pytest.mark.parametrize("stage", ["B", "C", "D", "E"])
+@pytest.mark.parametrize("coarse", [False, True])
+def test_stage_publication_decodes_coordinates_without_a_redundant_physics_pass(monkeypatch, mode, stage, coarse):
+    from xrr_fitter.fit.objective import evaluate_vector
+    from xrr_fitter.fit.stages import _published_candidate
+
+    masked, compact = _masked_pair(mode)
+    values = evaluation.values_by_name(masked, evaluation.encode_physical_vector(masked, {}))
+    values["instrument.scale"] = 1.2
+    stage_problem = compile_stage_problem(compact if coarse else masked, stage, values)
+    stage_unit = evaluation.encode_physical_vector(stage_problem, {})
+    full_unit = evaluation.encode_physical_vector(masked, evaluation.values_by_name(stage_problem, stage_unit))
+    expected = evaluate_vector(masked, full_unit)
+    points = _instrument_counter(monkeypatch)
+
+    published = _published_candidate(masked, stage_problem, stage_unit, "preview", 2, "running", 10)
+
+    assert points == [1200]
+    assert published.parameters == expected.parameters
+    assert published.objective == expected.objective
+    assert published.diagnostics == expected.diagnostics
+    assert published.valid == expected.valid
+    assert published.nfev == 11
+    np.testing.assert_array_equal(published.unit_vector, full_unit)
+    np.testing.assert_array_equal(published.model_normalized, expected.model_normalized)
+    np.testing.assert_array_equal(published.residuals[masked.data.fit_mask], expected.fit_residuals)
+
+
+def test_stage_publication_does_not_replace_an_infeasible_point_with_declaration_defaults():
+    from xrr_fitter.fit.stages import _published_candidate
+
+    data = prepared_data(size=48, two_theta_deg=np.linspace(0.1, 3.0, 48))
+    problem = compile_fit_problem(data, simple_structure(), InstrumentSpec(), FitConfig.fast(123))
+    definitions = tuple(
+        replace(item, lower=-0.1) if item.name == "instrument.angle_offset_deg" else item
+        for item in problem.parameter_definitions
+    )
+    problem = replace(problem, parameter_definitions=definitions)
+    unit = evaluation.encode_physical_vector(problem, {"instrument.angle_offset_deg": -0.08})
+
+    published = _published_candidate(problem, problem, unit, "preview", 0, "running", 10)
+
+    assert not published.valid
+    assert not np.isfinite(published.objective)
+    assert published.stop_reason == "nonpositive_fitted_incident_angle"
+    np.testing.assert_array_equal(published.unit_vector, unit)
+
+
 def test_fit_only_still_rejects_an_invalid_fitted_angle_but_ignores_excluded_angle() -> None:
     mask = np.ones(48, dtype=bool)
     mask[0] = False
@@ -107,6 +156,12 @@ def test_fit_only_still_rejects_an_invalid_fitted_angle_but_ignores_excluded_ang
     problem = compile_fit_problem(data, simple_structure(), InstrumentSpec(footprint_mode="none"), FitConfig.fast(9))
     unit = evaluation.encode_physical_vector(problem, {"instrument.angle_offset_deg": -0.08})
     assert evaluation.evaluate_model(problem, unit, fit_only=True).valid
+    # Probe evaluator failure explicitly; production bounds reject this coordinate earlier.
+    definitions = tuple(
+        replace(item, lower=-0.1) if item.name == "instrument.angle_offset_deg" else item
+        for item in problem.parameter_definitions
+    )
+    problem = replace(problem, parameter_definitions=definitions)
     invalid = evaluation.encode_physical_vector(problem, {"instrument.angle_offset_deg": -0.09})
     with pytest.raises(evaluation.EvaluationConstraintError, match="nonpositive_fitted_incident_angle"):
         evaluation.evaluate_model(problem, invalid, fit_only=True)

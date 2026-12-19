@@ -65,3 +65,29 @@ def test_instrument_values_enforce_mode_specific_geometry() -> None:
         InstrumentSpec(footprint_mode="none", footprint_spill_angle_deg=0.1)
     with pytest.raises(ValueError, match="footprint_spill_angle_deg"):
         InstrumentSpec(footprint_mode="fit", footprint_spill_angle_deg=90.1)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    (
+        {"relative_sigma": -0.001},
+        {"relative_sigma": float("nan")},
+        {"relative_sigma_bounds": (0.008, 0.002)},
+        {"relative_sigma_bounds": (-0.001, 0.008)},
+        {"relative_sigma_bounds": (0.002, float("inf"))},
+        {"relative_sigma_bounds": (0.002,)},
+        {"relative_sigma": 0.01, "relative_sigma_bounds": (0.002, 0.008)},
+        {"resolution_domain": "theta", "relative_sigma": 0.004},
+    ),
+)
+def test_relative_resolution_calibration_rejects_invalid_declarations(fields):
+    with pytest.raises(ValueError, match="relative_sigma"):
+        InstrumentSpec(**fields)
+
+
+def test_relative_resolution_calibration_owns_an_immutable_range():
+    bounds = [0.002, 0.008]
+    instrument = InstrumentSpec(relative_sigma=0.004, relative_sigma_bounds=bounds)
+    bounds[0] = 0.003
+    assert instrument.relative_sigma == 0.004
+    assert instrument.relative_sigma_bounds == (0.002, 0.008)

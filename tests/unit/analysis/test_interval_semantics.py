@@ -9,9 +9,12 @@ import pytest
 from tests.unit.analysis.covariance_cases import scale_candidate, scale_problem
 
 from xrr_fitter.analysis.bootstrap import bootstrap_local
+from xrr_fitter.analysis.covariance import problem_covariance
+from xrr_fitter.analysis.profile_calibration import problem_profile_options
 from xrr_fitter.analysis.profiles import build_problem_profile, profile_covers_value
-from xrr_fitter.model.analysis import BootstrapResult
+from xrr_fitter.model.analysis import BootstrapResult, ResidualEvidence
 from xrr_fitter.model.fitting import FitConfig
+from xrr_fitter.model.instrument import PhysicsDiagnostic
 
 
 @pytest.mark.parametrize(
@@ -107,6 +110,72 @@ def test_regular_likelihood_profile_uses_total_chi_square_threshold(mode) -> Non
     assert profile.objective_delta == pytest.approx(profile.delta_total / problem.objective_point_count)
 
 
+def test_partial_covariance_does_not_certify_the_excluded_profile_axis() -> None:
+    from xrr_fitter.analysis.profiles import build_problem_profiles
+    from xrr_fitter.fit.problem import with_parameter_freedom
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    scale = "instrument.scale"
+    background = "instrument.background"
+    problem = with_parameter_freedom(scale_problem("gaussian"), (background,), {background: 0.0}, locked=False)
+    unit = scale_candidate(problem).unit_vector
+    names = tuple(axis.name for axis in problem.variables)
+    matrix = np.full((2, 2), np.nan)
+    matrix[names.index(scale), names.index(scale)] = 1e-4
+    evidence = CovarianceEvidence(names, matrix, "gaussian_known_sigma", 1, (background,))
+    residual = ResidualEvidence(None, True, False, False, problem.objective_point_count)
+    options = problem_profile_options(problem, unit, residual_evidence=residual, covariance_evidence=evidence)
+    first, second = build_problem_profiles(problem, unit, (scale, background), interval_options=options)
+
+    assert (first.interval_kind, first.confidence_level) == ("likelihood_ratio", 0.95)
+    assert (second.interval_kind, second.confidence_level) == ("loss_support", None)
+    assert second.unavailable_reason == "profile_axis_unidentifiable"
+    assert second.method == "objective_tolerance"
+    assert second.support_interval is not None
+
+
+@pytest.mark.parametrize("center", (0.0, 1.0))
+def test_open_likelihood_trace_does_not_publish_a_two_sided_level(center):
+    from xrr_fitter.analysis.profiles import profile_parameter
+
+    profile = profile_parameter(
+        lambda unit: float((unit[0] - center) ** 2),
+        np.array([center]),
+        parameter_index=0,
+        objective_delta=0.04,
+        interval_options={
+            "interval_kind": "likelihood_ratio",
+            "confidence_level": 0.95,
+            "method": "chi_square_1df_asymptotic",
+        },
+    )
+    assert profile.confidence_level is None
+    assert profile.interval_kind == "loss_support"
+    assert profile.unavailable_reason == "open_profile_support"
+    assert profile.objective_threshold == pytest.approx(0.04)
+    assert profile.support_interval is not None
+
+
+def test_two_supported_basins_are_not_one_formal_interval():
+    from xrr_fitter.analysis.profiles import profile_parameter
+
+    profile = profile_parameter(
+        lambda unit: float(min((unit[0] - 0.25) ** 2, (unit[0] - 0.75) ** 2)),
+        np.array([0.25]),
+        parameter_index=0,
+        objective_delta=0.01,
+        interval_options={
+            "interval_kind": "likelihood_ratio",
+            "confidence_level": 0.95,
+            "method": "chi_square_1df_asymptotic",
+        },
+    )
+    assert profile.lower_closed and profile.upper_closed
+    assert profile.confidence_level is None
+    assert profile.unavailable_reason == "disjoint_profile_support"
+    assert profile.support_interval == pytest.approx((0.15, 0.35))
+
+
 def test_profile_support_uses_the_recorded_threshold_for_coverage() -> None:
     from xrr_fitter.model.analysis import ParameterProfile
 
@@ -154,3 +223,45 @@ def test_low_count_poisson_requires_calibration_before_claiming_likelihood_cover
     assert profile.interval_kind == "loss_support"
     assert profile.confidence_level is None
     assert profile.unavailable_reason == "poisson_diagnostic_calibration_required"
+
+
+@pytest.mark.parametrize("mode", ["gaussian", "poisson"])
+def test_nevot_advisory_preserves_otherwise_calibrated_likelihood_profile(mode) -> None:
+    problem = scale_problem(mode)
+    candidate = scale_candidate(problem)
+    advisory = PhysicsDiagnostic("nevot_croce_applicability_exceeded", "rough interface")
+    residual = ResidualEvidence(None, True, False, False, problem.objective_point_count, (advisory,))
+    covariance = problem_covariance(problem, candidate.unit_vector, (residual,))
+
+    options = problem_profile_options(
+        problem, candidate.unit_vector, residual_evidence=residual, covariance_evidence=covariance
+    )
+
+    assert options["interval_options"]["interval_kind"] == "likelihood_ratio"
+    assert options["interval_options"]["confidence_level"] == 0.95
+    assert options["interval_options"]["unavailable_reason"] is None
+    assert options["objective_delta"] * problem.objective_point_count == pytest.approx(3.841458820694124)
+    assert residual.diagnostics == (advisory,)
+
+
+@pytest.mark.parametrize("failure", ["systematic", "autocorrelation", "physical", "unknown"])
+def test_nevot_advisory_does_not_hide_blocking_profile_evidence(failure) -> None:
+    problem = scale_problem("gaussian")
+    candidate = scale_candidate(problem)
+    diagnostics = (PhysicsDiagnostic("nevot_croce_applicability_exceeded", "rough interface"),)
+    if failure in {"physical", "unknown"}:
+        code = "resolution_quadrature_not_converged" if failure == "physical" else "new_physics_failure"
+        diagnostics += (PhysicsDiagnostic(code, "cannot certify model evaluation"),)
+    residual = ResidualEvidence(
+        None, True, failure == "systematic", failure == "autocorrelation", problem.objective_point_count, diagnostics
+    )
+    covariance = problem_covariance(problem, candidate.unit_vector, (residual,))
+
+    options = problem_profile_options(
+        problem, candidate.unit_vector, residual_evidence=residual, covariance_evidence=covariance
+    )
+
+    assert options["interval_options"]["interval_kind"] == "loss_support"
+    assert options["interval_options"]["confidence_level"] is None
+    assert options["interval_options"]["unavailable_reason"] == "residual_diagnostics_failed"
+    assert options["objective_delta"] is None

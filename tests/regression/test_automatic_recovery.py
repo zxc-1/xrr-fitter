@@ -4,6 +4,7 @@ from math import sqrt
 
 import pytest
 from tests.support.automatic_recovery import (
+    build_direct_sld_fixture,
     parameter_value,
     run_ambiguous_low_angle_recovery,
     run_direct_sld_recovery,
@@ -66,6 +67,21 @@ def test_direct_sld_recovery_is_accurate_without_inventing_mass_density(
     assert layer.density_note == "配比未知，无法换算"
     assert run.bootstrap_count == 0
     assert run.profile_count <= 4
+
+
+def test_direct_sld_fixture_imports_unknown_composition_and_the_intended_free_axes(tmp_path) -> None:
+    fixture = build_direct_sld_fixture(tmp_path)
+    dataset = fixture.project.datasets[0]
+    material = dataset.structure.components[0].material
+
+    assert material.formula is None
+    assert material.bulk_density_g_cm3 is None
+    assert material.sld_override_a2 == 20e-6 + 0j
+    definitions = api.describe_parameters(fixture.project, dataset.dataset_id)
+    assert tuple(item.name for item in definitions if not item.locked) == (
+        "component.0.thickness_a",
+        "component.0.sld_real_a2",
+    )
 
 
 def test_shared_material_recovery_keeps_thickness_local_and_statistics_exact(

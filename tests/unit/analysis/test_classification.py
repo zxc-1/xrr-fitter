@@ -131,9 +131,9 @@ def test_strong_correlation_caps_otherwise_trusted_evidence() -> None:
         pytest.param((), None, "missing_candidate_clusters", id="missing-candidate-clusters"),
         pytest.param(
             ((0, 1, 2, 3),),
-            np.asarray([True, False, True, True]),
+            np.asarray([False, False, False, False]),
             "invalid_candidate_evidence",
-            id="invalid-candidate-evidence",
+            id="no-valid-candidate-evidence",
         ),
         pytest.param(
             ((0,), (1,), (2,), (3,)),
@@ -151,7 +151,105 @@ def test_untrusted_classification_reports_the_deciding_evidence(clusters, valid,
         valid=valid,
     )
 
-    assert observed == (ConfidenceClass.UNTRUSTED, (reason,))
+    attempts = () if valid is None else ("invalid_candidate_attempts:4",)
+    assert observed == (ConfidenceClass.UNTRUSTED, (reason, *attempts))
+
+
+@pytest.mark.parametrize("bad_value, bad_cost", ((0.3, np.inf), (np.nan, np.inf), (0.3, 0.0)))
+def test_rejected_attempt_cannot_hide_valid_equivalent_basins(bad_value, bad_cost):
+    vectors = np.array([[0.1], [0.100001], [0.9], [0.900001], [bad_value]])
+    costs = np.array([1.0, 1.00000001, 1.00000002, 1.00000003, bad_cost])
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        vectors, costs, ((0, 1), (2, 3), (4,)), valid=np.array([True, True, True, True, False])
+    )
+
+    assert confidence is ConfidenceClass.MULTIPLE
+    assert reasons == ("distinct_equivalent_clusters", "invalid_candidate_attempts:1")
+
+
+def test_rejected_attempt_cannot_bridge_distinct_valid_basins():
+    vectors = np.array([[0.1], [0.100001], [0.9], [0.900001], *[[x] for x in np.arange(0.14, 0.90, 0.04)]])
+    valid = np.arange(len(vectors)) < 4
+    costs = np.where(valid, 1.0, np.inf)
+    original = cluster_unit_vectors(vectors)
+    assert len(original) == 1
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(vectors, costs, original, valid=valid)
+
+    assert confidence is ConfidenceClass.MULTIPLE
+    assert reasons == ("distinct_equivalent_clusters", f"invalid_candidate_attempts:{len(vectors) - 4}")
+
+
+def test_rejected_attempts_do_not_count_as_valid_cluster_support():
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        np.array([[0.1], [0.100001], [0.100002]]),
+        np.array([1.0, np.inf, np.inf]),
+        ((0, 1, 2),),
+        valid=np.array([True, False, False]),
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert reasons == ("insufficient_cluster_support", "invalid_candidate_attempts:2")
+
+
+def test_supported_valid_basin_retains_rejected_attempt_evidence():
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        np.array([[0.1], [0.100001], [0.100002], [0.9]]),
+        np.array([1.0, 1.0, 1.0, np.inf]),
+        ((0, 1, 2), (3,)),
+        valid=np.array([True, True, True, False]),
+    )
+
+    assert confidence is ConfidenceClass.TRUSTED
+    assert reasons == ("invalid_candidate_attempts:1",)
+
+
+@pytest.mark.parametrize("bad_value, bad_cost", ((np.nan, 0.0), (0.9, np.inf)))
+def test_nonfinite_candidate_marked_valid_remains_explicitly_untrusted(bad_value, bad_cost):
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        np.array([[0.1], [0.100001], [0.100002], [bad_value]]),
+        np.array([1.0, 1.0, 1.0, bad_cost]),
+        ((0, 1, 2), (3,)),
+        valid=np.ones(4, dtype=bool),
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert reasons == ("invalid_candidate_evidence", "invalid_candidate_attempts:1")
+
+
+def test_all_rejected_attempts_retain_explicit_evidence():
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        np.array([[np.nan], [0.9]]), np.array([np.inf, np.inf]), ((0,), (1,)), valid=np.zeros(2, dtype=bool)
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert reasons == ("invalid_candidate_evidence", "invalid_candidate_attempts:2")
+
+
+def test_result_classifies_finite_subset_using_configured_cluster_distance():
+    from xrr_fitter.model.fitting import ConfidenceThresholds
+
+    candidates = tuple(
+        SimpleNamespace(unit_vector=np.array([value]), objective=cost, valid=valid)
+        for value, cost, valid in ((0.10, 1.0, True), (0.16, 1.0, True), (0.22, 1.0, True), (np.nan, np.inf, False))
+    )
+    report = SimpleNamespace(
+        bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
+        boundary_hits=(),
+        strong_correlations=(),
+        profiles=(),
+        systematic_residual=False,
+        diagnostics=(),
+        covariance=np.eye(1),
+    )
+    problem = SimpleNamespace(config=SimpleNamespace(confidence=ConfidenceThresholds(cluster_join_distance=0.07)))
+
+    confidence, reasons = classify_result_with_evidence(problem, candidates, report)
+
+    assert confidence is ConfidenceClass.TRUSTED
+    assert reasons == ("invalid_candidate_attempts:1",)
 
 
 @pytest.mark.parametrize(
@@ -164,7 +262,6 @@ def test_untrusted_classification_reports_the_deciding_evidence(clusters, valid,
             id="strong-correlation",
         ),
         pytest.param({"profiles_closed": False}, "profile_interval_open", id="profile-interval-open"),
-        pytest.param({"systematic_residual": True}, "systematic_residual", id="systematic-residual"),
         pytest.param(
             {
                 "diagnostics": (
@@ -256,6 +353,7 @@ def test_classify_result_with_evidence_forwards_explicit_profile_path_merge(
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -286,7 +384,8 @@ def test_classify_result_builds_default_profile_path_for_close_clusters(
     profiles = import_module("xrr_fitter.analysis.profiles")
     calls: list[tuple[np.ndarray, np.ndarray, float]] = []
 
-    def merge(_problem, first: np.ndarray, second: np.ndarray, limit: float) -> bool:
+    def merge(_problem, first: np.ndarray, second: np.ndarray, limit: float, *, infeasible_reasons) -> bool:
+        assert infeasible_reasons == []
         calls.append((first, second, limit))
         return False
 
@@ -302,6 +401,7 @@ def test_classify_result_builds_default_profile_path_for_close_clusters(
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -345,6 +445,7 @@ def test_classify_result_with_evidence_uses_candidate_and_report_state() -> None
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -373,6 +474,7 @@ def test_classify_result_uses_persisted_global_ranking_costs(monkeypatch) -> Non
     )
     report = SimpleNamespace(
         bootstrap_failure_rate=0.0,
+        residual_autocorrelation=False,
         boundary_hits=(),
         strong_correlations=(),
         profiles=(),
@@ -382,7 +484,7 @@ def test_classify_result_uses_persisted_global_ranking_costs(monkeypatch) -> Non
     )
     observed: dict[str, np.ndarray] = {}
 
-    def classify(_vectors, costs, _clusters, **_kwargs):
+    def classify(_vectors, costs, **_kwargs):
         observed["costs"] = np.asarray(costs)
         return ConfidenceClass.TRUSTED, ()
 
@@ -421,3 +523,133 @@ def test_truncated_low_q_curve_is_not_trusted() -> None:
     )
 
     assert confidence is not ConfidenceClass.TRUSTED
+
+
+@pytest.mark.parametrize(
+    "attempts, failures, expected",
+    ((8, 3, ConfidenceClass.TRUSTED), (8, 8, ConfidenceClass.TRUSTED), (200, 41, ConfidenceClass.UNTRUSTED)),
+)
+def test_bootstrap_failure_veto_requires_an_interval_capable_attempt_count(attempts, failures, expected):
+    from xrr_fitter.analysis.bootstrap_samples import bootstrap_local
+
+    sampling = bootstrap_local(
+        lambda _rng, index: "optimizer_budget_exhausted:max_nfev" if index < failures else np.array([0.1]),
+        ("film.thickness_a",),
+        sample_count=attempts,
+        child_seed=3,
+    )
+    report = SimpleNamespace(
+        bootstrap_failure_rate=sampling.failure_rate,
+        bootstrap_sample_count=sampling.attempted_count,
+        residual_autocorrelation=False,
+        boundary_hits=(),
+        strong_correlations=(),
+        profiles=(),
+        systematic_residual=False,
+        diagnostics=(),
+        covariance=np.eye(1),
+    )
+    candidates = tuple(
+        SimpleNamespace(unit_vector=np.array([0.1 + index * 1e-4]), objective=1.0, valid=True) for index in range(4)
+    )
+
+    confidence, evidence = classify_result_with_evidence(SimpleNamespace(config=None), candidates, report)
+
+    assert confidence is expected
+    assert ("bootstrap_failure_rate" in evidence) is (attempts >= 200)
+    assert sampling.intervals == ()
+    assert len(sampling.failure_reasons) == failures
+
+
+def test_unreliable_physical_prediction_cannot_be_trusted_or_correlated():
+    diagnostic = PhysicsDiagnostic("ideal_reflectivity_above_one", "physical prediction is not reliable", (2, 5))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=False, diagnostics=(diagnostic,)
+    )
+
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert "physical_diagnostic:ideal_reflectivity_above_one" in reasons
+
+
+def test_unconverged_quadrature_limits_trust_without_condemning_the_fit():
+    """Reaching the 65-point ceiling at sharp multilayer features is an accuracy notice,
+    like Nevot-Croce applicability, not a failed prediction."""
+    diagnostic = PhysicsDiagnostic("gauss_hermite_unconverged", "65-point ceiling reached", (2, 5))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=False, diagnostics=(diagnostic,)
+    )
+
+    assert confidence is ConfidenceClass.CORRELATED
+    assert reasons == ("gauss_hermite_unconverged",)
+
+
+def test_unconverged_quadrature_does_not_hide_a_resolved_residual():
+    diagnostic = PhysicsDiagnostic("gauss_hermite_unconverged", "65-point ceiling reached", (2, 5))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=True, diagnostics=(diagnostic,)
+    )
+
+    assert confidence is ConfidenceClass.CORRELATED
+    assert reasons == ("systematic_residual", "gauss_hermite_unconverged")
+
+
+def test_resolved_model_residual_limits_trust_under_its_own_name():
+    """docs/user-guide.md section 9: systematic residual/ACF is a 可用但相关 reason.
+
+    The statistical recovery corpus recovers fits whose model leaves such a pattern
+    (an unmodelled high-angle background, an exact fit pulled by the weak scale prior)
+    and requires them not to be 不可信. The reason names the residual, never a
+    parameter correlation.
+    """
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=True
+    )
+
+    assert confidence is ConfidenceClass.CORRELATED
+    assert reasons == ("systematic_residual",)
+
+
+def test_resolved_residual_does_not_hide_separated_equivalent_solutions():
+    vectors = np.vstack((_supported_vectors(), np.full((4, 1), 0.9)))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        vectors, np.full(8, 1.0), systematic_residual=True, residual_autocorrelation=True
+    )
+
+    assert confidence is ConfidenceClass.MULTIPLE
+    assert reasons == ("distinct_equivalent_clusters",)
+
+
+def test_unconfirmed_residual_pattern_does_not_override_calibrated_clean_evidence():
+    diagnostic = PhysicsDiagnostic("surface_thin_layer_residual", "raw pattern; calibrated test passed", (2, 5))
+
+    confidence, reasons = classify_candidate_evidence_with_reasons(
+        _supported_vectors(), np.full(4, 1.0), systematic_residual=False, diagnostics=(diagnostic,)
+    )
+
+    assert confidence is ConfidenceClass.TRUSTED
+    assert reasons == ()
+
+
+def test_autocorrelated_residuals_limit_manual_confidence_even_without_a_mean_trend():
+    candidates = tuple(
+        SimpleNamespace(unit_vector=np.array([0.1 + index * 1e-4]), objective=1.0, valid=True) for index in range(4)
+    )
+    report = SimpleNamespace(
+        bootstrap_failure_rate=0.0,
+        boundary_hits=(),
+        strong_correlations=(),
+        profiles=(),
+        systematic_residual=False,
+        residual_autocorrelation=True,
+        diagnostics=(),
+        covariance=np.eye(1),
+    )
+
+    confidence, reasons = classify_result_with_evidence(SimpleNamespace(config=None), candidates, report)
+
+    assert confidence is ConfidenceClass.CORRELATED
+    assert reasons == ("residual_autocorrelation",)

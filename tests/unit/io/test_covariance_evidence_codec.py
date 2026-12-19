@@ -7,11 +7,19 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from tests.support.model_cases import dataset_project, project
 from tests.unit.analysis.covariance_cases import joint_scale_searches, scale_candidate, scale_problem
 
 from xrr_fitter.analysis.report import build_uncertainty_report
 from xrr_fitter.io.codec_results import _uncertainty_from_dict, _uncertainty_to_dict
-from xrr_fitter.model.analysis import CovarianceEvidence, ResidualEvidence
+from xrr_fitter.io.project_codec import (
+    ProjectSchemaError,
+    project_from_bytes,
+    project_from_dict,
+    project_to_bytes,
+    project_to_dict,
+)
+from xrr_fitter.model.analysis import CovarianceEvidence, ResidualEvidence, UncertaintyReport
 from xrr_fitter.model.parameters import ParameterReference
 from xrr_fitter.services.fitting import _analyze_joint_searches
 
@@ -173,3 +181,44 @@ def test_parameter_members_codec_rejects_null_or_undeclared_reference_fields(mem
     payload["parameter_members"] = [[member]]
     with pytest.raises(ValueError, match="parameter member"):
         _uncertainty_from_dict(payload)
+
+
+def _project_with_partial_covariance():
+    from tests.support.model_cases import final_fit_result
+
+    from xrr_fitter.model.inference import CovarianceEvidence
+
+    names = ("component.0.thickness_a", "instrument.footprint_spill_angle_deg")
+    evidence = CovarianceEvidence(
+        names, np.array([[4.0, np.nan], [np.nan, np.nan]]), "robust_sandwich_iid", 1, (names[1],)
+    )
+    report = UncertaintyReport(
+        names,
+        np.array([[1.0, np.nan], [np.nan, np.nan]]),
+        (),
+        (),
+        0.0,
+        (),
+        (),
+        False,
+        (),
+        False,
+        parameter_sigma=np.array([2.0, np.nan]),
+        covariance_evidence=evidence,
+    )
+    return project(dataset_project(result=replace(final_fit_result(), uncertainty=report)))
+
+
+def test_project_roundtrips_identifiable_covariance_with_explicit_missing_nuisance():
+    restored = project_from_bytes(project_to_bytes(_project_with_partial_covariance()))
+    report = restored.datasets[0].last_valid_result.uncertainty
+    assert report.covariance[0, 0] == 4.0
+    assert np.isnan(report.covariance[1, 1])
+    assert report.covariance_evidence.unidentifiable_names == ("instrument.footprint_spill_angle_deg",)
+
+
+def test_partial_covariance_cannot_hide_missing_measured_entries():
+    document = project_to_dict(_project_with_partial_covariance())
+    document["datasets"][0]["last_valid_result"]["uncertainty"]["covariance_evidence"]["matrix"][0][0] = None
+    with pytest.raises(ProjectSchemaError):
+        project_from_dict(document)

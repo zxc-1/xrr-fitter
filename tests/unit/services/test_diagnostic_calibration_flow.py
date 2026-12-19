@@ -227,9 +227,9 @@ def test_automatic_fast_and_final_reports_reuse_the_same_calibration(monkeypatch
         run_fit_search=lambda *_args, **_kwargs: search,
         analysis_request=AnalysisRequest,
         run_analysis=analyze,
-        assess_automatic_quality=lambda *_args: AutomaticQualityDecision(True, False, (), ("instrument.scale",), ()),
+        assess_automatic_quality=lambda *_args: AutomaticQualityDecision(True, False, ("instrument.scale",), ()),
         automatic_profile_recovery=forbidden,
-        automatic_absorption_search=forbidden,
+        completed_search_checkpoint=service.completed_search_checkpoint,
     )
     assert result.passed
     assert len(requests) == 2

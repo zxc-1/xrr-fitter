@@ -136,13 +136,20 @@ def _angle_offset_problem():
         )
         for definition in initial.parameter_definitions
     )
-    return compile_fit_problem(
+    compiled = compile_fit_problem(
         initial.data,
         initial.structure,
         initial.instrument,
         initial.config,
         settings,
     )
+    # Production compilation excludes nonpositive incident angles. Deliberately
+    # inject an infeasible domain here to exercise retained failed candidates.
+    definitions = tuple(
+        replace(item, lower=-0.1) if item.name == "instrument.angle_offset_deg" else item
+        for item in compiled.parameter_definitions
+    )
+    return replace(compiled, parameter_definitions=definitions)
 
 
 def _legacy(candidate, *, candidate_id=...):

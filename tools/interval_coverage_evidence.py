@@ -44,7 +44,12 @@ def _profile_details(profile: api.ParameterProfile) -> dict:
         "objective_point_count": profile.objective_point_count,
         "delta_per_point": profile.objective_delta,
         "interpolation": "piecewise_linear_sqrt_delta_J",
-        "baseline": "minimum recorded J; threshold is saved delta_total / objective_point_count",
+        "objective_threshold": profile.objective_threshold,
+        "baseline": (
+            "saved absolute objective_threshold"
+            if profile.objective_threshold is not None
+            else "minimum recorded J plus delta_total / objective_point_count"
+        ),
     }
 
 
@@ -80,8 +85,22 @@ def _support_segment(left: float, right: float, a: float, b: float, threshold: f
 
 def _profile_support(profile: api.ParameterProfile) -> list[list[float]]:
     values = np.asarray(profile.values, dtype=float)
-    delta = np.sqrt(np.maximum(0.0, profile.objectives - np.min(profile.objectives)))
-    threshold = sqrt(profile.objective_delta)
+    connected = profile.support_interval
+    if connected is None:
+        return []
+    minimum = float(np.min(profile.objectives))
+    level = profile.objective_threshold
+    if level is None:
+        level = minimum + profile.objective_delta
+    included = np.flatnonzero(profile.objectives <= level)
+    if not np.any(np.diff(included) > 1):
+        return [list(connected)]
+    return _disjoint_support(values, profile.objectives, minimum, level)
+
+
+def _disjoint_support(values: np.ndarray, objectives: np.ndarray, minimum: float, level: float) -> list[list[float]]:
+    delta = np.sqrt(np.maximum(0.0, objectives - minimum))
+    threshold = sqrt(level - minimum)
     support = []
     for left, right, a, b in zip(values[:-1], values[1:], delta[:-1], delta[1:], strict=True):
         segment = _support_segment(float(left), float(right), float(a), float(b), threshold)

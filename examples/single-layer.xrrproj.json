@@ -1,5 +1,5 @@
 {
-  "algorithm_version": "xrr-fit-v2-poisson-5",
+  "algorithm_version": "xrr-fit-v2-poisson-22",
   "batch_mode": "independent",
   "datasets": [
     {
@@ -1351,15 +1351,15 @@
     "dock_state": "",
     "expert_mode": false,
     "left_splitter_sizes": [
-      280,
-      480
+      360,
+      360
     ],
     "plot_tab_index": 0,
     "selected_candidate_ids": [],
     "workspace_splitter_sizes": [
-      320,
-      680,
-      380
+      264,
+      716,
+      340
     ]
   }
 }

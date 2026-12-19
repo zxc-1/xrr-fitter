@@ -12,6 +12,13 @@ from xrr_fitter.model.inference import ResidualEvidence
 from xrr_fitter.model.instrument import PhysicsDiagnostic
 
 
+def test_spill_failure_names_the_missing_threshold_crossing():
+    from xrr_fitter.gui.messages import reason_text
+
+    assert "满斑角" in reason_text("spill_support_not_bracketed")
+    assert "未测得上限" in reason_text("spill_flat_region_only")
+
+
 def _calibrated_text(qtbot, calibration):
     member = _residual(calibration)
     report = _report(

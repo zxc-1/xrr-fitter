@@ -10,6 +10,7 @@ from tests.support.model_cases import prepared_data, simple_structure
 from tests.support.synthetic_recovery_layer_cases import _oxide_cap_cases
 from tests.support.synthetic_recovery_runtime import _fit_config, _generate_case_intensity, _prepared_case_data
 
+import xrr_fitter.api as api
 from xrr_fitter.analysis.profiles import recover_profile_basin
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
@@ -19,6 +20,7 @@ from xrr_fitter.evaluation import (
 from xrr_fitter.fit.candidates import candidate_from_evaluation
 from xrr_fitter.fit.local_search import SearchCancelled
 from xrr_fitter.fit.problem import compile_fit_problem
+from xrr_fitter.io.xy import xy_bytes
 from xrr_fitter.model.analysis import ProfileBasinDecision
 from xrr_fitter.model.fitting import (
     FitCheckpoint,
@@ -29,6 +31,113 @@ from xrr_fitter.model.fitting import (
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
 from xrr_fitter.model.provenance import fit_search_provenance_sha256
+from xrr_fitter.physics.reflectivity import instrument_reflectivity
+from xrr_fitter.physics.stack import expand_structure
+from xrr_fitter.services.fitting import prepare_dataset_fit
+
+
+def _import_periodic_profile_project(tmp_path):
+    beam = api.BeamSpec("monochromatic", wavelength_a=1.5406)
+    mo = api.LayerSpec("Mo", api.MaterialSpec("Mo", "Mo", 10.28), 70.0, roughness_a=2.0)
+    oxide = api.LayerSpec("SiO2", api.MaterialSpec("SiO2", "SiO2", 2.20), 50.0, roughness_a=2.0)
+    block = api.PeriodicBlock("Mo-silica", (mo, oxide), 3, drift=api.DriftSpec("linear", "thickness", 0.15))
+    nominal = api.StructureSpec(
+        api.MaterialSpec("Air", None, None, 0j),
+        (block,),
+        api.MaterialSpec("Si", "Si", 2.329),
+        backing_roughness_a=2.0,
+    )
+    truth_layers = tuple(
+        replace(layer, thickness_a=layer.thickness_a * (1.0 + repeat_index * 0.15))
+        for repeat_index in range(3)
+        for layer in (replace(mo, thickness_a=73.5), oxide)
+    )
+    truth = replace(nominal, components=truth_layers)
+    angles = np.linspace(0.05, 3.20, 96)
+    intensity = instrument_reflectivity(angles, expand_structure(truth, beam.wavelength_a), beam, background=2e-7)
+    intensity *= 10 ** np.random.default_rng(24).normal(0.0, 0.004, angles.size)
+    path = tmp_path / "P1 Mo.xy"
+    path.write_bytes(xy_bytes(2.0 * angles, intensity))
+    preset = api.MeasurementPreset("periodic-public-audit", beam, api.InstrumentSpec(footprint_mode="none"))
+    imported = api.import_dataset_batch(api.new_project(), api.preview_import_batch((path,), preset, "periodic-audit"))
+    assert imported.failures == ()
+    dataset_id = imported.updated_project.datasets[0].dataset_id
+    return api.set_structure(imported.updated_project, dataset_id, nominal)
+
+
+def _configure_periodic_profile_project(project):
+    config = replace(api.FitConfig.fast(2), local_workers=1, profile_steps=5, scale_prior_enabled=False)
+    budget = replace(
+        config.budget,
+        short_de_maxiter=0,
+        full_de_maxiter=0,
+        local_min_nfev=35,
+        local_nfev_per_parameter=2,
+        bootstrap_samples=1,
+    )
+    project = api.set_fit_config(project, replace(config, budget=budget))
+    dataset_id = project.datasets[0].dataset_id
+    normalization = prepare_dataset_fit(project, dataset_id, 118).problem.data.normalization
+    fixed = {
+        "instrument.background": 2e-7 / normalization,
+        "instrument.angle_offset_deg": 0.0,
+        "instrument.relative_sigma": 0.0,
+        "instrument.scale": 1.0 / normalization,
+    }
+    free = {"component.0.layer.0.thickness_a", "component.0.drift_scale"}
+    settings = tuple(
+        api.ParameterSetting(d.name, fixed.get(d.name, d.initial), d.lower, d.upper, api.ParameterFreedom.FIXED)
+        for d in api.describe_parameters(project, dataset_id)
+        if not d.constrained and d.name not in free
+    )
+    return api.set_parameter_settings(project, dataset_id, settings)
+
+
+def test_automatic_publication_preserves_a_periodic_fit_when_profile_hits_constraint(tmp_path) -> None:
+    project = _configure_periodic_profile_project(_import_periodic_profile_project(tmp_path))
+    control = api.fit_automatically(project).updated_project.datasets[0]
+    assert control.automation.status is api.AutomaticStatus.PASSED
+    assert control.last_valid_result.uncertainty.profiles == ()
+
+    # Finite covariance now resolves correlations. Explicit boundary review still
+    # exercises physical profile paths across the periodic geometry constraints.
+    confidence = replace(project.fit_config.confidence, boundary_fraction=0.49)
+    project = api.set_fit_config(project, replace(project.fit_config, confidence=confidence))
+    assert api.preflight_automatic_fit(project).ready
+    checkpoints = []
+    outcome = api.fit_automatically(project, checkpoint_callback=lambda p: checkpoints.append(p.datasets[0].checkpoint))
+    stage_e = next(
+        checkpoint for checkpoint in reversed(checkpoints) if checkpoint is not None and checkpoint.stage == "E"
+    )
+    best = min(
+        candidate.objective
+        for candidate in stage_e.candidates
+        if candidate.valid and candidate.candidate_id.startswith("E-")
+    )
+    _assert_periodic_profile_published(outcome.updated_project.datasets[0], best, control.last_valid_result)
+
+
+def _assert_periodic_profile_published(dataset, best, control_result) -> None:
+    assert dataset.automation.status is api.AutomaticStatus.REVIEW, dataset.automation.reason
+    assert dataset.automation.reason == "parameter boundary hit"
+    result = dataset.last_valid_result
+    assert result.best_candidate.objective == pytest.approx(best)
+    assert result.best_candidate.objective == pytest.approx(control_result.best_candidate.objective)
+    values = {parameter.name: parameter.value for parameter in result.best_candidate.parameters}
+    assert values["component.0.layer.0.thickness_a"] == pytest.approx(73.5, abs=0.05)
+    assert values["component.0.drift_scale"] == pytest.approx(0.15, abs=0.002)
+    profiles = result.uncertainty.profiles
+    assert {profile.name for profile in profiles} == {"component.0.layer.0.thickness_a", "component.0.drift_scale"}
+    for profile in profiles:
+        _assert_periodic_profile_trace(profile, best)
+
+
+def _assert_periodic_profile_trace(profile, best) -> None:
+    assert np.isfinite(profile.values).all()
+    finite = np.flatnonzero(np.isfinite(profile.objectives))
+    assert finite.size >= 3
+    assert np.array_equal(finite, np.arange(finite[0], finite[-1] + 1))
+    assert float(np.min(profile.objectives[finite])) == pytest.approx(best)
 
 
 def _problem():

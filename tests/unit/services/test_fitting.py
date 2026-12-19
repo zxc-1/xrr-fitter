@@ -41,8 +41,7 @@ from tests.support.model_cases import (
 
 from xrr_fitter.analysis.report import AnalysisRequest
 from xrr_fitter.evaluation import encode_physical_vector
-from xrr_fitter.fit.automatic import candidate_from_physical_values
-from xrr_fitter.fit.candidates import best_candidate_index, candidate_from_evaluation
+from xrr_fitter.fit.candidates import candidate_from_evaluation
 from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.pipeline import FitSearchRequest
 from xrr_fitter.fit.problem import compile_fit_problem
@@ -59,13 +58,10 @@ from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.operations import ProjectFitResult
 from xrr_fitter.model.parameters import ParameterPrior, ParameterSetting, PriorSpec
 from xrr_fitter.model.provenance import fit_search_provenance_sha256
+from xrr_fitter.model.search import SearchAllocation, SearchEvidence
 from xrr_fitter.model.structure import MaterialSpec
 from xrr_fitter.services import fitting
 from xrr_fitter.services.datasets import add_dataset, service_seed_branches
-from xrr_fitter.services.fitting_phases.automatic_absorption import (
-    _automatic_absorption_problem,
-    _automatic_absorption_search,
-)
 from xrr_fitter.services.fitting_phases.automatic_dataset import (
     fit_automatic_prepared_dataset as fit_automatic_prepared_dataset_phase,
 )
@@ -137,12 +133,15 @@ def _stage_e_search(problem) -> FitSearchResult:
         stop_reason="test candidate",
         nfev=1,
     )
+    evidence = SearchEvidence("E-0", 11, (), (SearchAllocation("E-0", "E-0-local", 0, 1, 1),), "test candidate")
+    candidate = replace(candidate, search_evidence=(evidence,))
     summary = FitStageSummary(
         "E",
         (candidate.candidate_id,),
         candidate.objective,
         candidate.nfev,
         (candidate.stop_reason,),
+        candidate.search_evidence,
     )
     result = FitSearchResult(
         problem.parameter_definitions,
@@ -169,22 +168,6 @@ def _automatic_prepared(problem, *, parameter_priors=()):
         parameter_priors=parameter_priors,
     )
     return fitting.PreparedDatasetFit("curve", 0, dataset, problem)
-
-
-def _absorption_trial_candidate(search, *, gain: float, value: float):
-    baseline = search.best_candidate
-    assert baseline is not None
-    parameters = tuple(
-        replace(parameter, value=value) if parameter.name == "component.0.sld_imag_a2" else parameter
-        for parameter in baseline.parameters
-    )
-    return replace(
-        baseline,
-        parameters=parameters,
-        objective=baseline.objective - gain,
-        stop_reason="automatic absorption trial",
-        nfev=3,
-    )
 
 
 class _RecordingTaskRunner:
@@ -371,124 +354,6 @@ def test_automatic_fit_returns_failed_result_when_stage_e_candidates_are_invalid
     assert result.fit_result.candidates == (invalid,)
 
 
-def test_automatic_absorption_problem_preserves_real_mode_constraints() -> None:
-    problem = _automatic_problem()
-    search = _stage_e_search(problem)
-    baseline = search.best_candidate
-    assert baseline is not None
-    values = {parameter.name: parameter.value for parameter in baseline.parameters}
-
-    trial = _automatic_absorption_problem(
-        problem,
-        ("component.0.sld_imag_a2",),
-        values,
-        compile_fit_problem=compile_fit_problem,
-    )
-
-    assert tuple(variable.name for variable in trial.variables) == ("component.0.sld_imag_a2",)
-    absorption = next(
-        definition for definition in trial.parameter_definitions if definition.name == "component.0.sld_imag_a2"
-    )
-    assert absorption.expert_only is True
-    assert absorption.locked is False
-    assert (
-        next(
-            definition for definition in trial.parameter_definitions if definition.name == "instrument.relative_sigma"
-        ).initial
-        == 0.0
-    )
-    unit = encode_physical_vector(trial, {absorption.name: 2e-6})
-    assert evaluate_vector(trial, unit).valid is True
-
-
-def test_automatic_absorption_rejects_insufficient_gain() -> None:
-    problem = _automatic_problem()
-    search = _stage_e_search(problem)
-    baseline = search.best_candidate
-    assert baseline is not None
-    threshold = max(
-        abs(baseline.objective) * problem.config.confidence.equivalent_cost_fraction,
-        problem.config.confidence.equivalent_cost_floor,
-    )
-    trial = _absorption_trial_candidate(search, gain=0.5 * threshold, value=2e-6)
-    updated_prepared, result = _automatic_absorption_search(
-        _automatic_prepared(problem),
-        search,
-        ("component.0.sld_imag_a2",),
-        cancelled=None,
-        compile_fit_problem=compile_fit_problem,
-        refit_from_physical_values=lambda *_args, **_kwargs: SimpleNamespace(best_candidate=trial),
-        candidate_from_physical_values=candidate_from_physical_values,
-        evaluate_vector=evaluate_vector,
-        candidate_from_evaluation=candidate_from_evaluation,
-        best_candidate_index=best_candidate_index,
-        fit_search_provenance_sha256=fit_search_provenance_sha256,
-    )
-
-    assert updated_prepared.problem is problem
-    assert result is search
-
-
-def _named_value(values, name):
-    return next(value for value in values if value.name == name)
-
-
-@pytest.mark.parametrize("skipped_stages", [(), ("C",)])
-def test_automatic_absorption_replaces_winner_and_preserves_stage_e_lineage(skipped_stages) -> None:
-    problem = _automatic_problem()
-    search = replace(_stage_e_search(problem), skipped_stages=skipped_stages)
-    baseline = search.best_candidate
-    assert baseline is not None
-    threshold = max(
-        abs(baseline.objective) * problem.config.confidence.equivalent_cost_fraction,
-        problem.config.confidence.equivalent_cost_floor,
-    )
-    trial = _absorption_trial_candidate(search, gain=2.0 * threshold, value=2e-6)
-    updated_prepared, result = _automatic_absorption_search(
-        _automatic_prepared(problem),
-        search,
-        ("component.0.sld_imag_a2",),
-        cancelled=None,
-        compile_fit_problem=compile_fit_problem,
-        refit_from_physical_values=lambda *_args, **_kwargs: SimpleNamespace(best_candidate=trial),
-        candidate_from_physical_values=candidate_from_physical_values,
-        evaluate_vector=evaluate_vector,
-        candidate_from_evaluation=candidate_from_evaluation,
-        best_candidate_index=best_candidate_index,
-        fit_search_provenance_sha256=fit_search_provenance_sha256,
-    )
-
-    assert result.skipped_stages == skipped_stages
-    winner = result.best_candidate
-    assert winner is not None
-    imag_value = _named_value(winner.parameters, "component.0.sld_imag_a2").value
-    fixed = _named_value(updated_prepared.problem.parameter_definitions, "component.0.sld_imag_a2")
-    setting = _named_value(updated_prepared.updated_dataset.parameter_settings, "component.0.sld_imag_a2")
-    assert (
-        winner is not baseline,
-        winner.candidate_id,
-        result.stage_summaries[-1].candidate_ids,
-        imag_value,
-        fixed.locked,
-        fixed.initial,
-        setting.initial,
-        setting.locked,
-        result.parameter_definitions,
-        result.provenance_sha256,
-    ) == (
-        True,
-        baseline.candidate_id,
-        (baseline.candidate_id,),
-        pytest.approx(2e-6),
-        True,
-        pytest.approx(2e-6),
-        pytest.approx(2e-6),
-        True,
-        updated_prepared.problem.parameter_definitions,
-        fit_search_provenance_sha256(updated_prepared.problem, result),
-    )
-
-
 def test_automatic_clean_evidence_skips_recovery_bootstrap_and_profiles() -> None:
     problem = _automatic_problem()
     from xrr_fitter.model.parameters import ParameterPrior, PriorSpec
@@ -501,7 +366,6 @@ def test_automatic_clean_evidence_skips_recovery_bootstrap_and_profiles() -> Non
     decision = SimpleNamespace(
         passed=True,
         search_upgrade=False,
-        absorption_names=(),
         profile_names=(),
         reasons=(),
     )
@@ -520,24 +384,46 @@ def test_automatic_clean_evidence_skips_recovery_bootstrap_and_profiles() -> Non
         run_analysis=analyze,
         assess_automatic_quality=lambda *_args, **_kwargs: decision,
         automatic_profile_recovery=lambda *_args, **_kwargs: pytest.fail("clean evidence ran basin recovery"),
-        automatic_absorption_search=lambda current, current_search, *_args, **_kwargs: (
-            current,
-            current_search,
-        ),
+        completed_search_checkpoint=fitting.completed_search_checkpoint,
         task_runner_factory=_RecordingTaskRunner,
     )
 
     assert result.passed is True
-    assert len(requests) == 2
+    assert result.fit_result is analyzed
+    assert len(requests) == 1
     assert all(request.bootstrap_enabled is False for request in requests)
     assert all(request.profile_names == () for request in requests)
     assert all(request.parameter_priors == priors for request in requests)
 
 
-def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
+@pytest.mark.parametrize("profiles", ((), ("component.0.thickness_a",)))
+def test_automatic_cancellation_at_last_analysis_prevents_publication(monkeypatch, profiles) -> None:
+    prepared = _automatic_prepared(_automatic_problem())
+    search = _stage_e_search(prepared.problem)
+    stopped = False
+
+    def analyze(request, **_kwargs):
+        nonlocal stopped
+        stopped = request.profile_names == profiles
+        return final_fit_result()
+
+    decision = SimpleNamespace(passed=True, search_upgrade=False, profile_names=profiles, reasons=())
+    monkeypatch.setattr(fitting, "run_fit_search", lambda *_args, **_kwargs: search)
+    monkeypatch.setattr(fitting, "run_analysis", analyze)
+    monkeypatch.setattr(fitting, "assess_automatic_quality", lambda *_args: decision)
+    with pytest.raises(InterruptedError, match="cancelled"):
+        fitting.fit_automatic_prepared_dataset(prepared, cancelled=lambda: stopped)
+
+
+@pytest.mark.parametrize(
+    ("changed", "analyses", "profile"),
+    [(False, 2, "component.0.sld_real_a2"), (True, 3, "component.0.thickness_a")],
+)
+def test_automatic_search_upgrade_runs_profile_recovery_at_most_once(changed, analyses, profile) -> None:
     problem = _automatic_problem()
     prepared = _automatic_prepared(problem)
     search = _stage_e_search(problem)
+    recovered = replace(search) if changed else search
     analyzed = final_fit_result()
     recovery_calls = []
     decisions = iter(
@@ -545,21 +431,18 @@ def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
             SimpleNamespace(
                 passed=False,
                 search_upgrade=True,
-                absorption_names=(),
-                profile_names=(),
+                profile_names=("component.0.sld_real_a2",),
                 reasons=("distinct_equivalent_clusters",),
             ),
             SimpleNamespace(
                 passed=False,
                 search_upgrade=True,
-                absorption_names=(),
                 profile_names=("component.0.thickness_a",),
                 reasons=("distinct_equivalent_clusters",),
             ),
             SimpleNamespace(
                 passed=False,
                 search_upgrade=True,
-                absorption_names=(),
                 profile_names=("component.0.thickness_a",),
                 reasons=("distinct_equivalent_clusters",),
             ),
@@ -573,7 +456,7 @@ def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
 
     def recover(*_args, **_kwargs):
         recovery_calls.append(True)
-        return search
+        return recovered
 
     _RecordingTaskRunner.reset()
     result = fit_automatic_prepared_dataset_phase(
@@ -585,18 +468,26 @@ def test_automatic_search_upgrade_runs_profile_recovery_at_most_once() -> None:
         run_analysis=analyze,
         assess_automatic_quality=lambda *_args, **_kwargs: next(decisions),
         automatic_profile_recovery=recover,
-        automatic_absorption_search=lambda current, current_search, *_args, **_kwargs: (
-            current,
-            current_search,
-        ),
+        completed_search_checkpoint=fitting.completed_search_checkpoint,
         task_runner_factory=_RecordingTaskRunner,
     )
 
     assert recovery_calls == [True]
-    assert len(requests) == 3
-    assert requests[-1].profile_names == ("component.0.thickness_a",)
+    assert len(requests) == analyses
+    assert requests[-1].search_result is recovered
+    assert requests[-1].profile_names == (profile,)
     assert result.passed is False
     assert result.reason == "distinct_equivalent_clusters"
+    _assert_recovery_checkpoint(result, prepared, search, recovered)
+
+
+def _assert_recovery_checkpoint(result, prepared, search, recovered):
+    checkpoint = result.prepared.updated_dataset.checkpoint
+    if recovered is not search:
+        assert checkpoint.stage == "E"
+        assert checkpoint.candidates == recovered.candidates
+    else:
+        assert checkpoint is prepared.updated_dataset.checkpoint
 
 
 def test_preflight_loads_current_sources_and_compiles_declared_structure(

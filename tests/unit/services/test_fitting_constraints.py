@@ -15,7 +15,7 @@ from tests.unit.services.test_fitting import (
 
 from xrr_fitter.evaluation import encode_physical_vector
 from xrr_fitter.fit.objective import evaluate_vector
-from xrr_fitter.fit.problem import compile_fit_problem
+from xrr_fitter.fit.problem import compile_fit_problem, with_parameter_freedom
 from xrr_fitter.model.automation import AutomaticStatus, MeasurementPreset
 from xrr_fitter.model.data import BeamSpec
 from xrr_fitter.model.instrument import InstrumentSpec
@@ -28,10 +28,6 @@ from xrr_fitter.model.parameters import (
 )
 from xrr_fitter.services import fitting
 from xrr_fitter.services.datasets import add_dataset
-from xrr_fitter.services.fitting_phases.automatic_absorption import (
-    _automatic_absorption_problem,
-    _fixed_absorption_problem,
-)
 from xrr_fitter.services.fitting_phases.operations import (
     _mcmc_problem as mcmc_problem_phase,
 )
@@ -97,7 +93,7 @@ def test_prepare_dataset_fit_rejects_cross_dataset_constraints_in_independent_mo
         fitting.prepare_dataset_fit(value, "curve", 13)
 
 
-def test_automatic_absorption_problem_preserves_expression_constraints() -> None:
+def test_absorption_freedom_preserves_expression_constraints() -> None:
     base = _automatic_problem()
     rule = ConstraintRule(
         ParameterReference("curve", "instrument.scale"),
@@ -130,11 +126,11 @@ def test_automatic_absorption_problem_preserves_expression_constraints() -> None
     )
     values = {definition.name: definition.initial for definition in problem.parameter_definitions}
 
-    trial = _automatic_absorption_problem(
+    trial = with_parameter_freedom(
         problem,
         ("component.0.sld_imag_a2",),
         values,
-        compile_fit_problem=compile_fit_problem,
+        locked=False,
     )
 
     assert trial.constraint_rules == (rule,)
@@ -176,17 +172,17 @@ def test_absorption_recompilation_preserves_locked_constraint_target() -> None:
     )
     values = {definition.name: definition.initial for definition in problem.parameter_definitions}
 
-    trial = _automatic_absorption_problem(
+    trial = with_parameter_freedom(
         problem,
         ("component.0.sld_imag_a2",),
         values,
-        compile_fit_problem=compile_fit_problem,
+        locked=False,
     )
-    accepted = _fixed_absorption_problem(
+    accepted = with_parameter_freedom(
         problem,
         ("component.0.sld_imag_a2",),
         values,
-        compile_fit_problem=compile_fit_problem,
+        locked=True,
     )
 
     for compiled in (trial, accepted):

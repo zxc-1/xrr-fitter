@@ -26,6 +26,7 @@ import numpy as np
 
 from xrr_fitter.analysis.bootstrap import TaskRunner, bootstrap_problem_local
 from xrr_fitter.analysis.bootstrap_generation import Recompile
+from xrr_fitter.analysis.boundaries import problem_boundary_hits
 from xrr_fitter.analysis.classification import classify_result_with_evidence
 from xrr_fitter.analysis.covariance import covariance_summary, problem_covariance
 from xrr_fitter.analysis.derivatives import (
@@ -42,8 +43,10 @@ from xrr_fitter.analysis.residual_calibration import (
     qualify_poisson_bootstrap,
     validate_residual_owner,
 )
+from xrr_fitter.evaluation import EvaluationConstraintError, StatisticalUnavailableError
 from xrr_fitter.model.analysis import (
     BootstrapResult,
+    ConfidenceClass,
     CovarianceEvidence,
     FitResult,
     ResidualEvidence,
@@ -199,10 +202,7 @@ def _correlation_evidence(
     if evidence is None:
         evidence = problem_covariance(problem, unit_vector, residuals)
     correlation, sigma = covariance_summary(evidence)
-    fraction = problem.config.confidence.boundary_fraction
-    boundary_hits = tuple(
-        name for name, value in zip(names, unit_vector, strict=True) if value <= fraction or value >= 1.0 - fraction
-    )
+    boundary_hits = problem_boundary_hits(problem, unit_vector)
     strong = strong_parameter_correlations(
         names,
         correlation,
@@ -691,6 +691,31 @@ def run_analysis(
     """Execute one validated worker request without storing runtime callbacks."""
     if not isinstance(request, AnalysisRequest):
         raise TypeError("request must be an AnalysisRequest")
+    try:
+        return _run_requested_analysis(
+            request,
+            cancelled=cancelled,
+            progress=progress,
+            task_runner=task_runner,
+            recompile=recompile,
+            diagnostic_refit=diagnostic_refit,
+        )
+    except (
+        EvaluationConstraintError,
+        StatisticalUnavailableError,
+        FloatingPointError,
+        OverflowError,
+        np.linalg.LinAlgError,
+    ) as error:
+        return FitResult.from_search(
+            request.search_result,
+            confidence=ConfidenceClass.UNTRUSTED,
+            uncertainty=None,
+            classification_evidence=(f"analysis_failed:{type(error).__name__}:{error}",),
+        )
+
+
+def _run_requested_analysis(request, *, cancelled, progress, task_runner, recompile, diagnostic_refit):
     return analyze_search_result(
         request.problem,
         request.search_result,

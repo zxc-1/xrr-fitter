@@ -134,22 +134,65 @@ def _ordinary_geometry_group(
     rng: np.random.Generator,
 ) -> tuple[tuple[tuple[str, float], ...], ...]:
     """Build ordinary-layer geometries from totals and layer ratios."""
-    declared = np.array([component.thickness_a for _, component in ordinary], dtype=float)
+    films, fixed = _partition_ordinary_geometry(ordinary)
+    if not films:
+        return (fixed,)
+    declared = np.array([component.thickness_a for _, component in films], dtype=float)
     ratios = _ratio_variants(declared, rng, initial.layer_fractions)
     totals = initial.thickness_a or (float(declared.sum()),)
     declared_geometry = tuple(
         (f"component.{index}.thickness_a", float(component.thickness_a)) for index, component in ordinary
     )
-    generated = tuple(
+    generated = _ratio_geometry_rows(films, totals, ratios, fixed)
+    # The fallback grid samples possible total thicknesses; its points are not
+    # measured interface-separation peaks and must not form a quadratic product.
+    individual = () if "初始特征不足" in initial.warnings else _individual_peak_geometries(films, totals, fixed)
+    return tuple(dict.fromkeys((declared_geometry, *individual, *generated)))
+
+
+def _partition_ordinary_geometry(ordinary):
+    films, native = [], []
+    for index, layer in ordinary:
+        if layer.name == "SiO2 native oxide":
+            native.append((f"component.{index}.thickness_a", layer.thickness_a))
+        else:
+            films.append((index, layer))
+    return films, tuple(native)
+
+
+def _ratio_geometry_rows(films, totals, ratios, fixed):
+    oxide_total = sum(value for _name, value in fixed)
+    return tuple(
         tuple(
             (f"component.{index}.thickness_a", float(total * ratio))
-            for (index, _component), ratio in zip(ordinary, ratio_vector, strict=True)
+            for (index, _component), ratio in zip(films, ratio_vector, strict=True)
         )
+        + fixed
         for total in totals
+        for total in (total, total - oxide_total)
         for ratio_vector in ratios
         if np.all(total * ratio_vector >= 2.0)
     )
-    return tuple(dict.fromkeys((declared_geometry, *generated)))
+
+
+def _individual_peak_geometries(films, peaks, fixed):
+    """A Fourier mode may be one layer, an interface separation, or the total."""
+    if len(films) != 2:
+        return ()
+    names = tuple(f"component.{index}.thickness_a" for index, _layer in films)
+    oxide = sum(value for _name, value in fixed)
+    variants = []
+    for total, part in product(peaks, repeat=2):
+        for shift_total, shift_part in product((0.0, oxide), repeat=2):
+            values = (total - shift_total - part + shift_part, part - shift_part)
+            if min(values) >= 2.0:
+                variants.extend(
+                    (
+                        tuple(zip(names, values, strict=True)) + fixed,
+                        tuple(zip(names, values[::-1], strict=True)) + fixed,
+                    )
+                )
+    return tuple(variants)
 
 
 def _periodic_geometry_group(
@@ -280,7 +323,17 @@ def geometry_variants(
         return (("declared-geometry", ()),)
     if any(not group for group in groups):
         raise ValueError("no legal geometry variants within the 2 Å hard bound")
-    indices = bounded_index_product(tuple(len(group) for group in groups), rng, limit)
+    indices = _geometry_indices(groups, rng, limit)
+    return _combined_geometries(groups, indices)
+
+
+def _geometry_indices(groups, rng, limit):
+    if len(groups) == 1 and len(groups[0]) > limit:
+        return tuple((int(index),) for index in np.linspace(0, len(groups[0]) - 1, limit))
+    return bounded_index_product(tuple(len(group) for group in groups), rng, limit)
+
+
+def _combined_geometries(groups, indices):
     return tuple(
         (
             "geometry-" + "-".join(str(index) for index in option_indices),

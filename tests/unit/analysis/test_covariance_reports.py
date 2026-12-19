@@ -7,11 +7,13 @@ from dataclasses import replace
 from importlib import import_module
 
 import numpy as np
+import pytest
 from tests.support.model_cases import prepared_data, simple_structure
 
 from xrr_fitter.evaluation import encode_physical_vector, evaluate_model
 from xrr_fitter.fit.candidates import candidate_from_evaluation
 from xrr_fitter.fit.problem import compile_fit_problem
+from xrr_fitter.model.analysis import ConfidenceClass
 from xrr_fitter.model.fitting import FitConfig
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
@@ -83,6 +85,68 @@ def _local_report():
 
 def test_joint_ensemble_marks_bootstrap_as_not_performed() -> None:
     assert _joint_report().bootstrap_performed is False
+
+
+@pytest.mark.parametrize("invalid_value", (0.5, np.nan))
+def test_joint_rejected_attempt_preserves_equivalent_basin_detection(invalid_value):
+    joint = import_module("xrr_fitter.analysis.joint")
+    vectors = np.array([[0.1], [0.100001], [0.9], [0.900001], [invalid_value]])
+
+    report, confidence, evidence = joint.analyze_joint_ensemble(
+        variable_names=("shared",),
+        candidate_ids=tuple(f"E-{i}" for i in range(5)),
+        unit_vectors=vectors,
+        physical_values=vectors,
+        objectives=(1.0, 1.0, 1.0, 1.0, np.inf),
+        valid=(True, True, True, True, False),
+        diagnostics=((),) * 5,
+        thresholds=FitConfig.fast(1701).confidence,
+    )
+
+    assert report.candidate_id == "E-0"
+    assert confidence is ConfidenceClass.MULTIPLE
+    assert evidence == ("distinct_equivalent_clusters", "invalid_candidate_attempts:1")
+
+
+def test_joint_rejected_attempt_uses_configured_cluster_distance():
+    joint = import_module("xrr_fitter.analysis.joint")
+    vectors = np.array([[0.1], [0.16], [0.22], [np.nan]])
+
+    _report, confidence, evidence = joint.analyze_joint_ensemble(
+        variable_names=("shared",),
+        candidate_ids=tuple(f"E-{i}" for i in range(4)),
+        unit_vectors=vectors,
+        physical_values=vectors,
+        objectives=(1.0, 1.0, 1.0, np.inf),
+        valid=(True, True, True, False),
+        diagnostics=((),) * 4,
+        thresholds=replace(FitConfig.fast(1701).confidence, cluster_join_distance=0.07),
+    )
+
+    assert confidence is ConfidenceClass.CORRELATED
+    assert "distinct_equivalent_clusters" not in evidence
+    assert "invalid_candidate_attempts:1" in evidence
+
+
+def test_joint_nonfinite_candidate_marked_valid_is_reported_without_hiding_valid_points():
+    joint = import_module("xrr_fitter.analysis.joint")
+    vectors = np.array([[0.1], [0.100001], [0.100002], [np.nan]])
+
+    report, confidence, evidence = joint.analyze_joint_ensemble(
+        variable_names=("shared",),
+        candidate_ids=tuple(f"E-{i}" for i in range(4)),
+        unit_vectors=vectors,
+        physical_values=vectors,
+        objectives=(1.0, 1.0, 1.0, 0.0),
+        valid=(True,) * 4,
+        diagnostics=((),) * 4,
+        thresholds=FitConfig.fast(1701).confidence,
+    )
+
+    assert report.candidate_id == "E-0"
+    assert confidence is ConfidenceClass.UNTRUSTED
+    assert "invalid_candidate_evidence" in evidence
+    assert "invalid_candidate_attempts:1" in evidence
 
 
 def test_joint_report_leaves_prior_conflicts_empty() -> None:

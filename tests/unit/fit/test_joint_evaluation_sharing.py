@@ -59,6 +59,50 @@ def test_shared_roughness_joint_candidate_rebuilds_from_physical_projection() ->
     np.testing.assert_allclose(rebuilt[0], global_unit)
 
 
+def test_shared_cap_tangent_tracks_only_the_active_member_near_a_tie(monkeypatch):
+    scatter = import_module("xrr_fitter.fit.joint_scatter_jacobian")
+    api = import_module("xrr_fitter.fit.joint_problem")
+    sharing = import_module("xrr_fitter.fit.joint_sharing")
+    evaluation = import_module("xrr_fitter.fit.joint_evaluation")
+    member = _unequal_roughness_joint().problems[1]
+    ids = ("left", "right", "middle")
+    rule = SharingRule("sigma", tuple(ParameterReference(key, "component.0.roughness_a") for key in ids))
+    problem = api.compile_joint_problem(ids, (member,) * len(ids), (rule,))
+    unit = sharing.initial_joint_vector(problem)
+    unit[0] += 1e-8
+    unit[3] += 2e-8
+    unit[1] = 0.6
+    count = 0
+    project = scatter.scatter_joint_vector
+
+    def tracked(*args):
+        nonlocal count
+        count += 1
+        return project(*args)
+
+    monkeypatch.setattr(scatter, "scatter_joint_vector", tracked)
+    physical = evaluation.joint_inference_layout(problem, unit)[2]
+    assert abs(physical[1, 0]) < 1e-12
+    assert abs(physical[1, 3]) < 1e-12
+    assert physical[1, 2] == pytest.approx(0.49 * 0.6 * physical[2, 2], rel=1e-12)
+    assert count <= 1
+
+
+def test_exactly_tied_shared_caps_split_the_physical_tangent_equally():
+    api = import_module("xrr_fitter.fit.joint_problem")
+    sharing = import_module("xrr_fitter.fit.joint_sharing")
+    evaluation = import_module("xrr_fitter.fit.joint_evaluation")
+    member = _unequal_roughness_joint().problems[1]
+    ids = ("left", "right", "middle")
+    rule = SharingRule("sigma", tuple(ParameterReference(key, "component.0.roughness_a") for key in ids))
+    problem = api.compile_joint_problem(ids, (member,) * len(ids), (rule,))
+    unit = sharing.initial_joint_vector(problem)
+    physical = evaluation.joint_inference_layout(problem, unit)[2]
+    for index in (0, 2, 3):
+        expected = 0.49 * unit[1] * physical[index, index] / len(ids)
+        assert physical[1, index] == pytest.approx(expected, rel=1e-12)
+
+
 def test_shared_physical_roughness_jacobian_matches_central_difference() -> None:
     api = import_module("xrr_fitter.fit.joint_evaluation")
     sharing = import_module("xrr_fitter.fit.joint_sharing")

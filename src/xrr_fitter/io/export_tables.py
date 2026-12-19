@@ -73,6 +73,12 @@ WORKBOOK_OPTIONS = {
 }
 EXPORT_SCHEMA_VERSION = 2
 PROJECT_SNAPSHOT_PATH = "project_snapshot.xrrproj.json"
+AUTOMATIC_METADATA_FIELDS = (
+    "automatic_status",
+    "automatic_status_label",
+    "automatic_reason",
+    "automatic_reason_text",
+)
 
 
 def _mapping_pairs(values: object) -> tuple[tuple[str, str], ...]:
@@ -295,6 +301,17 @@ def _model_residuals_payload(context: DatasetExportData) -> dict[str, object]:
     }
 
 
+def automatic_metadata(context: DatasetExportData) -> dict[str, str | None]:
+    """Keep dataset publication separate from the selected candidate's confidence."""
+    automation = context.dataset.automation
+    return {
+        "automatic_status": automation.status.value,
+        "automatic_status_label": automation.status_label,
+        "automatic_reason": automation.reason,
+        "automatic_reason_text": automation.reason_text,
+    }
+
+
 def _run_info_payload(
     context: DatasetExportData,
     document: dict[str, Any],
@@ -338,6 +355,7 @@ def _run_info_payload(
         "dataset_directory_mapping": dict(context.directory_mapping),
         **residual_metadata(context.selected),
         "inference": inference_metadata(report, context.uncertainty_absent_reason),
+        **automatic_metadata(context),
     }
 
 
@@ -623,23 +641,20 @@ def _profiles_frame(context: DatasetExportData) -> pd.DataFrame:
         "unavailable_reason",
         "delta_total",
         "objective_point_count",
+        "objective_threshold",
+        "support_lower",
+        "support_upper",
     ]
     report = context.selected_uncertainty
     if report is None:
         return pd.DataFrame(columns=columns)
-    rows = [
-        {
-            "value": value,
-            "objective": _finite_scalar(objective),
-            **profile_metadata(profile),
-        }
-        for profile in report.profiles
-        for value, objective in zip(
-            profile.values,
-            profile.objectives,
-            strict=True,
+    rows = []
+    for profile in report.profiles:
+        metadata = profile_metadata(profile)
+        rows.extend(
+            {"value": value, "objective": _finite_scalar(objective), **metadata}
+            for value, objective in zip(profile.values, profile.objectives, strict=True)
         )
-    ]
     return pd.DataFrame(rows, columns=columns)
 
 
@@ -676,6 +691,7 @@ def _run_info_frame(context: DatasetExportData) -> pd.DataFrame:
         "jacobian_version": info["jacobian_version"],
         **residual_metadata(context.selected),
         "inference": json_text(info["inference"]),
+        **automatic_metadata(context),
     }
     return pd.DataFrame([row])
 
@@ -742,6 +758,7 @@ def _summary_frame(contexts: tuple[DatasetExportData, ...]) -> pd.DataFrame:
         "warnings",
         *RESIDUAL_METADATA_FIELDS,
         "inference",
+        *AUTOMATIC_METADATA_FIELDS,
     ]
     rows = [
         {
@@ -752,6 +769,7 @@ def _summary_frame(contexts: tuple[DatasetExportData, ...]) -> pd.DataFrame:
             "warnings": json_text(context.result.warnings),
             **residual_metadata(context.selected),
             "inference": json_text(inference_metadata(context.selected_uncertainty, context.uncertainty_absent_reason)),
+            **automatic_metadata(context),
         }
         for context in contexts
     ]

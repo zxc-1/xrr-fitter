@@ -104,6 +104,7 @@ def _expected_registry(module) -> dict[str, tuple[tuple[str, ...], ...]]:
             + (
                 "tests/integration/test_entrypoints.py",
                 "tests/integration/test_project_roundtrip.py",
+                "tests/integration/test_automatic_publication_roundtrip.py",
                 "tests/integration/test_single_fit_workflow.py",
                 "tests/integration/test_joint_fit_workflow.py",
                 "tests/integration/test_batch_resume.py",
@@ -111,6 +112,7 @@ def _expected_registry(module) -> dict[str, tuple[tuple[str, ...], ...]]:
                 "tests/integration/test_export_parameter_members.py",
                 "tests/integration/test_locked_fit_workflow.py",
                 "tests/integration/test_cli_workflow.py",
+                "tests/integration/test_documented_example_workflow.py",
                 "-q",
             ),
         ),
@@ -129,6 +131,8 @@ def _expected_registry(module) -> dict[str, tuple[tuple[str, ...], ...]]:
                 "-q",
             ),
         ),
+        "default-import": (pytest_prefix + ("tests/acceptance/test_default_import_recovery.py", "-q"),),
+        "manual-recovery": (pytest_prefix + ("tests/acceptance/test_documented_manual_recovery.py", "-q"),),
         "statistical": (pytest_prefix + ("tests/acceptance/test_synthetic_recovery_corpus.py", "-q"),),
         "approved-data": (
             pytest_prefix + ("tests/acceptance/test_real_data_workflows.py", "-q"),

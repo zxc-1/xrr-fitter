@@ -76,6 +76,25 @@ def test_automatic_refit_publishes_owned_candidates_and_provenance() -> None:
     assert result.best_candidate.valid
 
 
+def test_automatic_refit_reports_work_for_every_start() -> None:
+    problem = _problem()
+    result = refit_from_physical_values(
+        problem,
+        ({"component.0.thickness_a": 18.0}, {"component.0.thickness_a": 35.0}),
+        max_nfev=10_000,
+    )
+
+    stage = result.stage_summaries[-1]
+    assert len(stage.search_evidence) == 2
+    for candidate, evidence in zip(result.candidates, stage.search_evidence, strict=True):
+        assert candidate.search_evidence == (evidence,)
+        (allocation,) = evidence.budget_allocations
+        assert allocation.candidate_id == candidate.candidate_id
+        assert allocation.max_nfev == problem.config.budget.local_min_nfev
+        assert candidate.nfev == allocation.nfev + 1
+    assert stage.total_nfev == sum(candidate.nfev for candidate in result.candidates)
+
+
 def test_automatic_refit_caps_solver_work_and_preserves_start_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

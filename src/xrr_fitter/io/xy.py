@@ -13,6 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
+from xrr_fitter.io.columns import infer_column_mapping
+from xrr_fitter.io.direct_beam import default_fit_mask
 from xrr_fitter.io.wavelength import declared_wavelength, validate_declared_wavelength
 from xrr_fitter.model.data import (
     ANGLE_CONVENTIONS,
@@ -336,13 +338,36 @@ def _noise_floor(
         return 1e-8, ["高角归一化强度不可表示，R_floor 使用 1e-8"]
     with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
         differences = np.diff(high_values)
-        median = np.median(differences)
-        mad = np.median(np.abs(differences - median))
-        sigma_noise = mad / (0.67448975 * sqrt(2.0))
+        deviation, warnings = _resolved_deviation(
+            np.abs(differences - np.median(differences)),
+            intensity[eligible] / normalization,
+        )
+        sigma_noise = deviation / (0.67448975 * sqrt(2.0))
         floor = 3.0 * float(sigma_noise)
     if not isfinite(floor):
         return 1e-8, ["高角噪声估计不可表示，R_floor 使用 1e-8"]
-    return max(1e-12, floor), []
+    return max(1e-12, floor), warnings
+
+
+def _resolved_deviation(deviations: np.ndarray, normalized: np.ndarray) -> tuple[float, list[str]]:
+    """Return the median absolute step deviation, bounded below by the data's resolution.
+
+    Counts quantize every step. Once at least half of the high-angle steps are
+    equal, as in a sparse counting tail, the median deviation is exactly zero
+    although counting noise is present; the smallest nonzero deviation is then
+    the finest noise the data resolve. A tail without any deviation borrows the
+    faintest positive intensity of the scan as that resolution and says so.
+    """
+    median = float(np.median(deviations))
+    if median > 0.0:
+        return median, []
+    positive = deviations[deviations > 0.0]
+    if positive.size:
+        return float(np.min(positive)), []
+    signal = normalized[np.isfinite(normalized) & (normalized > 0.0)]
+    if not signal.size:
+        return 0.0, []
+    return float(np.min(signal)), ["高角强度没有可分辨的起伏，R_floor 按扫描中最弱的正强度估计"]
 
 
 def _derived_state(
@@ -351,7 +376,7 @@ def _derived_state(
     angle_offset_deg: float,
     statuses: tuple[str, ...],
     noise_model: str,
-) -> tuple[np.ndarray, np.ndarray, float, float, np.ndarray, bool, list[str]]:
+) -> tuple[np.ndarray, np.ndarray, float, float, np.ndarray, np.ndarray, bool, list[str]]:
     qz, theta_positive = qz_from_two_theta(
         merged.two_theta,
         wavelength_a,
@@ -372,7 +397,11 @@ def _derived_state(
     )
     if noise_model == "robust_log":
         validation &= log_domain_mask(normalized, r_floor)
-    ready = fit_ready(merged.two_theta, qz, validation)
+    fit_mask, beam_warnings = default_fit_mask(
+        merged.two_theta, merged.intensity, qz, merged.sigmas, validation, angle_offset_deg
+    )
+    warnings.extend(beam_warnings)
+    ready = fit_ready(merged.two_theta, qz, fit_mask)
     invalid_count = int(np.count_nonzero(~validation))
     if invalid_count:
         warnings.append(f"{invalid_count} 个派生点未通过校验")
@@ -380,7 +409,7 @@ def _derived_state(
         warnings.append("数据区包含无法解析的行")
     if not ready:
         warnings.append("有效唯一点不足 30 或 qz 跨度为零")
-    return qz, normalized, normalization, r_floor, validation, ready, warnings
+    return qz, normalized, normalization, r_floor, validation, fit_mask, ready, warnings
 
 
 def _optional_arrays(
@@ -418,17 +447,26 @@ def _validated_request(
     import_angle_offset_deg: float,
     column_mapping: DataColumnMapping | None,
     angle_convention: AngleConvention = "two_theta",
-) -> DataColumnMapping:
+) -> DataColumnMapping | None:
     if not isinstance(beam, BeamSpec):
         raise TypeError("beam must be a BeamSpec")
     if not isfinite(import_angle_offset_deg):
         raise ValueError("import_angle_offset_deg must be finite")
     if angle_convention not in ANGLE_CONVENTIONS:
         raise ValueError(f"unknown angle_convention: {angle_convention}")
-    mapping = column_mapping or DataColumnMapping()
-    if not isinstance(mapping, DataColumnMapping):
+    if column_mapping is not None and not isinstance(column_mapping, DataColumnMapping):
         raise TypeError("column_mapping must be a DataColumnMapping or None")
-    return mapping
+    return column_mapping
+
+
+def _source_mapping(
+    raw_rows: tuple[str, ...],
+    parsed: tuple[list[float] | None, ...],
+    convention: AngleConvention,
+) -> DataColumnMapping:
+    headers = _header_rows(raw_rows)
+    width = None if len(headers) == len(parsed) else len(parsed[len(headers)] or ())
+    return infer_column_mapping(headers, convention, width)
 
 
 def _prepare_xy(
@@ -436,13 +474,14 @@ def _prepare_xy(
     source_bytes: bytes,
     beam: BeamSpec,
     import_angle_offset_deg: float,
-    mapping: DataColumnMapping,
+    mapping: DataColumnMapping | None,
     noise_model: str,
     angle_convention: AngleConvention = "two_theta",
 ) -> PreparedData:
     validate_noise_model(noise_model)
     raw_rows = tuple(source_bytes.decode("utf-8-sig").splitlines())
     parsed = tuple(_numeric_columns(row) for row in raw_rows)
+    mapping = mapping or _source_mapping(raw_rows, parsed, angle_convention)
     parseable, numeric = _row_flags(parsed, mapping)
     start, end = _data_window(parseable, numeric, source_path)
     validate_declared_wavelength(raw_rows[:start], beam)
@@ -453,7 +492,7 @@ def _prepare_xy(
         # ``"two_theta"`` 走的是同一条计算路径。行分组按角度相等切，×2 是单调的，
         # 不会改变分组结果。
         merged = replace(merged, two_theta=merged.two_theta * 2.0)
-    qz, normalized, normalization, r_floor, validation, ready, warnings = _derived_state(
+    qz, normalized, normalization, r_floor, validation, fit_mask, ready, warnings = _derived_state(
         merged,
         beam.effective_wavelength_a,
         import_angle_offset_deg,
@@ -485,7 +524,7 @@ def _prepare_xy(
         intensity_sigma_normalized=normalized_sigma,
         sigma_q_a_inv=sigma_q,
         validation_mask=validation,
-        fit_mask=validation,
+        fit_mask=fit_mask,
         normalization=normalization,
         r_floor=r_floor,
         fit_ready=ready,

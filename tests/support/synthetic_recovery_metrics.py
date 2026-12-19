@@ -12,6 +12,7 @@ from tests.support.synthetic_recovery_model import (
 )
 from xrr_fitter.model.analysis import ConfidenceClass, ParameterProfile
 from xrr_fitter.model.data import PreparedData
+from xrr_fitter.model.instrument import acquisition_angle_scale
 from xrr_fitter.model.parameters import ParameterDefinition as FitParameterDefinition
 from xrr_fitter.model.parameters import physical_to_unit
 
@@ -62,23 +63,37 @@ def _parameter_geometry(
     return definition, upper
 
 
-def _background_boundary_coordinate(
+def _resolved_scale_coordinate(
     definition: FitParameterDefinition,
     truth: float,
     upper: float,
-    r_floor: float,
+    scale: float,
 ) -> float | None:
-    # Match the protected log objective's resolvable scale while preserving
-    # zero as the exact physical boundary.
+    # Match the scale the fit resolves while preserving zero as the exact
+    # physical boundary.
     if definition.transform != "linear":
         return None
     if definition.lower != 0.0:
         return None
-    if not np.isfinite(r_floor):
+    if not np.isfinite(scale):
         return None
-    if r_floor <= 0.0:
+    if scale <= 0.0:
         return None
-    return float(np.log1p(truth / r_floor) / np.log1p(upper / r_floor))
+    return float(np.log1p(truth / scale) / np.log1p(upper / scale))
+
+
+def _resolved_lower_scale(name: str, data: PreparedData) -> float | None:
+    """Additive limits that span decades above zero, read as analysis/boundaries.py reads them.
+
+    Background is resolved against the protected log objective's floor; a fitted spill angle,
+    whose geometric domain is [0, 90] degrees, against the recorded angular spacing.
+    """
+    if name == "instrument.background":
+        return data.r_floor
+    if name == "instrument.footprint_spill_angle_deg":
+        spacing, _maximum = acquisition_angle_scale(data.two_theta_deg, data.import_angle_offset_deg)
+        return spacing
+    return None
 
 
 def _parameter_boundary_coordinate(
@@ -86,7 +101,7 @@ def _parameter_boundary_coordinate(
     truth: float,
     bounds: dict[str, tuple[float, float]],
     definitions: dict[str, FitParameterDefinition],
-    r_floor: float,
+    data: PreparedData,
 ) -> float | None:
     geometry = _parameter_geometry(name, truth, bounds, definitions)
     if geometry is None:
@@ -96,13 +111,9 @@ def _parameter_boundary_coordinate(
         coordinate = physical_to_unit(definition, truth, dynamic_upper=upper)
     except ValueError:
         return None
-    if definition.name == "instrument.background":
-        return _background_boundary_coordinate(
-            definition,
-            truth,
-            upper,
-            r_floor,
-        )
+    scale = _resolved_lower_scale(definition.name, data)
+    if scale is not None:
+        return _resolved_scale_coordinate(definition, truth, upper, scale)
     return float(coordinate)
 
 
@@ -110,7 +121,7 @@ def _truth_inside_inner_bounds(
     parameter_truths: tuple[tuple[str, float], ...],
     bounds: dict[str, tuple[float, float]],
     definitions: dict[str, FitParameterDefinition],
-    r_floor: float,
+    data: PreparedData,
     fraction: float = 0.05,
 ) -> bool:
     for name, truth in parameter_truths:
@@ -119,7 +130,7 @@ def _truth_inside_inner_bounds(
             truth,
             bounds,
             definitions,
-            r_floor,
+            data,
         )
         if coordinate is None:
             return False
@@ -293,7 +304,7 @@ class _MetricAccumulator:
                 metric.parameter_truths,
                 bounds,
                 definitions,
-                data.r_floor,
+                data,
             )
             if _metric_profiles_are_closed(profile_truths):
                 self._record_closed(metric, values, in_inner_bounds)

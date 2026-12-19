@@ -24,7 +24,8 @@ def correlation_unavailable_reason(report: object) -> str | None:
         return reason_text(evidence.unavailable_reason)
     if not report.correlation_names:
         return "参数轴为空"
-    if any(not isfinite(float(value)) for row in report.correlation_matrix for value in row):
+    keep = [index for index, name in enumerate(evidence.names) if name not in evidence.unidentifiable_names]
+    if any(not isfinite(float(report.correlation_matrix[i, j])) for i in keep for j in keep):
         return "相关矩阵含非有限值"
     return None
 
@@ -73,6 +74,8 @@ def covariance_metadata(report: object) -> list[str]:
         return ["协方差：未执行/不可用"]
     reason = correlation_unavailable_reason(report)
     available = "可用" if reason is None else "不可用"
+    if reason is None and evidence.unidentifiable_names:
+        available = "部分参数可用"
     parts = [f"协方差：{available}", f"方法：{evidence.method}", f"秩：{evidence.rank}/{len(evidence.names)}"]
     if reason is not None:
         parts.append(f"不可用原因：{reason}")

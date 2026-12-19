@@ -8,6 +8,8 @@ sampling counts never acquire an export-specific confidence interpretation.
 
 from __future__ import annotations
 
+from math import isfinite
+
 from xrr_fitter.io.codec_inference import (
     bootstrap_to_dict,
     covariance_to_dict,
@@ -43,6 +45,9 @@ def residual_metadata(candidate: FitCandidate) -> dict[str, str]:
 
 def profile_metadata(profile: ParameterProfile) -> dict[str, object]:
     payload = _profile_to_dict(profile)
+    bounds = profile.support_interval
+    payload["support_lower"] = None if bounds is None else bounds[0]
+    payload["support_upper"] = None if bounds is None else bounds[1]
     return {key: value for key, value in payload.items() if key not in {"values", "objectives"}}
 
 
@@ -119,7 +124,10 @@ def _parameter_sigma(
     index = _parameter_axis_index(report, name, dataset_id)
     if index is None:
         return None, "parameter not in covariance axis"
-    return float(report.parameter_sigma[index]), None
+    sigma = float(report.parameter_sigma[index])
+    if not isfinite(sigma):
+        return None, "parameter unidentifiable in covariance subspace"
+    return sigma, None
 
 
 def parameter_uncertainty(

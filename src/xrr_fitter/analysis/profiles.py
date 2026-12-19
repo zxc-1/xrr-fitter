@@ -1,8 +1,9 @@
 """Profile-likelihood scans and profile-path basin evidence.
 
-A profile fixes one unit-space coordinate and reoptimizes every nuisance
-coordinate. The reported x-axis may remain that unit coordinate or may be
-mapped into a physical or binary-derived value. Objective values always come
+A profile fixes one scan coordinate and reoptimizes every nuisance coordinate.
+Problem-specific coordinate solvers hold coupled physical or binary-derived
+quantities fixed instead of fixing their geometry-dependent unit fractions.
+The reported x-axis may map an independent unit coordinate. Objective values always come
 from the shared evaluation boundary, so fitting and analysis use identical
 residual, weighting, prior, and invalid-candidate conventions.
 
@@ -14,9 +15,11 @@ Jacobian path through bounded least squares.
 
 Coarse support transitions are refined at their midpoints. A lower basin found
 by a coarse point is recentered with all coordinates free before interval
-closure is decided. Refinement is retained only when it finds threshold support
-or expands the reported support envelope, preventing extra probes from changing
-a stable profile without evidence.
+closure is decided. Fixed physical slices retain every refinement at the
+published closure level. Other scans retain angular probes, new support,
+expanded support envelopes and gaps in the feasible domain.
+A reported interval uses the continuous scan around the center. Basin recovery
+considers every feasible probe.
 
 The analysis domain reports a ``ProfileBasinDecision`` when the refined minimum
 materially improves on the supplied center. It does not execute reconvergence.
@@ -54,7 +57,16 @@ from types import MappingProxyType
 import numpy as np
 from scipy.optimize import least_squares, minimize, minimize_scalar
 
+from xrr_fitter.analysis.profile_calibration import qualify_profile
 from xrr_fitter.analysis.profile_paths import default_profile_path_merge as default_profile_path_merge
+from xrr_fitter.analysis.profile_paths import (
+    loss_support_delta,
+    refinement_revealed_gap,
+    spill_grid,
+    support_envelope,
+    supported_points,
+    transition_indices,
+)
 from xrr_fitter.analysis.profile_paths import profile_covers_value as profile_covers_value
 from xrr_fitter.analysis.profile_selection import (
     _degeneracy_profile_names,  # noqa: F401
@@ -78,8 +90,12 @@ from xrr_fitter.model.fitting import FitEvaluationContext
 
 Scalar = Callable[[np.ndarray], float]
 Vector = Callable[[np.ndarray], np.ndarray]
+# Solves (unit, fixed index, fixed value) and reports whether its optimizer converged.
+CoordinateSolver = Callable[[np.ndarray, int | None, float | None], tuple[np.ndarray, bool] | None]
 # Scalar nuisance convergence tolerance; interval deltas have their own scale.
 PROFILE_SOLVER_TOLERANCE = 1e-6
+FIXED_SLICE_DEPTH = 7
+INITIAL_REFINEMENT_DEPTH = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +113,7 @@ class _Callbacks:
     residual: Vector | None
     residual_jacobian: Vector | None
     cancelled: Callable[[], bool] | None
+    coordinate_solver: CoordinateSolver | None = None
 
     def poll(self) -> None:
         if self.cancelled is not None and self.cancelled():
@@ -122,6 +139,7 @@ class _Setup:
     delta: float
     penalty: float
     name: str
+    angular: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +195,7 @@ def _validate_profile_callbacks(callbacks: _Callbacks) -> None:
 
 
 def _profile_delta(center_objective: float, objective_delta: float | None) -> float:
-    delta = max(0.02 * abs(center_objective), 1e-5) if objective_delta is None else float(objective_delta)
+    delta = loss_support_delta(center_objective) if objective_delta is None else float(objective_delta)
     if not isfinite(delta) or delta <= 0.0:
         raise ValueError("profile objective_delta must be positive and finite")
     return delta
@@ -185,9 +203,14 @@ def _profile_delta(center_objective: float, objective_delta: float | None) -> fl
 
 def _profile_grid(lower: float, upper: float, steps: int, center: float) -> np.ndarray:
     grid = np.linspace(lower, upper, int(steps))
-    if not np.any(np.isclose(grid, center, rtol=0.0, atol=1e-15)):
-        grid = np.sort(np.append(grid, center))
-    return grid
+    nearest = int(np.argmin(np.abs(grid - center)))
+    if grid[nearest] == center:
+        return grid
+    if 0 < nearest < grid.size - 1 and abs(grid[nearest] - center) <= 1e-15:
+        # Snap only interior samples. A physical endpoint needs its own evaluation.
+        grid[nearest] = center
+        return grid
+    return np.sort(np.append(grid, center))
 
 
 def _prepare(
@@ -199,6 +222,7 @@ def _prepare(
     steps: int,
     name: str | None,
     objective_delta: float | None,
+    angular_sampling: tuple[float, float] | None = None,
 ) -> _Setup:
     """Validate scan declarations and evaluate the authoritative center.
 
@@ -217,7 +241,12 @@ def _prepare(
     if not isfinite(center_objective):
         raise ValueError("profile center objective must be finite")
     delta = _profile_delta(center_objective, objective_delta)
-    grid = _profile_grid(lower, upper, steps, float(center[parameter_index]))
+    fixed = float(center[parameter_index])
+    grid = (
+        _profile_grid(lower, upper, steps, fixed)
+        if angular_sampling is None
+        else spill_grid(fixed, steps, angular_sampling)
+    )
     nuisance = tuple(index for index in range(center.size) if index != parameter_index)
     penalty = center_objective + max(1.0, abs(center_objective), 1000.0 * delta)
     return _Setup(
@@ -231,6 +260,7 @@ def _prepare(
         delta,
         penalty,
         str(parameter_index) if name is None else name,
+        angular_sampling is not None,
     )
 
 
@@ -336,6 +366,34 @@ def _residual_nuisance(
     )
 
 
+def _optimized_nuisance_point(
+    callbacks: _Callbacks,
+    setup: _Setup,
+    fixed: float,
+    start: np.ndarray,
+    best: float,
+    residual_loss: object,
+    max_nfev: int | None,
+) -> tuple[np.ndarray, float, np.ndarray]:
+    optimized = (
+        _scalar_nuisance(callbacks, setup, fixed, start)
+        if callbacks.residual is None
+        else _residual_nuisance(callbacks, setup, fixed, start, residual_loss, max_nfev)
+    )
+    callbacks.poll()
+    nuisance = np.asarray(optimized.x, dtype=float)
+    observed = np.inf
+    if nuisance.shape == start.shape and np.all(np.isfinite(nuisance)):
+        nuisance = np.clip(nuisance, 0.0, 1.0)
+        observed = float(callbacks.objective(_trial(setup, fixed, nuisance)))
+        if isfinite(observed) and observed < best:
+            start, best = nuisance, observed
+    if setup.angular and best >= _closure_threshold(setup) and not (isfinite(observed) and optimized.success):
+        # A feasible nuisance start only bounds the minimum from above.
+        best = np.inf
+    return _trial(setup, fixed, start), best, start
+
+
 def _profile_point(
     callbacks: _Callbacks,
     setup: _Setup,
@@ -344,30 +402,39 @@ def _profile_point(
     residual_loss: object,
     max_nfev: int | None,
 ) -> tuple[np.ndarray, float, np.ndarray]:
-    """Optimize nuisance coordinates for one fixed profile coordinate.
-
-    A no-nuisance profile evaluates directly. Otherwise the configured scalar or
-    residual solver may improve the best deterministic start, but malformed or
-    nonfinite optimizer output cannot replace that finite fallback.
-    """
+    """Optimize nuisance coordinates for one fixed profile coordinate."""
     callbacks.poll()
     if not setup.nuisance:
         trial = _trial(setup, fixed)
         return trial, float(callbacks.objective(trial)), warm
     start, best = _best_start(callbacks, setup, fixed, warm)
-    optimized = (
-        _scalar_nuisance(callbacks, setup, fixed, start)
-        if callbacks.residual is None
-        else _residual_nuisance(callbacks, setup, fixed, start, residual_loss, max_nfev)
-    )
-    callbacks.poll()
-    nuisance = np.asarray(optimized.x, dtype=float)
-    if nuisance.shape == start.shape and np.all(np.isfinite(nuisance)):
-        nuisance = np.clip(nuisance, 0.0, 1.0)
-        observed = float(callbacks.objective(_trial(setup, fixed, nuisance)))
-        if isfinite(observed) and observed < best:
-            start, best = nuisance, observed
-    return _trial(setup, fixed, start), best, start
+    if callbacks.coordinate_solver is not None:
+        return _solved_profile_point(callbacks, setup, fixed, start)
+    return _optimized_nuisance_point(callbacks, setup, fixed, start, best, residual_loss, max_nfev)
+
+
+def _solved_profile_point(
+    callbacks: _Callbacks,
+    setup: _Setup,
+    fixed: float,
+    start: np.ndarray,
+) -> tuple[np.ndarray, float, np.ndarray]:
+    """Publish a coordinate-solver probe only as far as its evidence reaches.
+
+    A converged solve is a profile value. A solve stopped by its iteration limit
+    is still a feasible point of the fixed slice, and any feasible point bounds
+    the constrained minimum from above: at or below the closure threshold it
+    proves the coordinate lies inside the profile set, but above the threshold it
+    cannot prove a crossing and stays an unmeasured probe.
+    """
+    solution = callbacks.coordinate_solver(_trial(setup, fixed, start), setup.index, fixed)
+    if solution is not None:
+        optimized, converged = solution
+        observed = float(callbacks.objective(optimized))
+        if converged or observed <= _closure_threshold(setup):
+            return optimized, observed, optimized[list(setup.nuisance)]
+    objective = setup.center_objective if fixed == setup.center[setup.index] else np.inf
+    return _trial(setup, fixed, start), objective, start
 
 
 def _scan_direction(
@@ -448,81 +515,63 @@ def _profile_minimum(objectives: np.ndarray) -> float:
     return np.inf if finite.size == 0 else float(np.min(finite))
 
 
-def _supported_points(objectives: np.ndarray, threshold: float) -> np.ndarray:
-    return np.isfinite(objectives) & (objectives <= threshold)
+def _center_component(setup: _Setup, units: np.ndarray, objectives: np.ndarray) -> slice:
+    """Locate the feasible run containing the authoritative center."""
+    center = int(np.argmin(np.abs(units - setup.center[setup.index])))
+    gaps = np.flatnonzero(~np.isfinite(objectives))
+    position = int(np.searchsorted(gaps, center))
+    start = 0 if position == 0 else int(gaps[position - 1]) + 1
+    stop = units.size if position == gaps.size else int(gaps[position])
+    return slice(start, stop)
+
+
+def _mapped_value(mapper: Scalar, vector: np.ndarray, objective: float) -> float:
+    try:
+        value = float(mapper(vector))
+    except EvaluationConstraintError:
+        if isfinite(objective):
+            raise
+        return np.nan
+    if not isfinite(value):
+        raise ValueError("profile value_mapper returned a nonfinite value")
+    return value
 
 
 def _reported_values(
     callbacks: _Callbacks,
     unit_values: np.ndarray,
     vectors: np.ndarray,
-    cache: dict[bytes, float] | None = None,
+    objectives: np.ndarray,
+    cache: dict[bytes, float],
 ) -> np.ndarray:
-    if callbacks.value_mapper is None:
+    mapper = callbacks.value_mapper
+    if mapper is None:
         return unit_values
     values = []
-    for vector in vectors:
+    for vector, objective in zip(vectors, objectives, strict=True):
         key = np.asarray(vector, dtype=float).tobytes()
-        if cache is None or key not in cache:
-            mapped = float(callbacks.value_mapper(vector))
-            if cache is not None:
-                cache[key] = mapped
-        values.append(mapped if cache is None else cache[key])
-    values = np.asarray(values, dtype=float)
+        if key not in cache:
+            cache[key] = _mapped_value(mapper, vector, objective)
+        values.append(cache[key])
     callbacks.poll()
-    return values
-
-
-def _support_envelope(
-    values: np.ndarray,
-    objectives: np.ndarray,
-    delta: float,
-) -> tuple[float, float] | None:
-    """Interpolate the outer reported interval supported within ``delta``.
-
-    Crossing interpolation occurs in square-root objective height, matching the
-    likelihood-ratio scale used by profile closure. Stable sorting permits
-    derived values whose physical ordering differs from unit-grid ordering.
-    """
-    finite = np.isfinite(values) & np.isfinite(objectives)
-    if not np.any(finite):
-        return None
-    order = np.argsort(values[finite], kind="stable")
-    reported = values[finite][order]
-    costs = objectives[finite][order]
-    best = float(np.min(costs))
-    supported = _supported_points(costs, best + delta)
-    indices = np.flatnonzero(supported[:-1] != supported[1:])
-    left_heights = np.sqrt(np.maximum(0.0, costs[indices] - best))
-    right_heights = np.sqrt(np.maximum(0.0, costs[indices + 1] - best))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        fractions = (np.sqrt(delta) - left_heights) / (right_heights - left_heights)
-    fractions = np.where(np.isfinite(fractions), fractions, np.where(supported[indices], 0.0, 1.0))
-    fractions = np.clip(fractions, 0.0, 1.0)
-    crossings = reported[indices] + fractions * (reported[indices + 1] - reported[indices])
-    supported_values = reported[supported]
-    lower = np.concatenate((supported_values, crossings[~supported[indices]]))
-    upper = np.concatenate((supported_values, crossings[supported[indices]]))
-    return float(np.min(lower)), float(np.max(upper))
+    return np.asarray(values, dtype=float)
 
 
 def _support_expanded(
     callbacks: _Callbacks,
+    setup: _Setup,
     original: tuple[np.ndarray, np.ndarray, np.ndarray],
     refined: tuple[np.ndarray, np.ndarray, np.ndarray],
-    delta: float,
     value_cache: dict[bytes, float],
 ) -> bool:
-    original_envelope = _support_envelope(
-        _reported_values(callbacks, original[0], original[1], value_cache),
-        original[2],
-        delta,
-    )
-    refined_envelope = _support_envelope(
-        _reported_values(callbacks, refined[0], refined[1], value_cache),
-        refined[2],
-        delta,
-    )
+    def envelope(scan: tuple[np.ndarray, np.ndarray, np.ndarray]) -> tuple[float, float] | None:
+        units, vectors, objectives = scan
+        connected = _center_component(setup, units, objectives)
+        costs = objectives[connected]
+        values = _reported_values(callbacks, units[connected], vectors[connected], costs, value_cache)
+        return support_envelope(values, costs, setup.delta)
+
+    original_envelope, refined_envelope = envelope(original), envelope(refined)
     if original_envelope is None or refined_envelope is None:
         return False
     values = np.asarray((*original_envelope, *refined_envelope), dtype=float)
@@ -592,15 +641,23 @@ def _recentered_point(
     residual_loss: object,
     max_nfev: int | None,
 ) -> tuple[float, np.ndarray, float] | None:
-    optimized = _solve_recentered_profile(
-        callbacks,
-        setup,
-        start,
-        residual_loss,
-        max_nfev,
-    )
+    if callbacks.coordinate_solver is not None:
+        solution = callbacks.coordinate_solver(start, None, None)
+        # A recentered point replaces the reference minimum, so it must come from a converged solve.
+        if solution is None or not solution[1]:
+            return None
+        candidate = solution[0]
+    else:
+        optimized = _solve_recentered_profile(
+            callbacks,
+            setup,
+            start,
+            residual_loss,
+            max_nfev,
+        )
+        candidate = optimized.x
     callbacks.poll()
-    candidate = np.asarray(optimized.x, dtype=float)
+    candidate = np.asarray(candidate, dtype=float)
     if candidate.shape != start.shape or np.any(~np.isfinite(candidate)):
         return None
     candidate = np.clip(candidate, 0.0, 1.0)
@@ -641,9 +698,9 @@ def _refine_transitions(
     """Refine threshold crossings and retain only evidence-bearing probes.
 
     A materially better coarse point first receives a full-dimensional recenter.
-    Up to two midpoint depths then probe every support transition. The refined
-    set replaces the coarse set only when a probe is supported or when mapped
-    interval support expands beyond floating-point tolerance.
+    Two midpoint depths probe each transition. A physical slice can have a
+    flat bottom followed by a steep rise when a nuisance hits a bound. Resolve
+    its finite brackets to within 1/128 of a grid cell before interpolation.
     """
     values = setup.grid
     best = _profile_minimum(objectives)
@@ -666,10 +723,11 @@ def _refine_transitions(
             )
     original = values, vectors, objectives
     probe_objectives: list[float] = []
-    for _depth in range(2):
-        best = _profile_minimum(objectives)
-        supported = _supported_points(objectives, best + setup.delta)
-        crossings = np.flatnonzero(supported[:-1] != supported[1:])
+    physical = callbacks.coordinate_solver is not None
+    for depth in range(FIXED_SLICE_DEPTH if physical else INITIAL_REFINEMENT_DEPTH):
+        threshold = _closure_threshold(setup) if physical else _profile_minimum(objectives) + setup.delta
+        supported = supported_points(objectives, threshold)
+        crossings = transition_indices(values, objectives, supported, measured_only=depth >= INITIAL_REFINEMENT_DEPTH)
         if crossings.size == 0:
             break
         additions = []
@@ -689,27 +747,21 @@ def _refine_transitions(
             tuple(additions),
         )
     refined = values, vectors, objectives
-    discovered = bool(
-        probe_objectives
-        and np.any(
-            _supported_points(
-                np.asarray(probe_objectives, dtype=float),
-                _profile_minimum(objectives) + setup.delta,
-            )
-        )
+    discovered = np.any(
+        supported_points(np.asarray(probe_objectives, dtype=float), _profile_minimum(objectives) + setup.delta)
     )
-    return (
-        refined
-        if discovered
-        or _support_expanded(
-            callbacks,
-            original,
-            refined,
-            setup.delta,
-            value_cache,
-        )
-        else original
+    return _refined_profile_scan(callbacks, setup, original, refined, discovered, value_cache)
+
+
+def _refined_profile_scan(callbacks, setup, original, refined, discovered, value_cache):
+    retain = (
+        setup.angular
+        or callbacks.coordinate_solver is not None
+        or discovered
+        or refinement_revealed_gap(original, refined)
+        or _support_expanded(callbacks, setup, original, refined, value_cache)
     )
+    return refined if retain else original
 
 
 def _dense_basin_search(
@@ -758,6 +810,43 @@ def _closed_sides(setup: _Setup, units: np.ndarray, objectives: np.ndarray) -> t
     )
 
 
+def _publish_profile(
+    plan: _ProfilePlan,
+    units: np.ndarray,
+    vectors: np.ndarray,
+    objectives: np.ndarray,
+    value_cache: dict[bytes, float],
+) -> ParameterProfile:
+    callbacks, setup = plan.callbacks, plan.setup
+    connected = _center_component(setup, units, objectives)
+    lower_closed, upper_closed = _closed_sides(setup, units[connected], objectives[connected])
+    # The trace can retain invalid tails with defined coordinates. Its readers
+    # interpolate adjacent finite samples, so detached feasible runs stay out.
+    feasible = np.flatnonzero(np.isfinite(objectives))
+    start = 0 if connected.start == feasible[0] else connected.start
+    stop = units.size if connected.stop == feasible[-1] + 1 else connected.stop
+    trace = slice(start, stop)
+    costs = objectives[trace]
+    values = _reported_values(callbacks, units[trace], vectors[trace], costs, value_cache)
+    reportable = np.isfinite(values)
+    callbacks.poll()
+    metadata = dict(plan.interval_options or {})
+    if setup.angular and not (upper_closed and (lower_closed or units[connected][0] == 0.0)):
+        metadata.update(
+            interval_kind="unavailable", confidence_level=None, unavailable_reason="spill_support_not_bracketed"
+        )
+    return ParameterProfile(
+        setup.name,
+        values[reportable],
+        costs[reportable],
+        lower_closed,
+        upper_closed,
+        delta_total=setup.delta * metadata.get("objective_point_count", 1),
+        **metadata,
+        objective_threshold=_closure_threshold(setup),
+    )
+
+
 def _prepare_profile_plan(
     objective: Scalar,
     center_unit: np.ndarray,
@@ -777,9 +866,11 @@ def _prepare_profile_plan(
     cancelled: Callable[[], bool] | None = None,
     seek_basin: bool = False,
     interval_options: Mapping[str, object] | None = None,
+    coordinate_solver: CoordinateSolver | None = None,
+    angular_sampling: tuple[float, float] | None = None,
 ) -> _ProfilePlan:
     """Validate callbacks and freeze all state needed after task submission."""
-    callbacks = _Callbacks(objective, value_mapper, gradient, residual, residual_jacobian, cancelled)
+    callbacks = _Callbacks(objective, value_mapper, gradient, residual, residual_jacobian, cancelled, coordinate_solver)
     setup = _prepare(
         callbacks,
         center_unit,
@@ -789,6 +880,7 @@ def _prepare_profile_plan(
         steps,
         name,
         objective_delta,
+        angular_sampling,
     )
     return _ProfilePlan(
         callbacks,
@@ -849,23 +941,8 @@ def _finish_profile_plan(
             objectives = np.append(objectives, best_objective)
             order = np.argsort(units, kind="stable")
             units, vectors, objectives = units[order], vectors[order], objectives[order]
-    values = _reported_values(callbacks, units, vectors, value_cache)
-    callbacks.poll()
-    if np.any(~np.isfinite(values)):
-        raise ValueError("profile value_mapper returned a nonfinite value")
-    lower_closed, upper_closed = _closed_sides(setup, units, objectives)
-    metadata = dict(plan.interval_options or {})
-    profile = ParameterProfile(
-        setup.name,
-        values,
-        objectives,
-        lower_closed,
-        upper_closed,
-        delta_total=setup.delta * metadata.get("objective_point_count", 1),
-        **metadata,
-        objective_threshold=_closure_threshold(setup),
-    )
-    return profile, best_unit, best_objective, setup.delta
+    profile = _publish_profile(plan, units, vectors, objectives, value_cache)
+    return qualify_profile(profile), best_unit, best_objective, setup.delta
 
 
 def _profile_scan(
@@ -897,6 +974,8 @@ def profile_parameter(
     least_squares_max_nfev: int | None = None,
     cancelled: Callable[[], bool] | None = None,
     interval_options: Mapping[str, object] | None = None,
+    coordinate_solver: CoordinateSolver | None = None,
+    angular_sampling: tuple[float, float] | None = None,
 ) -> ParameterProfile:
     """Build one profile without requesting a fitting continuation.
 
@@ -922,6 +1001,8 @@ def profile_parameter(
         cancelled=cancelled,
         seek_basin=False,
         interval_options=interval_options,
+        coordinate_solver=coordinate_solver,
+        angular_sampling=angular_sampling,
     )[0]
 
 
@@ -1010,11 +1091,19 @@ def build_problem_profile(
     )[0]
 
 
+def _start_basin_scan(progress, cancelled, position, total, name):
+    if progress is not None:
+        progress(position, total, name)
+    if cancelled is not None and cancelled():
+        raise InterruptedError("cancelled")
+
+
 def recover_profile_basin(
     problem: FitEvaluationContext,
     candidate: object,
     *,
     cancelled: Callable[[], bool] | None = None,
+    progress: Callable[[int, int, str], None] | None = None,
 ) -> ProfileBasinDecision | None:
     """Search thickness profiles for the first materially better basin.
 
@@ -1029,8 +1118,9 @@ def recover_profile_basin(
     trigger = max(1e-3, 100.0 * problem.config.confidence.equivalent_cost_floor)
     if candidate.objective <= trigger:
         return None
-    for name in (variable.name for variable in problem.variables if variable.name.endswith(".thickness_a")):
-        index = tuple(variable.name for variable in problem.variables).index(name)
+    axes = [(i, var.name) for i, var in enumerate(problem.variables) if var.name.endswith(".thickness_a")]
+    for position, (index, name) in enumerate(axes):
+        _start_basin_scan(progress, cancelled, position, len(axes), name)
 
         def objective(value: np.ndarray) -> float:
             try:

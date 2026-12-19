@@ -30,6 +30,7 @@ from tests.support.model_cases import (
     prepared_data,
     project,
 )
+from tests.unit.io.test_export_tables import AUTOMATIC_EXPORT_CASES, _with_automatic_status
 
 import xrr_fitter.io.orso as orso_module
 from xrr_fitter.io.export_tables import DatasetExportData, ExportReplayIdentity
@@ -189,6 +190,20 @@ def _load_single(raw: bytes) -> fileio.OrsoDataset:
     datasets = fileio.load_orso(io.StringIO(raw.decode("utf-8")))
     assert len(datasets) == 1
     return datasets[0]
+
+
+@pytest.mark.parametrize(("status", "reason"), AUTOMATIC_EXPORT_CASES)
+def test_orso_header_preserves_automatic_publication_status_and_reason(status, reason) -> None:
+    context = _with_automatic_status(_orso_context(), status, reason)
+    loaded = _load_single(orso_bytes(context))
+    evidence = loaded.info.user_data["xrr_fitter.confidence"]
+    automation = context.dataset.automation
+
+    assert evidence["automatic_status"] == status.value
+    assert evidence["automatic_status_label"] == automation.status_label
+    assert evidence["automatic_reason"] == reason
+    assert evidence["automatic_reason_text"] == automation.reason_text
+    assert evidence["display"] == context.result.confidence.value
 
 
 def _assert_roundtrip_data(loaded, context, mask) -> None:
