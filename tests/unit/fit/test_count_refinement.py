@@ -335,8 +335,8 @@ def test_count_refit_accounts_for_both_coordinates_and_keeps_the_better_point(mo
     np.testing.assert_array_equal(result.unit_vector, start * (0.8 if second_better else 0.9))
 
 
-@pytest.mark.parametrize("seed", [7831002, 7831029, 9041228, 9041398, 9041272])
-def test_count_widths_can_escape_a_new_cap_within_the_original_budget(tmp_path, seed):
+@pytest.mark.parametrize("seed", [7831002, 7831029, 9041228, 9041398, 9041272, 9041337])
+def test_count_widths_can_escape_stalled_faces_within_the_original_budget(tmp_path, seed):
     from tests.support.default_import_metrics import reported_problem, truth_evaluation
     from tests.support.default_import_recovery import DEVELOPMENT_CASES, Acquisition, default_count_project
 

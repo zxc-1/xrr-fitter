@@ -212,8 +212,9 @@ def _solve_count(problem, unit, maximum, cancelled):
     if not capped and not evaluation_budget_exhausted(solved.stop_reason):
         return solved
     _poll(cancelled)
-    start = unit if capped else solved.unit_vector
-    retry = _reflect_from_start(problem, start, maximum - solved.nfev, cancelled, widths)
+    # Even without an upper hit the first solve can leave a zero width
+    # with no derivative. Restart off that face, not at the stalled iterate.
+    retry = _reflect_from_start(problem, unit, maximum - solved.nfev, cancelled, widths)
     return _compare_steps(solved, retry, "cap_retry" if capped else "reflect_retry")
 
 
