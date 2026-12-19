@@ -54,6 +54,35 @@ def test_profile_bounds_use_saved_total_per_point_and_sqrt_interpolation(load_to
     assert interval["bounds"] == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("level", (1.01, 1.09))
+def test_saved_absolute_level_matches_application_when_profile_minimum_moves(load_tool_module, level):
+    module = load_tool_module("interval_coverage_evidence")
+    profile = _profile(objective_threshold=level)
+    interval = module.profile_interval(profile)
+
+    assert interval["bounds"] == pytest.approx(profile.support_interval)
+    assert interval["details"]["objective_threshold"] == level
+    assert interval["details"]["delta_per_point"] == 0.04
+
+
+def test_saved_level_below_entire_trace_cannot_create_coverage(load_tool_module):
+    module = load_tool_module("interval_coverage_evidence")
+    interval = module.profile_interval(_profile(objective_threshold=0.99))
+
+    assert interval["bounds"] is None
+    assert interval["unavailable_reason"] == "empty_profile_support"
+
+
+def test_absolute_level_can_split_one_apparent_interval(load_tool_module):
+    module = load_tool_module("interval_coverage_evidence")
+    profile = _profile(objectives=np.array([1.16, 1.0, 1.03, 1.0, 1.16]), objective_threshold=1.01)
+    interval = module.profile_interval(profile)
+
+    assert interval["unavailable_reason"] == "disjoint_profile_support"
+    assert len(interval["support_intervals"]) == 2
+    assert interval["support_intervals"][0] == pytest.approx(profile.support_interval)
+
+
 def test_profile_labels_come_from_saved_calibration(load_tool_module):
     module = load_tool_module("interval_coverage_evidence")
     interval = module.profile_interval(_profile())
