@@ -127,6 +127,26 @@ def _workbook_frame(context: DatasetExportData, sheet: str) -> pd.DataFrame:
     return pd.read_excel(io.BytesIO(dataset_workbook_bytes(context)), sheet_name=sheet, keep_default_na=False)
 
 
+def test_workbook_and_json_preserve_the_same_absolute_threshold_and_support():
+    context = evidence_context(available=True, formal=True)
+    report = context.selected_uncertainty
+    profile = replace(report.profiles[0], objective_threshold=1.03)
+    result = replace(context.result, uncertainty=replace(report, profiles=(profile,)))
+    dataset = replace(context.dataset, last_valid_result=result)
+    context = replace(context, dataset=dataset, project=replace(context.project, datasets=(dataset,)))
+    frame = _workbook_frame(context, "Profiles")
+    metadata = _metadata(context, "json")["profiles"][0]
+    expected = {
+        "objective_threshold": 1.03,
+        "support_lower": 1 - 0.2 / np.sqrt(10),
+        "support_upper": 1 + 0.2 / np.sqrt(10),
+    }
+    for name, value in expected.items():
+        assert name in frame.columns
+        np.testing.assert_allclose(frame[name], value)
+        assert metadata[name] == pytest.approx(value)
+
+
 def _orso(context: DatasetExportData) -> fileio.OrsoDataset:
     return fileio.load_orso(io.StringIO(orso_bytes(context).decode()))[0]
 

@@ -15,9 +15,9 @@ from threading import Lock
 from time import sleep as _sleep
 
 from xrr_fitter.analysis import sld_bands as _bands
-from xrr_fitter.analysis.automatic import assess_automatic_quality
+from xrr_fitter.analysis.automatic import assess_automatic_quality, saturated_spill_support
 from xrr_fitter.analysis.bootstrap_generation import poll_cancelled
-from xrr_fitter.analysis.count_sensitivity import requires_count_recovery
+from xrr_fitter.analysis.count_sensitivity import count_recovery_mode
 from xrr_fitter.analysis.joint import analyze_joint_ensemble, analyze_joint_point
 from xrr_fitter.analysis.joint_bootstrap import bootstrap_joint_local
 from xrr_fitter.analysis.mcmc import (
@@ -25,6 +25,7 @@ from xrr_fitter.analysis.mcmc import (
     run_problem_mcmc,
     with_parameter_priors,
 )
+from xrr_fitter.analysis.profile_paths import SPILL_ANGLE, spill_sampling
 from xrr_fitter.analysis.profiles import profile_parameter, recover_profile_basin
 from xrr_fitter.analysis.report import AnalysisRequest, uncertainty_seed
 from xrr_fitter.analysis.report import run_analysis as _run_analysis
@@ -78,7 +79,6 @@ from xrr_fitter.fit.pipeline import (
 )
 from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
-from xrr_fitter.model.automation import AutomaticRole
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.joint_bootstrap_provenance import joint_bootstrap_owner_sha256
@@ -435,13 +435,13 @@ def effective_parameter_definitions(definitions, settings):
 
 def _count_recovery(prepared, search, result, reasons, *, cancelled):
     problem = prepared.problem
-    if prepared.updated_dataset.automation.role not in (AutomaticRole.SINGLE, AutomaticRole.JOINT):
-        return None
+    role = prepared.updated_dataset.automation.role
     if not supports_count_refinement(problem):
         return None
-    if not requires_count_recovery(problem, search.best_candidate, result.uncertainty, reasons):
+    mode = count_recovery_mode(role, problem, search.best_candidate, result.uncertainty, reasons)
+    if mode is None:
         return None
-    return refine_count_search(problem, search, cancelled=cancelled)
+    return refine_count_search(problem, search, cancelled=cancelled, propagated=mode == "propagated")
 
 
 def _compile_dataset(
@@ -537,7 +537,7 @@ def fit_automatic_prepared_dataset(
     local_workers: int | None = None,
 ) -> AutomaticPreparedResult:
     """Run the bounded automatic search, quality gates, and final report."""
-    return _automatic.fit_automatic_prepared_dataset(
+    outcome = _automatic.fit_automatic_prepared_dataset(
         prepared,
         progress=progress,
         cancelled=cancelled,
@@ -552,6 +552,19 @@ def fit_automatic_prepared_dataset(
         count_recovery=_count_recovery,
         completed_search_checkpoint=completed_search_checkpoint,
     )
+    if not outcome.passed:
+        return outcome
+    result = outcome.fit_result
+    extra = saturated_spill_support(outcome.prepared.problem, result)
+    if extra is None:
+        return outcome
+    poll_cancelled(cancelled)
+    report = result.uncertainty
+    report = replace(report, profiles=(*report.profiles, extra))
+    updated = replace(result, uncertainty=report)
+    dataset = replace(outcome.prepared.updated_dataset, last_valid_result=updated)
+    prepared = replace(outcome.prepared, updated_dataset=dataset)
+    return replace(outcome, prepared=prepared, fit_result=updated)
 
 
 def _joint_diagnostic_progress(progress, objective):
@@ -693,6 +706,20 @@ def _joint_profile_options(problem):
     return {"objective_delta": None, "interval_options": metadata}
 
 
+def _joint_spill_sampling(problem, vector, variable):
+    if not all(member.parameter_name == SPILL_ANGLE for member in variable.members):
+        return None
+    local = scatter_joint_vector(problem, vector)
+    samples = []
+    for member in variable.members:
+        index = problem.dataset_ids.index(member.dataset_id)
+        sampling = spill_sampling(problem.problems[index], local[index])
+        if sampling is None:
+            return None
+        samples.append(sampling)
+    return min(first for first, _ in samples), min(spacing for _, spacing in samples)
+
+
 def _joint_scan_options(problem, vector, index, maximum, cancelled):
     variable = problem.global_variables[index]
     objective = partial(_joint_objective_value, problem)
@@ -708,6 +735,7 @@ def _joint_scan_options(problem, vector, index, maximum, cancelled):
             residual_jacobian=jacobian,
             residual_loss=loss,
             least_squares_max_nfev=maximum,
+            angular_sampling=_joint_spill_sampling(problem, vector, variable),
         )
     owner = variable.members[0]
     local = problem.problems[problem.dataset_ids.index(owner.dataset_id)]

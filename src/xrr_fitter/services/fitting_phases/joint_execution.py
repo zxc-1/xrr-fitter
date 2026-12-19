@@ -186,9 +186,12 @@ def _isolated_retry_result(
             False,
             reason,
         )
-    # Locking material parameters changes the directions available to the count
-    # diagnostic. A successful constrained retry cannot certify a failed free check.
-    if result.passed and "analysis_failed:count_weighting:" not in isolation_reason:
+    # Locking material parameters can hide competing free solutions or remove
+    # directions required for the count diagnostic. Keep the original evidence.
+    unresolved = prefit.fit_result.confidence is ConfidenceClass.MULTIPLE or (
+        "analysis_failed:count_weighting:" in isolation_reason
+    )
+    if result.passed and not unresolved:
         return result
     reasons = tuple(dict.fromkeys((isolation_reason, result.reason)))
     return replace(

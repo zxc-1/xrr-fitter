@@ -15,7 +15,7 @@ from xrr_fitter.analysis.binary_coordinates import (
     decode_binary_unit,
     encode_binary_unit,
 )
-from xrr_fitter.analysis.profile_calibration import problem_profile_options
+from xrr_fitter.analysis.profile_calibration import axis_profile_options, problem_profile_options
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
     cached_least_squares_callbacks,
@@ -134,5 +134,5 @@ def build_binary_profile[T](
         least_squares_max_nfev=maximum,
         steps=steps,
         cancelled=cancelled,
-        **interval_options,
+        **axis_profile_options(interval_options, specification.first_name, specification.second_name),
     )

@@ -1,5 +1,6 @@
 """Instrument zero limits and approximation notices do not reject sound layers."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -421,6 +422,13 @@ def _moving_cap_case(monkeypatch, profile, *, value, cap):
             _roughness_profile([0, 5, 9.99, 15], [0.1015, 0.1005, 0.1, 0.2]),
             True,
             id="resolved-at-moving-cap",
+        ),
+        pytest.param(
+            9.99,
+            10.0,
+            replace(_roughness_profile([0, 5, 9.99, 15], [0.1015, 0.1005, 0.1, 0.2]), delta_total=None),
+            False,
+            id="saved-level-without-delta-cannot-clear-cap",
         ),
         pytest.param(
             9.99,

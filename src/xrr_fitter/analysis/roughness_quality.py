@@ -121,9 +121,16 @@ def at_moving_cap(definition, value, cap, fraction):
 def _resolved_profile_minimum(profile, value):
     if not resolved_roughness_profile(profile, value):
         return False
-    # The closure threshold is the published objective plus one objective delta.
-    published = profile_threshold(profile) - profile.objective_delta
-    return float(np.min(profile.objectives[np.isfinite(profile.objectives)])) >= published - profile.objective_delta
+    return _consistent_with_published_fit(profile)
+
+
+def _consistent_with_published_fit(profile):
+    """The absolute level alone cannot recover the objective at the published fit."""
+    delta = profile.objective_delta
+    if delta is None:
+        return False
+    published = profile_threshold(profile) - delta
+    return float(np.min(profile.objectives[np.isfinite(profile.objectives)])) >= published - delta
 
 
 def roughness_profile_names(problem, best, spreads):

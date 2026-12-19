@@ -255,7 +255,7 @@ def fit_automatic_prepared_dataset(
         fast_result, decision = _with_profiles(
             prepared, search, fast_result, decision, analyze, assess_automatic_quality
         )
-        if count_recovery is not None and not decision.passed:
+        if count_recovery is not None:
             revised = count_recovery(prepared, search, fast_result, decision.reasons, cancelled=cancelled)
             if revised is not None:
                 problem, search = revised

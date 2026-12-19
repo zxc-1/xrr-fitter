@@ -165,15 +165,16 @@ def _compose(
     for row in range(2):
         for column in range(2):
             matrix[:, row, column] = left[:, row, 0] * right[:, 0, column] + left[:, row, 1] * right[:, 1, column]
-    tangent = np.einsum(
-        "qijp,qjk->qikp",
-        left_tangent,
-        right,
-        optimize=True,
-    )
+    queries, _, _, count = right_tangent.shape
+    # For each left row, R.T @ dL contracts the two inner terms for all
+    # parameter columns together. Keep the single-column rounding order
+    # and avoid dispatching an empty matrix product.
+    if count < 2:
+        tangent = np.einsum("qijp,qjk->qikp", left_tangent, right, optimize=True)
+    else:
+        tangent = np.swapaxes(right, 1, 2)[:, None] @ left_tangent
     # Combine the last two axes for the right product. A contiguous layer
     # derivative can be used directly, including a zero-length parameter axis.
-    queries, _, _, count = right_tangent.shape
     tangent += (left @ right_tangent.reshape(queries, 2, 2 * count)).reshape(right_tangent.shape)
     return _normalize(matrix, tangent)
 

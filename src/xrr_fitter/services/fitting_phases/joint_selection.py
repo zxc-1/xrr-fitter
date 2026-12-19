@@ -229,17 +229,12 @@ def _run_automatic_joint_refinement(
 
 
 def _requested_joint_profiles(problem, decisions) -> tuple[str, ...]:
-    """Map roughness profiles that failing member decisions request onto joint coordinates.
-
-    Only roughness profiles can clear a joint quality concern (a zero or moving-cap
-    boundary, or an unresolved support), so other requested names are not profiled.
-    """
+    """Map blocking roughness checks and advisory footprint requests to their actual joint owners."""
     requested = {
         (dataset_id, name)
         for dataset_id, decision in zip(problem.dataset_ids, decisions, strict=True)
-        if not decision.passed
         for name in decision.profile_names
-        if name.endswith("roughness_a")
+        if name == "instrument.footprint_spill_angle_deg" or (not decision.passed and name.endswith("roughness_a"))
     }
     return tuple(
         variable.name

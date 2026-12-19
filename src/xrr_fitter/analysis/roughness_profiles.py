@@ -32,6 +32,7 @@ from xrr_fitter.model.structure import LayerSpec
 # SciPy SLSQP exit mode 9, "Iteration limit reached": the iteration budget ran out
 # at a point SLSQP did not reject; every other unsuccessful mode is a numerical failure.
 SLSQP_ITERATION_LIMIT = 9
+SLICE_TOLERANCE = 1e-9
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,15 +137,15 @@ def _feasible_start(coordinate, start, target, maximum, poll):
         ),
         options={"ftol": 1e-12, "maxiter": maximum},
     )
-    if not solved.success or abs(equality(solved.x)) > 1e-9:
+    if not solved.success or abs(equality(solved.x)) > SLICE_TOLERANCE:
         return None
     return np.clip(solved.x, 0.0, 1.0)
 
 
 def _restore_slice_roundoff(coordinate, original, target):
-    """Restore the requested Å value by moving geometry by representable ulps.
+    """Restore the exact requested Å value within the solver's equality tolerance.
 
-    SLSQP can satisfy an equality one ulp below a moving cap. Do not clip the
+    SLSQP can satisfy the scaled equality just below a moving cap. Do not clip the
     reported roughness to that cap: move an available cap tangent inward and
     let the ordinary decoder recheck the unchanged physical target instead.
     Larger constraint violations remain unsupported profile points.
@@ -156,8 +157,7 @@ def _restore_slice_roundoff(coordinate, original, target):
         cap, derivative = coordinate.value_tangent(probe)
         if target <= cap:
             return restored
-        tolerance = 64.0 * np.finfo(float).eps * max(abs(target), abs(cap), 1.0)
-        if target - cap > tolerance:
+        if target - cap > SLICE_TOLERANCE * coordinate.span:
             return None
         tangent = np.array(derivative, copy=True)
         tangent[coordinate.index] = 0.0
@@ -174,7 +174,7 @@ def _restore_slice_roundoff(coordinate, original, target):
 def _verified_slice(coordinate, original, target, parameter_index, fixed):
     if parameter_index is None:
         return coordinate.encode(original)
-    if abs(coordinate.equality(original, target)[0]) > 1e-9:
+    if abs(coordinate.equality(original, target)[0]) > SLICE_TOLERANCE:
         return None
     original = _restore_slice_roundoff(coordinate, original, target)
     if original is None:

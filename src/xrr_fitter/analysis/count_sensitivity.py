@@ -7,7 +7,8 @@ from scipy.optimize import lsq_linear
 
 from xrr_fitter.analysis.covariance import RANK_RTOL
 from xrr_fitter.analysis.derivatives import physical_parameter_jacobian
-from xrr_fitter.analysis.roughness_quality import NORMAL_95, at_moving_cap
+from xrr_fitter.analysis.profile_paths import measured_profile_side, profile_support_interval
+from xrr_fitter.analysis.roughness_quality import NORMAL_95, at_moving_cap, resolved_zero_roughness
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
     _scale_prior_jacobian,
@@ -17,6 +18,7 @@ from xrr_fitter.evaluation import (
     region_weights,
     roughness_dynamic_uppers,
 )
+from xrr_fitter.model.automation import AutomaticRole
 from xrr_fitter.model.data import has_count_observations
 from xrr_fitter.model.fitting import FitEvaluationContext
 
@@ -90,6 +92,11 @@ def _resolution(name, value):
     return None
 
 
+def _regional_weights(problem):
+    mask = problem.data.fit_mask
+    return np.array_equal(problem.weights[mask], region_weights(problem.region_labels[mask]))
+
+
 def _native_oxide_review_axes(problem, covariance):
     """Use a normal half-width only with identifiable structural coordinates."""
     # A zero or capped roughness needs its physical profile. Its unavailable
@@ -99,8 +106,7 @@ def _native_oxide_review_axes(problem, covariance):
     data = problem.data
     if data.intensity_sigma_raw is not None or data.intensity_sigma_normalized is not None:
         return set()
-    mask = data.fit_mask
-    if not np.array_equal(problem.weights[mask], region_weights(problem.region_labels[mask])):
+    if not _regional_weights(problem):
         return set()
     return {
         f"component.{index}.thickness_a"
@@ -158,11 +164,112 @@ def _has_count_concern(reasons):
     return any(reason.startswith("count weighting sensitive: ") for reason in reasons)
 
 
+def _broad_support(profile):
+    """A support wider than twice the 1.5 Å precision target cannot resolve a single estimate."""
+    bounds = profile_support_interval(profile)
+    return bounds is not None and bounds[1] - bounds[0] > 2.0 * 1.5
+
+
+def _background_coupled(report, free):
+    # Reweighting reduces high-angle leverage. Keep it when the background
+    # already trades off with the fitted interfaces.
+    for first, second, _ in report.strong_correlations:
+        pair = {first, second}
+        if "instrument.background" in pair and pair & free:
+            return True
+    return False
+
+
+def _free_roughness(problem):
+    return {axis.name for axis in problem.variables if axis.transform == "roughness_fraction"}
+
+
+def _weak_roughness(problem, report):
+    if report is None or report.parameter_members is not None or not _regional_weights(problem):
+        return False
+    free = _free_roughness(problem)
+    if _background_coupled(report, free):
+        return False
+    return any(_broad_support(p) for p in report.profiles if p.name in free and p.interval_kind == "loss_support")
+
+
+def _unresolved_layers_only(problem, reasons):
+    allowed = {
+        "unresolved parameter uncertainty: " + axis.name
+        for axis in problem.variables
+        if axis.name.startswith("component.") and axis.name.endswith((".thickness_a", ".density_scale"))
+    }
+    return bool(reasons) and set(reasons) <= allowed
+
+
+def _broad_zero_profiles(problem, report):
+    hits = _free_roughness(problem).intersection(report.boundary_hits)
+    return {
+        p.name: p
+        for p in report.profiles
+        if p.name in hits and p.interval_kind == "loss_support" and p.upper_closed and _broad_support(p)
+    }
+
+
+def _spans_layer_target(bounds, value):
+    return bounds is not None and bounds[0] <= value <= bounds[1] and bounds[1] - bounds[0] > 2.0 * 3.0
+
+
+def _broad_layer(profile, value):
+    """Require a measured thickness trade-off wider than twice the 3 Å target."""
+    if profile.interval_kind != "loss_support" or not (profile.lower_closed and profile.upper_closed):
+        return False
+    if not _spans_layer_target(profile_support_interval(profile), value):
+        return False
+    return all(measured_profile_side(profile, value, side) for side in (-1, 1))
+
+
+def _free_thicknesses(problem):
+    return {
+        axis.name
+        for axis in problem.variables
+        if axis.name.startswith("component.") and axis.name.endswith(".thickness_a")
+    }
+
+
+def _coupled_layer(problem, report, values):
+    coupled = {name for name in _free_thicknesses(problem) if _background_coupled(report, {name})}
+    return any(p.name in coupled and _broad_layer(p, values[p.name]) for p in report.profiles)
+
+
+def _requires_precision_recovery(problem, best, report, reasons):
+    """Test a measured zero-width trade-off without clearing unrelated blockers."""
+    if reasons and not _unresolved_layers_only(problem, reasons):
+        return False
+    if report is None or report.parameter_members is not None or not _regional_weights(problem):
+        return False
+    values = {item.name: item.value for item in best.parameters}
+    if not reasons and not _coupled_layer(problem, report, values):
+        return False
+    profiles = _broad_zero_profiles(problem, report)
+    return bool(resolved_zero_roughness(problem, values, profiles))
+
+
+def count_recovery_mode(role, problem, best, report, reasons):
+    """A passing prefit keeps the original weights until shared axes are pooled."""
+    if role is AutomaticRole.JOINT:
+        if not reasons:
+            return None
+    elif role is AutomaticRole.SINGLE:
+        if _requires_precision_recovery(problem, best, report, reasons):
+            return "propagated"
+    else:
+        return None
+    return "geometric" if requires_count_recovery(problem, best, report, reasons) else None
+
+
 def requires_count_recovery(problem, best, report, reasons):
     """A moving cap can mask a count shift. Re-estimate once and require every gate again."""
     sensitive = "count weighting sensitive: "
     allowed = ("optimizer evaluation budget exhausted", "parameter boundary hit")
-    if not reasons or any(reason not in allowed and not reason.startswith(sensitive) for reason in reasons):
+    if not reasons:
+        return _weak_roughness(problem, report)
+    if any(reason not in allowed and not reason.startswith(sensitive) for reason in reasons):
         return False
     if _has_count_concern(reasons):
         return True

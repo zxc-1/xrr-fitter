@@ -63,6 +63,13 @@ def test_analysis_arrays_are_copied_read_only_and_shape_checked() -> None:
         ParameterProfile("bad", np.ones(2), np.ones(3), True, True)
 
 
+def test_profile_preserves_a_measured_slice_at_a_repeated_coordinate():
+    profile = ParameterProfile(
+        "width", np.array([2.0, 1.0, 1.0, 3.0]), np.array([0.0, np.nan, 0.25, np.inf]), False, False, delta_total=1.0
+    )
+    assert profile.support_interval == (1.0, 2.0)
+
+
 def test_profile_carries_the_objective_that_closed_its_interval() -> None:
     """A profile curve without its closure threshold cannot be read as an interval.
 
@@ -77,6 +84,8 @@ def test_profile_carries_the_objective_that_closed_its_interval() -> None:
 
     assert open_ended.objective_threshold is None
     assert closed.objective_threshold == 2.5
+    assert open_ended.support_interval is None
+    assert closed.support_interval == pytest.approx((2.0 - np.sqrt(0.5), 2.0 + np.sqrt(0.5)))
     with pytest.raises(ValueError, match="objective threshold"):
         ParameterProfile("thickness", values, objectives, True, True, objective_threshold=float("nan"))
 

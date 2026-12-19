@@ -150,10 +150,29 @@ def _interval_text(interval: object) -> str:
     return _with_unit(f"{name} [{low:g}, {high:g}]", name)
 
 
-def _profile_text(profile: object) -> str:
+def _roughness_axis(report, name):
+    if report.parameter_members is None:
+        return name.endswith(".roughness_a")
+    if name not in report.correlation_names:
+        return False
+    members = report.parameter_members[report.correlation_names.index(name)]
+    return bool(members) and all(ref.parameter_name.endswith(".roughness_a") for ref in members)
+
+
+def _support_text(report, profile):
+    bounds = profile.support_interval
+    if bounds is None:
+        return "连续支撑范围不可用"
+    text = f"连续支撑范围 {bounds[0]:.6g}–{bounds[1]:.6g}"
+    if bounds[0] == 0.0 and bounds[1] > 0.0 and _roughness_axis(report, profile.name):
+        text += "，数据无法排除零粗糙度，也支持非零值"
+    return text
+
+
+def _profile_text(report, profile: object) -> str:
     lower = "闭合" if profile.lower_closed else "开放"
     upper = "闭合" if profile.upper_closed else "开放"
-    return f"{profile.name}（下侧{lower}，上侧{upper}；{interval_metadata(profile)}）"
+    return f"{profile.name}（下侧{lower}，上侧{upper}，{_support_text(report, profile)}，{interval_metadata(profile)}）"
 
 
 def _correlation_text(report: object, definitions: Iterable[object]) -> str:
@@ -176,7 +195,7 @@ def _correlation_text(report: object, definitions: Iterable[object]) -> str:
 def _report_lines(report: object, definitions: Iterable[object] = ()) -> list[str]:
     boundaries = _joined_or(report.boundary_hits, "无")
     correlations = _correlation_text(report, definitions)
-    profiles = _joined(_profile_text(profile) for profile in report.profiles)
+    profiles = _joined(_profile_text(report, profile) for profile in report.profiles)
     intervals = _joined(_interval_text(item) for item in report.bootstrap_intervals)
     # 次数来自 sampling evidence 的实际尝试数；没有证据就是未执行，不是旧格式缺字段。
     resamples = report.bootstrap_sample_count if report.bootstrap_performed else "未执行"

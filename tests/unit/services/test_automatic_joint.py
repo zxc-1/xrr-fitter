@@ -701,10 +701,23 @@ def test_isolated_group_expands_qualified_joint_checkpoints_to_input_order() -> 
     ]
 
 
-def test_locked_retry_cannot_clear_a_failed_free_count_diagnostic() -> None:
+@pytest.mark.parametrize(
+    "reason, confidence",
+    (
+        (
+            "analysis_failed:count_weighting:FloatingPointError: bounded count sensitivity did not converge",
+            ConfidenceClass.UNTRUSTED,
+        ),
+        ("distinct_equivalent_clusters", ConfidenceClass.MULTIPLE),
+        ("profile_path_merge_failed", ConfidenceClass.MULTIPLE),
+        ("primary_profile_open", ConfidenceClass.MULTIPLE),
+        ("parameter boundary hit; distinct_equivalent_clusters", ConfidenceClass.MULTIPLE),
+    ),
+)
+def test_locked_retry_cannot_clear_a_failed_free_diagnostic_or_multiple_solutions(reason, confidence) -> None:
     prepared, prefits, joint_results = _quality_isolated_group()
-    reason = "analysis_failed:count_weighting:FloatingPointError: bounded count sensitivity did not converge"
-    prefits = (*prefits[:2], replace(prefits[2], reason=reason))
+    fit = replace(prefits[2].fit_result, confidence=confidence, classification_evidence=(reason.split("; ")[-1],))
+    prefits = (*prefits[:2], replace(prefits[2], reason=reason, fit_result=fit))
 
     def retry(item, **_kwargs):
         return fitting.AutomaticPreparedResult(item, _fit_result(item, 0.7), True, None)
@@ -816,3 +829,18 @@ def test_insufficient_joint_members_preserve_qualified_independent_statistics() 
     assert results[0].prepared.updated_dataset.automation.role is AutomaticRole.SINGLE
     assert results[1].prepared.updated_dataset.automation.role is (AutomaticRole.ISOLATED_RETRY)
     assert "systematic residual" in (results[1].prepared.updated_dataset.automation.reason)
+
+
+def test_joint_beam_support_uses_requested_owners_even_when_layers_pass():
+    angle = "instrument.footprint_spill_angle_deg"
+    axes = (
+        SimpleNamespace(name="other", members=(ParameterReference("right", angle),)),
+        SimpleNamespace(name="beam", members=(ParameterReference("left", angle),)),
+    )
+    problem = SimpleNamespace(dataset_ids=("left", "right"), global_variables=axes)
+    passed = SimpleNamespace(passed=True, profile_names=(angle,))
+    empty = SimpleNamespace(passed=True, profile_names=())
+    assert joint_selection._requested_joint_profiles(problem, (passed, empty)) == ("beam",)
+    shared = SimpleNamespace(name="both", members=axes[0].members + axes[1].members)
+    problem.global_variables = (shared,)
+    assert joint_selection._requested_joint_profiles(problem, (passed, passed)) == ("both",)

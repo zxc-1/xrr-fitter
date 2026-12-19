@@ -135,6 +135,54 @@ def evaluated_solver_point(result: OptimizeResult, unit: np.ndarray, evaluate: C
     return published, published_evaluation, reason + ":active_bound_projection"
 
 
+def _scaled_width_system(problem, unit, widths):
+    """Scale solver columns by RMS sensitivity in squared-width coordinates.
+
+    Replace the singular inverse at zero by a tangent continuation below
+    eps**(1/4). Both branches map zero and one exactly and agree in slope at
+    the join. A zero derivative at the origin still needs a physical probe.
+    """
+    axes = np.asarray(widths, dtype=int)
+    h = np.finfo(float).eps ** 0.25
+    norm = 1.0 + h**2
+    start = unit.copy()
+    w = unit[axes]
+    start[axes] = np.where(w < h, 2 * h * w, w**2 + h**2) / norm
+
+    def derivative(x):
+        factors = np.ones_like(x)
+        factors[axes] = norm / (2 * np.maximum(x[axes], h))
+        return factors
+
+    initial = least_squares_system(problem, unit)
+    tangent = initial[1] * derivative(unit)
+    scale = np.maximum(1.0, np.linalg.norm(tangent, axis=0) / np.sqrt(initial[0].size))
+    start *= scale
+
+    def decode(point):
+        if np.array_equal(point, start):
+            return unit.copy()
+        x = point / scale
+        z = norm * x[axes]
+        x[axes] = np.where(z < 2 * h**2, z / (2 * h), np.sqrt(np.maximum(z - h**2, 0.0)))
+        return x
+
+    def system(point):
+        if np.array_equal(point, start):
+            return initial[0], tangent / scale
+        x = decode(point)
+        residual, jacobian = least_squares_system(problem, x)
+        return residual, jacobian * derivative(x) / scale
+
+    return start, scale, decode, system
+
+
+def _solver_coordinates(problem, unit, scaled_widths):
+    if not scaled_widths:
+        return unit, 1.0, np.asarray, partial(least_squares_system, problem)
+    return _scaled_width_system(problem, unit, scaled_widths)
+
+
 def solve_local(
     problem: object,
     start: np.ndarray,
@@ -144,6 +192,7 @@ def solve_local(
     iteration_callback: Callable[[np.ndarray, int, int, float | None], None] | None = None,
     callback_interval: int = 10,
     method: str = "trf",
+    scaled_widths: tuple[int, ...] = (),
 ) -> LocalSearchResult:
     """Optimize one compiled start using its exact analytic Jacobian.
 
@@ -162,7 +211,8 @@ def solve_local(
         evaluation = evaluate_vector(problem, unit)
         return LocalSearchResult(unit, evaluation, "no_free_parameters", 1)
     start_evaluation = evaluate_vector(problem, unit)
-    system_residual, system_jacobian = cached_least_squares_callbacks(partial(least_squares_system, problem))
+    initial, upper, decode, system = _solver_coordinates(problem, unit, scaled_widths)
+    system_residual, system_jacobian = cached_least_squares_callbacks(system)
     nfev_counter = [0]
     njev_counter = [0]
     reported: list[np.ndarray | None] = [None]
@@ -171,7 +221,8 @@ def solve_local(
         _poll(cancelled)
         nfev_counter[0] += 1
         if iteration_callback is not None and nfev_counter[0] % callback_interval == 0:
-            iteration_callback(value, njev_counter[0], nfev_counter[0], _step_length(reported, value))
+            current = decode(value)
+            iteration_callback(current, njev_counter[0], nfev_counter[0], _step_length(reported, current))
         return system_residual(value)
 
     def jacobian(value: np.ndarray) -> np.ndarray:
@@ -181,19 +232,19 @@ def solve_local(
 
     optimized = least_squares(
         residual,
-        unit,
+        initial,
         jac=jacobian,
-        bounds=(0.0, 1.0),
+        bounds=(0.0, upper),
         loss=_least_squares_loss(problem),
         max_nfev=max_nfev,
         method=method,
-        x_scale="jac",
+        x_scale=1.0 if scaled_widths else "jac",
         # Irreducible Poisson misfit must not hide resolvable absolute Q/KL differences.
         ftol=None if problem.config.noise_model == "poisson" else 1e-10,
         xtol=1e-10,
         gtol=1e-10,
     )
-    result_unit = _validated_unit(problem, optimized.x, "solver result")
+    result_unit = _validated_unit(problem, decode(optimized.x), "solver result")
     result_unit, evaluation, stop_reason = evaluated_solver_point(
         optimized, result_unit, partial(evaluate_vector, problem), cancelled
     )
