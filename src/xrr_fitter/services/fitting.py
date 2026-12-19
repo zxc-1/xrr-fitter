@@ -107,6 +107,9 @@ from xrr_fitter.services.fitting_phases.common import (
     ProgressCallback,
 )
 from xrr_fitter.services.fitting_phases.parameter_sidecars import (
+    _reconciled_priors as _reconciled_priors,
+)
+from xrr_fitter.services.fitting_phases.parameter_sidecars import (
     _SharingProblemView,
     _validate_parameter_priors,
 )

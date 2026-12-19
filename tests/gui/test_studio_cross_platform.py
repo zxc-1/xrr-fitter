@@ -67,7 +67,7 @@ def test_studio_icon_detach_and_gc_preserves_live_engine(qapp) -> None:
 
     rendered = detached.pixmap(QSize(20, 20), QIcon.Mode.Normal)
     assert not rendered.isNull()
-    assert rendered.size() == QSize(20, 20)
+    assert rendered.deviceIndependentSize().toSize() == QSize(20, 20)
 
 
 def test_stylesheet_has_valid_rgba_channels(qapp) -> None:

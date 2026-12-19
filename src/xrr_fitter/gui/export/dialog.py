@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QUrl
 from PySide6.QtGui import QAction, QCursor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -46,7 +46,7 @@ from xrr_fitter.gui.export.studio_receipt import (
     parse_summary_files,
 )
 from xrr_fitter.gui.fitting.progress import stage_text
-from xrr_fitter.gui.sizing import ContentSizedScroll
+from xrr_fitter.gui.sizing import ContentSizedScroll, announce_hint_change
 from xrr_fitter.gui.studio_icons import studio_icon, studio_pixmap
 
 EXPECTED_EXPORT_ERRORS = (OSError, TypeError, ValueError, RuntimeError)
@@ -295,12 +295,34 @@ class _OptionsScroll(ContentSizedScroll):
     横向滚动关着，窄过选项就直接裁字。地板每次现量：样式表落定后字体会变，构造时量的数会过时。
     """
 
+    def setWidget(self, widget: QWidget) -> None:  # noqa: N802 - Qt override
+        super().setWidget(widget)
+        if widget is not None:
+            widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        if watched is self.widget() and event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.StyleChange):
+            announce_hint_change(self)
+        return super().eventFilter(watched, event)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange:
+            announce_hint_change(self)
+
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
         inner = self.widget()
         hint = super().sizeHint()
         if inner is None:
             return hint
-        return QSize(max(hint.width(), inner.sizeHint().width(), 910), inner.sizeHint().height() + 8)
+        width = max(hint.width(), inner.sizeHint().width(), 910)
+        body_layout = inner.layout()
+        wrapped_h = (
+            body_layout.totalHeightForWidth(max(320, width - self.verticalScrollBar().sizeHint().width()))
+            if body_layout is not None and body_layout.hasHeightForWidth()
+            else -1
+        )
+        return QSize(width, max(inner.sizeHint().height(), wrapped_h) + 12)
 
     def minimumSizeHint(self) -> QSize:
         inner = self.widget()
