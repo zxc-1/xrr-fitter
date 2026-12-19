@@ -7,7 +7,7 @@ from scipy.optimize import lsq_linear
 
 from xrr_fitter.analysis.covariance import RANK_RTOL
 from xrr_fitter.analysis.derivatives import physical_parameter_jacobian
-from xrr_fitter.analysis.profile_paths import profile_support_interval
+from xrr_fitter.analysis.profile_paths import measured_profile_side, profile_support_interval
 from xrr_fitter.analysis.roughness_quality import NORMAL_95, at_moving_cap, resolved_zero_roughness
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
@@ -211,14 +211,36 @@ def _broad_zero_profiles(problem, report):
     }
 
 
+def _broad_layer(profile, value):
+    """Require a measured thickness trade-off wider than twice the 3 Å target."""
+    if profile.interval_kind != "loss_support" or not (profile.lower_closed and profile.upper_closed):
+        return False
+    bounds = profile_support_interval(profile)
+    if bounds is None or not bounds[0] <= value <= bounds[1] or bounds[1] - bounds[0] <= 6.0:
+        return False
+    return all(measured_profile_side(profile, value, side) for side in (-1, 1))
+
+
+def _coupled_layer(problem, report, values):
+    layers = {
+        axis.name
+        for axis in problem.variables
+        if axis.name.startswith("component.") and axis.name.endswith(".thickness_a")
+    }
+    coupled = {name for name in layers if _background_coupled(report, {name})}
+    return any(p.name in coupled and _broad_layer(p, values[p.name]) for p in report.profiles)
+
+
 def _requires_precision_recovery(problem, best, report, reasons):
-    """Test a zero-width trade-off only when layer uncertainty is the sole blocker."""
-    if not _unresolved_layers_only(problem, reasons):
+    """Test a measured zero-width trade-off without clearing unrelated blockers."""
+    if reasons and not _unresolved_layers_only(problem, reasons):
         return False
     if report is None or report.parameter_members is not None or not _regional_weights(problem):
         return False
-    profiles = _broad_zero_profiles(problem, report)
     values = {item.name: item.value for item in best.parameters}
+    if not reasons and not _coupled_layer(problem, report, values):
+        return False
+    profiles = _broad_zero_profiles(problem, report)
     return bool(resolved_zero_roughness(problem, values, profiles))
 
 

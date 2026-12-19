@@ -217,6 +217,52 @@ def test_precision_refit_requires_a_free_layer_reason_and_a_matching_boundary():
     assert fitting._count_recovery(_prepared(problem), search, result, reasons, cancelled=None) is None
 
 
+def test_background_tradeoff_at_zero_rechecks_a_broad_but_closed_layer():
+    from xrr_fitter.fit.count_refinement import count_precision_problem
+    from xrr_fitter.model.analysis import ParameterProfile
+
+    problem, result, _ = _incomplete_layer()
+    search = _search(problem, unused=50)
+    layer = "component.0.thickness_a"
+    thickness = ParameterProfile(
+        layer,
+        np.array([10.0, 15.0, 20.0, 25.0, 30.0]),
+        np.array([0.11, 0.101, 0.1, 0.101, 0.11]),
+        True,
+        True,
+        delta_total=0.002,
+        objective_threshold=0.102,
+    )
+    report = result.uncertainty
+    roughness = report.profiles[0]
+    report.strong_correlations += ((layer, "instrument.background", 0.99),)
+    report.profiles = (roughness, thickness)
+
+    def recover(reasons=(), role=AutomaticRole.SINGLE):
+        return fitting._count_recovery(_prepared(problem, role), search, result, reasons, cancelled=None)
+
+    recovered = recover()
+    assert recovered is not None
+    revised, fitted = recovered
+    np.testing.assert_array_equal(revised.weights, count_precision_problem(problem, propagated=True).weights)
+    assert refine_count_search(revised, fitted) is None
+    assert recover(("systematic residual",)) is None
+    assert recover(role=AutomaticRole.JOINT) is None
+    for change in (
+        dict(name="component.7.thickness_a"),
+        dict(lower_closed=False),
+        dict(upper_closed=False),
+        dict(values=np.linspace(18.0, 22.0, 5)),
+        dict(values=np.linspace(22.0, 42.0, 5)),
+        dict(objectives=np.array([0.11, np.nan, 0.1, 0.101, 0.11])),
+    ):
+        report.profiles = (roughness, replace(thickness, **change))
+        assert recover() is None
+    report.profiles = (roughness, thickness)
+    report.strong_correlations = report.strong_correlations[:1]
+    assert recover() is None
+
+
 def test_restore_rejects_conflicting_count_precision_records():
     problem, result, reasons = _incomplete_layer()
     search = _search(problem)
