@@ -8,10 +8,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from xrr_fitter.model.slab_stack import PeriodicSpan, SlabStack
-from xrr_fitter.physics import _kernel
-from xrr_fitter.physics.parratt import span_tuples
+from xrr_fitter.physics.parratt import _kernel, span_tuples
 from xrr_fitter.physics.resolution import (
-    _C_RULES,
+    C_RULES,
     MAX_QUERY_VALUES,
     RULES,
     _gauss_hermite_average,
@@ -377,7 +376,7 @@ def smear_parratt_jacobian(
     samples_v, sample_t, widths_v, width_t = _smearing_inputs(samples, sample_jacobian, widths, width_jacobian)
     inputs = _inputs(samples_v, stack, sample_t, thickness_jacobian, sld_jacobian, roughness_jacobian)
     active = _active_parameter_mask(inputs) | np.any(width_t != 0.0, axis=0)
-    (n17, w17), (n33, w33), (n65, w65) = _C_RULES
+    (n17, w17), (n33, w33), (n65, w65) = C_RULES
     selected_inputs = inputs if np.all(active) else _selected_parameter_inputs(inputs, active)
     selected_width_t = width_t if np.all(active) else width_t[:, active]
     use_periodic = bool(stack.periodic_spans) and all(

@@ -13,7 +13,7 @@ from xrr_fitter.physics.footprint import footprint_factor
 from xrr_fitter.physics.parratt import parratt_reflectivity
 from xrr_fitter.physics.resolution import gaussian_smear, smear_parratt_q, smear_parratt_theta
 
-_DEFAULT_PARRATT = parratt_reflectivity
+DEFAULT_PARRATT = parratt_reflectivity
 
 
 def qz_from_theta_deg(theta_deg: np.ndarray, wavelength_a: float) -> np.ndarray:
@@ -72,7 +72,7 @@ def _single_wavelength(
     emit_warning: bool,
 ) -> np.ndarray:
     _validate_resolution(domain, relative, absolute, sigma_theta, point_sigma)
-    if parratt_reflectivity is not _DEFAULT_PARRATT:
+    if parratt_reflectivity is not DEFAULT_PARRATT:
         if domain == "theta":
             return gaussian_smear(
                 theta,

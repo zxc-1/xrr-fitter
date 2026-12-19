@@ -221,6 +221,7 @@ def _analyze_joint_searches(
         bootstrap=bootstrap,
         bootstrap_owner=bootstrap_owner,
         profiles=None if profiles is None else partial(profiles, problem),
+        profiles_skipped=any(member.config.skip_profiles for member in problem.problems),
     )
     report = replace(
         report,

@@ -228,14 +228,20 @@ def _run_automatic_joint_refinement(
     )
 
 
-def _requested_joint_profiles(problem, decisions) -> tuple[str, ...]:
-    """Map blocking roughness checks and advisory footprint requests to their actual joint owners."""
-    requested = {
+def _decision_profile_requests(problem, decisions) -> set[tuple[str, str]]:
+    return {
         (dataset_id, name)
         for dataset_id, decision in zip(problem.dataset_ids, decisions, strict=True)
         for name in decision.profile_names
         if name == "instrument.footprint_spill_angle_deg" or (not decision.passed and name.endswith("roughness_a"))
     }
+
+
+def _requested_joint_profiles(problem, decisions) -> tuple[str, ...]:
+    """Map blocking roughness checks and advisory footprint requests to their actual joint owners."""
+    if any(member.config.skip_profiles for member in problem.problems):
+        return ()
+    requested = _decision_profile_requests(problem, decisions)
     return tuple(
         variable.name
         for variable in problem.global_variables

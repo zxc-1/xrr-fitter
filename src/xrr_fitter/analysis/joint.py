@@ -241,6 +241,7 @@ def analyze_joint_ensemble(
     bootstrap: Callable | None = None,
     bootstrap_owner: Callable | None = None,
     profiles: Callable[[np.ndarray], tuple[ParameterProfile, ...]] | None = None,
+    profiles_skipped: bool = False,
 ) -> tuple[UncertaintyReport, ConfidenceClass, tuple[str, ...]]:
     """Build and classify one global Stage-E candidate ensemble.
 
@@ -276,6 +277,7 @@ def analyze_joint_ensemble(
         fully_open_primary_profile=fully_open_primary,
         systematic_residual=report.systematic_residual,
         residual_autocorrelation=report.residual_autocorrelation,
+        profiles_skipped=profiles_skipped and not report.profiles,
         covariance_available=report.covariance is not None,
         diagnostics=report.diagnostics,
         cluster_join_distance=thresholds.cluster_join_distance,

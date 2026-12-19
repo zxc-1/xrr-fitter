@@ -124,7 +124,7 @@ def _confidence_to_dict(value: ConfidenceThresholds) -> dict[str, object]:
 
 
 def _fit_config_to_dict(value: FitConfig) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "master_seed": value.master_seed,
         "objective_name": value.objective_name,
         "objective_version": value.objective_version,
@@ -143,6 +143,9 @@ def _fit_config_to_dict(value: FitConfig) -> dict[str, object]:
         "downsample_rule_version": value.downsample_rule_version,
         "jacobian_version": value.jacobian_version,
     }
+    if value.skip_profiles:
+        payload["skip_profiles"] = True
+    return payload
 
 
 def _fit_config_from_dict(value: object) -> FitConfig:
@@ -165,7 +168,9 @@ def _fit_config_from_dict(value: object) -> FitConfig:
         "downsample_rule_version",
         "jacobian_version",
     }
-    payload = _mapping(value, fields, "fit_config")
+    payload = _mapping(value, fields, "fit_config", {"skip_profiles"})
+    if "skip_profiles" in payload and not isinstance(payload["skip_profiles"], bool):
+        raise ProjectSchemaError("fit_config.skip_profiles must be a boolean")
     budget_fields = set(SearchBudget.__dataclass_fields__)
     # prior_conflict_sigmas is optional so projects saved before it existed
     # decode to the dataclass default instead of failing the field-set check.

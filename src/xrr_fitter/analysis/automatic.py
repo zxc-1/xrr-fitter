@@ -38,7 +38,7 @@ SEARCH_UPGRADE_EVIDENCE = frozenset(
         "no_active_candidates",
     }
 )
-PROFILE_REVIEW_EVIDENCE = frozenset({"primary_profile_open"})
+PROFILE_REVIEW_EVIDENCE = frozenset({"primary_profile_open", "profiles_skipped"})
 AUTOMATIC_PROFILE_LIMIT = 4
 
 

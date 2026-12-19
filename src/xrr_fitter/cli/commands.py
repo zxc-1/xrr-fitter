@@ -80,6 +80,8 @@ def run_fit(arguments) -> int:
     _require_fresh_sources(project)
     if arguments.noise_model is not None:
         project = api.set_fit_config(project, replace(project.fit_config, noise_model=arguments.noise_model))
+    if getattr(arguments, "skip_profiles", False):
+        project = api.set_fit_config(project, replace(project.fit_config, skip_profiles=True))
     print(_noise_mode_message(project.fit_config.noise_model), file=sys.stderr, flush=True)
     sink = _progress_sink(arguments.json_progress)
     result = _fit_result(project, arguments, sink)

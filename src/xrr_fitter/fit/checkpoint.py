@@ -27,6 +27,7 @@ POST_FREEZE_OMITTED_DEFAULTS: dict[tuple[str, str], object] = {
     ("ConfidenceThresholds", "prior_conflict_sigmas"): 3.0,
     ("LayerSpec", "transition"): None,
     ("PeriodicBlock", "drift"): None,
+    ("FitConfig", "skip_profiles"): False,
 }
 
 

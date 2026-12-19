@@ -220,6 +220,7 @@ def _correlated_reasons(
     diagnostics: tuple[PhysicsDiagnostic, ...],
     covariance_available: bool,
     residual_autocorrelation: bool | None = None,
+    profiles_skipped: bool = False,
 ) -> tuple[str, ...]:
     """Name each reason that keeps an otherwise supported result from 可信.
 
@@ -237,6 +238,7 @@ def _correlated_reasons(
         (bool(boundary_hits), "boundary_hit"),
         (bool(strong_correlations), "strong_correlation"),
         (not profiles_closed, "profile_interval_open"),
+        (profiles_skipped, "profiles_skipped"),
         (systematic_residual is True, "systematic_residual"),
         (residual_autocorrelation is True, "residual_autocorrelation"),
         (systematic_residual is None, "residual_diagnostics_not_executed"),
@@ -266,6 +268,7 @@ def classify_candidate_evidence_with_reasons(
     systematic_residual: bool | None = None,
     covariance_available: bool = True,
     residual_autocorrelation: bool | None = None,
+    profiles_skipped: bool = False,
     diagnostics: tuple[PhysicsDiagnostic, ...] = (),
     cluster_join_distance: float = 0.05,
     distinct_cluster_distance: float = 0.10,
@@ -319,6 +322,7 @@ def classify_candidate_evidence_with_reasons(
         tuple(diagnostics),
         covariance_available,
         residual_autocorrelation,
+        profiles_skipped,
     )
     confidence = ConfidenceClass.CORRELATED if reasons else ConfidenceClass.TRUSTED
     if "invalid_candidate_evidence" in attempts:
@@ -356,6 +360,10 @@ def _fully_open_primary(profiles: tuple[object, ...]) -> bool:
 
 def _path_infeasibility_evidence(reasons: list[str]) -> tuple[str, ...]:
     return tuple(f"profile_path_infeasible:{reason}" for reason in reasons)
+
+
+def _profiles_skipped(problem: object, report: object) -> bool:
+    return bool(getattr(getattr(problem, "config", None), "skip_profiles", False)) and not report.profiles
 
 
 def classify_result_with_evidence(
@@ -399,6 +407,7 @@ def classify_result_with_evidence(
         fully_open_primary_profile=fully_open_primary,
         systematic_residual=report.systematic_residual,
         residual_autocorrelation=report.residual_autocorrelation,
+        profiles_skipped=_profiles_skipped(problem, report),
         covariance_available=report.covariance is not None,
         diagnostics=tuple(report.diagnostics),
         cluster_join_distance=thresholds.cluster_join_distance,

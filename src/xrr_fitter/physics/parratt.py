@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
+import pkgutil
+import sys
+
 import numpy as np
 
+import xrr_fitter.physics as _physics_pkg
 from xrr_fitter.model.slab_stack import SlabStack
-from xrr_fitter.physics import _kernel
+
+
+def _extend_physics_path() -> None:
+    root_pkg = sys.modules.get("xrr_fitter")
+    if root_pkg is not None and hasattr(root_pkg, "__path__"):
+        root_pkg.__path__ = pkgutil.extend_path(root_pkg.__path__, root_pkg.__name__)
+    _physics_pkg.__path__ = pkgutil.extend_path(_physics_pkg.__path__, _physics_pkg.__name__)
+
+
+_extend_physics_path()
+from xrr_fitter.physics import _kernel  # noqa: E402
 
 BRANCH_EPSILON_A2 = 1e-36
 

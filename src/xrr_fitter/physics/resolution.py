@@ -9,8 +9,7 @@ import numpy as np
 
 from xrr_fitter.model.instrument import PhysicsDiagnostic
 from xrr_fitter.model.slab_stack import SlabStack
-from xrr_fitter.physics import _kernel
-from xrr_fitter.physics.parratt import span_tuples
+from xrr_fitter.physics.parratt import _kernel, span_tuples
 
 
 def _gauss_rules(orders: tuple[int, ...]) -> dict[int, tuple[np.ndarray, np.ndarray]]:
@@ -19,7 +18,7 @@ def _gauss_rules(orders: tuple[int, ...]) -> dict[int, tuple[np.ndarray, np.ndar
 
 ORDERS = (17, 33, 65)
 RULES = _gauss_rules(ORDERS)
-_C_RULES = tuple(
+C_RULES = tuple(
     (np.ascontiguousarray(RULES[order][0], dtype=np.float64), np.ascontiguousarray(RULES[order][1], dtype=np.float64))
     for order in ORDERS
 )
@@ -302,7 +301,7 @@ def _smear_parratt_samples(
     *,
     emit_warning: bool,
 ) -> np.ndarray:
-    (n17, w17), (n33, w33), (n65, w65) = _C_RULES
+    (n17, w17), (n33, w33), (n65, w65) = C_RULES
     accepted, unresolved = _kernel.smear_parratt(
         np.ascontiguousarray(samples.ravel(), dtype=np.float64),
         np.ascontiguousarray(widths.ravel(), dtype=np.float64),

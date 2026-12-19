@@ -204,6 +204,17 @@ def _diagnostic_version(value: str) -> None:
         raise ValueError("diagnostic_version must be poisson-refit-null-v4")
 
 
+def _validate_fit_config_types(config: FitConfig) -> None:
+    if not isinstance(config.scale_prior_enabled, bool):
+        raise TypeError("scale_prior_enabled must be bool")
+    if not isinstance(config.skip_profiles, bool):
+        raise TypeError("skip_profiles must be bool")
+    if not isinstance(config.budget, SearchBudget):
+        raise TypeError("budget must be a SearchBudget")
+    if not isinstance(config.confidence, ConfidenceThresholds):
+        raise TypeError("confidence must be ConfidenceThresholds")
+
+
 @dataclass(frozen=True, slots=True)
 class FitConfig:
     """Complete deterministic fitting configuration persisted by projects."""
@@ -225,6 +236,7 @@ class FitConfig:
     noise_model: str = "robust_log"
     profile_steps: int = 41
     diagnostic_version: str = "poisson-refit-null-v4"
+    skip_profiles: bool = False
 
     def __post_init__(self) -> None:
         validate_noise_model(self.noise_model)
@@ -246,14 +258,9 @@ class FitConfig:
             _nonempty(getattr(self, field), field)
         if not isfinite(self.c_decades) or self.c_decades <= 0.0:
             raise ValueError("c_decades must be positive and finite")
-        if not isinstance(self.scale_prior_enabled, bool):
-            raise TypeError("scale_prior_enabled must be bool")
         if not isfinite(self.scale_prior_tau_decades) or self.scale_prior_tau_decades <= 0.0:
             raise ValueError("scale_prior_tau_decades must be positive and finite")
-        if not isinstance(self.budget, SearchBudget):
-            raise TypeError("budget must be a SearchBudget")
-        if not isinstance(self.confidence, ConfidenceThresholds):
-            raise TypeError("confidence must be ConfidenceThresholds")
+        _validate_fit_config_types(self)
 
     def __reduce__(self) -> tuple[object, tuple[object, ...]]:
         return type(self), _pickle_values(self)

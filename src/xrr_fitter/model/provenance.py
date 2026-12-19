@@ -38,6 +38,7 @@ POST_FREEZE_OMITTED_DEFAULTS: dict[tuple[str, str], object] = {
     ("FitCheckpoint", "skipped_stages"): (),
     ("FitSearchResult", "skipped_stages"): (),
     ("FitResult", "skipped_stages"): (),
+    ("FitConfig", "skip_profiles"): False,
 }
 
 

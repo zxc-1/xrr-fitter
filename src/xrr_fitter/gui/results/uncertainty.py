@@ -63,6 +63,7 @@ CLASSIFICATION_LABELS = {
     "no_active_candidates": "无活动候选",
     "primary_profile_open": "主要参数 profile 区间双侧开放",
     "profile_interval_open": "profile 区间未闭合",
+    "profiles_skipped": "已跳过似然剖面（快速预览）",
     "profile_path_merge_failed": "profile 路径合并失败",
     "strong_correlation": "参数强相关",
     "systematic_residual": "检出系统性残差",

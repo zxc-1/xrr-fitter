@@ -218,3 +218,12 @@ def test_noise_selector_commits_each_mode_without_starting(controls, tmp_path):
         "select every noise mode with keyboard",
         "project noise mode follows selection and no worker starts",
     )
+    controls.click(panel.skip_profiles_check)
+    assert panel.document.project.fit_config.skip_profiles is True
+    controls.click(panel.skip_profiles_check)
+    assert panel.document.project.fit_config.skip_profiles is False
+    controls.record(
+        "skipProfilesCheck",
+        "click fast-preview skip profiles checkbox twice",
+        "project fit_config.skip_profiles toggles True then False",
+    )
