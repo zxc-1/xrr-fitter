@@ -242,9 +242,8 @@ class FitPanel(QWidget):
 
     def _sync_noise_selector(self) -> None:
         mode = self.document.project.fit_config.noise_model
-        blocker = QSignalBlocker(self.noise_selector)
-        self.noise_selector.setCurrentIndex(self.noise_selector.findData(mode))
-        del blocker
+        with QSignalBlocker(self.noise_selector):
+            self.noise_selector.setCurrentIndex(self.noise_selector.findData(mode))
         self.noise_requirements.setText(NOISE_MODE_REQUIREMENTS[mode])
 
     def _connect_controller(self) -> None:

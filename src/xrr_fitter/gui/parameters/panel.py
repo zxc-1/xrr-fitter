@@ -563,9 +563,8 @@ class ParametersPanel(QWidget):
         self.status_label.setText(problem)
 
     def _refresh(self, *_args) -> None:
-        blocker = QSignalBlocker(self.expert_toggle)
-        self.expert_toggle.setChecked(self.expert_mode)
-        del blocker
+        with QSignalBlocker(self.expert_toggle):
+            self.expert_toggle.setChecked(self.expert_mode)
         dataset_id = self.document.active_dataset_id
         if dataset_id is None or self._dataset(dataset_id).structure is None:
             self._clear_projection("当前数据集尚未定义结构")

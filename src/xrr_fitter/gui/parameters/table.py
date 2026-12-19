@@ -276,15 +276,14 @@ class ParameterTable(QTableWidget):
         # 读者站在哪个量上，按名字记下来。行号记不得：重填的原因往往正是行的构成变了
         # （换数据集、切高级选项），第 n 行装的会是另一份声明。
         standing_on = self.current_name()
-        blocker = QSignalBlocker(self)
-        self.clearContents()
-        self.setRowCount(len(rows))
-        self._definitions = visible
-        self._rows = rows
-        self._render_rows(names)
-        if standing_on is not None:
-            self._restore_current(standing_on)
-        del blocker
+        with QSignalBlocker(self):
+            self.clearContents()
+            self.setRowCount(len(rows))
+            self._definitions = visible
+            self._rows = rows
+            self._render_rows(names)
+            if standing_on is not None:
+                self._restore_current(standing_on)
         # 重填顺带把当前行清成了 -1，而那是在 ``QSignalBlocker`` 里清的（否则每写一格都要走
         # 一遍 ``itemChanged``），没人听得见；上面把它落回了同一个量，解除屏蔽之后在这里补
         # 一声，让跟着当前行走的东西（帧③ 的抬头与那三档）知道该重读一次。

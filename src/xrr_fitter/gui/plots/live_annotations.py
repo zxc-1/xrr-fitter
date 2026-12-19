@@ -59,6 +59,8 @@ class LiveAnnotationMixin:
         self._placeholder_item.hide()
 
     def _reposition_annotations(self, *_args: object) -> None:
+        if self._released:
+            return
         view_box = self.plot_item.vb
         size = view_box.size()
         if size.width() <= 0.0 or size.height() <= 0.0:
@@ -94,6 +96,8 @@ class LiveAnnotationMixin:
         self.cursor_left.emit()
 
     def _update_crosshair_at(self, point_x: float, point_y: float) -> None:
+        if self._released:
+            return
         if not self._crosshair_enabled:
             self._set_crosshair_visible(False)
             return

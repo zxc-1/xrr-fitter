@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QSignalBlocker, Qt
@@ -102,10 +103,11 @@ class WorkspaceView:
             for widget, value, setter in self._assignments(snapshot)
             if widget is not None and value is not None
         ]
-        blockers = [QSignalBlocker(widget) for widget, _value, _setter in pending]
-        for widget, value, setter in pending:
-            setter(widget, value)
-        del blockers
+        with ExitStack() as stack:
+            for widget, _value, _setter in pending:
+                stack.enter_context(QSignalBlocker(widget))
+            for widget, value, setter in pending:
+                setter(widget, value)
 
 
 def _snapshot_from_state(state: api.ProjectUiState) -> WorkspaceSnapshot:

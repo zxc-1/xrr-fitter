@@ -266,14 +266,13 @@ def _configure_parameter_tables(root: QWidget) -> None:
     for table in _named_widgets(root, "parameterTable"):
         if not isinstance(table, QTableWidget):
             continue
-        blocker = QSignalBlocker(table)
-        table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        for row in range(table.rowCount()):
-            for column in NUMERIC_PARAMETER_COLUMNS:
-                item = table.item(row, column)
-                if item is not None:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        del blocker
+        with QSignalBlocker(table):
+            table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            for row in range(table.rowCount()):
+                for column in NUMERIC_PARAMETER_COLUMNS:
+                    item = table.item(row, column)
+                    if item is not None:
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
 
 def configure_accessibility(root: QWidget) -> tuple[QWidget, ...]:

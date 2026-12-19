@@ -920,15 +920,24 @@ class LiveReflectivityPlot(LiveAnnotationMixin, pg.PlotWidget):
             return
         self._released = True
         self._x_peers = ()
-        for signal, slot in (
+        signals: list[tuple[object, object]] = [
             (self.scene().sigMouseClicked, self._on_scene_clicked),
             (self.scene().sigMouseMoved, self._on_scene_moved),
+            (self.plot_item.vb.sigRangeChanged, self._reposition_annotations),
+            (self.plot_item.vb.sigResized, self._reposition_annotations),
             (self.plot_item.vb.sigRangeChangedManually, self._mirror_x_range),
-        ):
+        ]
+        if self.range_item is not None:
+            signals.append((self.range_item.sigRegionChangeFinished, self._emit_range))
+        for signal, slot in signals:
             try:
                 signal.disconnect(slot)
             except (RuntimeError, TypeError):
                 pass
+
+    def closeEvent(self, event: object) -> None:
+        self.release()
+        super().closeEvent(event)
 
     def _emit_range(self, *_args: object) -> None:
         region = self.range_item

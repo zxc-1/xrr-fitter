@@ -63,9 +63,8 @@ class NominalDensity:
         if self._typed:
             return
         nominal = api.INITIAL_DENSITIES_G_CM3.get(text.strip())
-        blocker = QSignalBlocker(self._density)
-        self._density.setValue(self._density.minimum() if nominal is None else nominal)
-        del blocker
+        with QSignalBlocker(self._density):
+            self._density.setValue(self._density.minimum() if nominal is None else nominal)
 
     def value(self) -> float:
         if self._density.value() > self._density.minimum():
