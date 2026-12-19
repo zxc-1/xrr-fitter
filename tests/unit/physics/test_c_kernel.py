@@ -115,3 +115,20 @@ def test_c_kernel_multithreaded_jacobian_is_deterministic_without_gil_corruption
         np.testing.assert_array_equal(fit_res, ref_eval.fit_residuals)
         np.testing.assert_array_equal(res, ref_res)
         np.testing.assert_array_equal(jac, ref_jac)
+
+
+def test_architecture_restricts_c_kernel_imports_to_physics_parratt() -> None:
+    from tests.architecture.test_dependency_rules import _fixture_kinds, _module_violations
+
+    known = {"physics.parratt", "physics.reflectivity", "fit.search"}
+    assert _module_violations("physics.parratt", "from xrr_fitter.physics import _kernel", known) == ()
+    assert "kernel-boundary" in _fixture_kinds(
+        "physics.reflectivity",
+        "from xrr_fitter.physics import _kernel",
+        *known,
+    )
+    assert "kernel-boundary" in _fixture_kinds(
+        "fit.search",
+        "from xrr_fitter.physics import _kernel",
+        *known,
+    )

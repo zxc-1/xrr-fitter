@@ -24,7 +24,7 @@ analysis = Analysis(
         *collect_data_files("orsopy", subdir="fileio/schema"),
         *collect_data_files("xrr_fitter", subdir="gui/fonts"),
     ],
-    hiddenimports=["xlsxwriter"],
+    hiddenimports=["xlsxwriter", "xrr_fitter.physics._kernel"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
