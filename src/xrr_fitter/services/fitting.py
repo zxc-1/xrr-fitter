@@ -17,7 +17,7 @@ from time import sleep as _sleep
 from xrr_fitter.analysis import sld_bands as _bands
 from xrr_fitter.analysis.automatic import assess_automatic_quality, saturated_spill_support
 from xrr_fitter.analysis.bootstrap_generation import poll_cancelled
-from xrr_fitter.analysis.count_sensitivity import requires_count_recovery
+from xrr_fitter.analysis.count_sensitivity import count_recovery_mode
 from xrr_fitter.analysis.joint import analyze_joint_ensemble, analyze_joint_point
 from xrr_fitter.analysis.joint_bootstrap import bootstrap_joint_local
 from xrr_fitter.analysis.mcmc import (
@@ -79,7 +79,6 @@ from xrr_fitter.fit.pipeline import (
 )
 from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
-from xrr_fitter.model.automation import AutomaticRole
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.joint_bootstrap_provenance import joint_bootstrap_owner_sha256
@@ -411,17 +410,12 @@ def effective_parameter_definitions(definitions, settings):
 def _count_recovery(prepared, search, result, reasons, *, cancelled):
     problem = prepared.problem
     role = prepared.updated_dataset.automation.role
-    if role not in (AutomaticRole.SINGLE, AutomaticRole.JOINT):
-        return None
-    # A wide independent support does not establish weakness of a shared axis.
-    # Preserve a passing member's weights until the joint fit can pool evidence.
-    if role is AutomaticRole.JOINT and not reasons:
-        return None
     if not supports_count_refinement(problem):
         return None
-    if not requires_count_recovery(problem, search.best_candidate, result.uncertainty, reasons):
+    mode = count_recovery_mode(role, problem, search.best_candidate, result.uncertainty, reasons)
+    if mode is None:
         return None
-    return refine_count_search(problem, search, cancelled=cancelled)
+    return refine_count_search(problem, search, cancelled=cancelled, propagated=mode == "propagated")
 
 
 def _compile_dataset(

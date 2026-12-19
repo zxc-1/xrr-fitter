@@ -8,7 +8,7 @@ from scipy.optimize import lsq_linear
 from xrr_fitter.analysis.covariance import RANK_RTOL
 from xrr_fitter.analysis.derivatives import physical_parameter_jacobian
 from xrr_fitter.analysis.profile_paths import profile_support_interval
-from xrr_fitter.analysis.roughness_quality import NORMAL_95, at_moving_cap
+from xrr_fitter.analysis.roughness_quality import NORMAL_95, at_moving_cap, resolved_zero_roughness
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
     _scale_prior_jacobian,
@@ -18,6 +18,7 @@ from xrr_fitter.evaluation import (
     region_weights,
     roughness_dynamic_uppers,
 )
+from xrr_fitter.model.automation import AutomaticRole
 from xrr_fitter.model.data import has_count_observations
 from xrr_fitter.model.fitting import FitEvaluationContext
 
@@ -179,13 +180,59 @@ def _background_coupled(report, free):
     return False
 
 
+def _free_roughness(problem):
+    return {axis.name for axis in problem.variables if axis.transform == "roughness_fraction"}
+
+
 def _weak_roughness(problem, report):
     if report is None or report.parameter_members is not None or not _regional_weights(problem):
         return False
-    free = {v.name for v in problem.variables if v.transform == "roughness_fraction"}
+    free = _free_roughness(problem)
     if _background_coupled(report, free):
         return False
     return any(_broad_support(p) for p in report.profiles if p.name in free and p.interval_kind == "loss_support")
+
+
+def _unresolved_layers_only(problem, reasons):
+    allowed = {
+        "unresolved parameter uncertainty: " + axis.name
+        for axis in problem.variables
+        if axis.name.startswith("component.") and axis.name.endswith((".thickness_a", ".density_scale"))
+    }
+    return bool(reasons) and set(reasons) <= allowed
+
+
+def _broad_zero_profiles(problem, report):
+    hits = _free_roughness(problem).intersection(report.boundary_hits)
+    return {
+        p.name: p
+        for p in report.profiles
+        if p.name in hits and p.interval_kind == "loss_support" and p.upper_closed and _broad_support(p)
+    }
+
+
+def _requires_precision_recovery(problem, best, report, reasons):
+    """Test a zero-width trade-off only when layer uncertainty is the sole blocker."""
+    if not _unresolved_layers_only(problem, reasons):
+        return False
+    if report is None or report.parameter_members is not None or not _regional_weights(problem):
+        return False
+    profiles = _broad_zero_profiles(problem, report)
+    values = {item.name: item.value for item in best.parameters}
+    return bool(resolved_zero_roughness(problem, values, profiles))
+
+
+def count_recovery_mode(role, problem, best, report, reasons):
+    """A passing prefit keeps the original weights until shared axes are pooled."""
+    if role is AutomaticRole.JOINT:
+        if not reasons:
+            return None
+    elif role is AutomaticRole.SINGLE:
+        if _requires_precision_recovery(problem, best, report, reasons):
+            return "propagated"
+    else:
+        return None
+    return "geometric" if requires_count_recovery(problem, best, report, reasons) else None
 
 
 def requires_count_recovery(problem, best, report, reasons):

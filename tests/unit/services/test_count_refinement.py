@@ -123,3 +123,106 @@ def test_count_recovery_probes_weak_roughness_only_with_usable_evidence(width, e
     report.parameter_members = None
     report.profiles = (replace(profile, name="instrument.scale"),)
     assert recover() is None
+
+
+def _incomplete_layer():
+    from tests.unit.fit.test_count_refinement import _instrument_problem
+
+    from xrr_fitter.fit.problem import with_parameter_freedom
+    from xrr_fitter.model.analysis import ParameterProfile
+
+    name = "component.0.roughness_a"
+    layer = "component.0.thickness_a"
+    p = _instrument_problem(name)
+    p = with_parameter_freedom(p, (layer,), {layer: 20.0}, locked=False)
+    definitions = tuple(replace(d, initial=0.0) if d.name == name else d for d in p.parameter_definitions)
+    counts = np.linspace(500.0, 100.0, p.data.intensity_raw.size).round()
+    data = replace(p.data, intensity_raw=counts, intensity_normalized=counts / p.data.normalization, r_floor=0.02)
+    p = replace(p, data=data, parameter_definitions=definitions)
+    profile = ParameterProfile(
+        name,
+        np.array([0.0, 3.5, 5.0]),
+        np.array([0.1, 0.101, 0.11]),
+        False,
+        True,
+        delta_total=0.002,
+        objective_threshold=0.102,
+    )
+    report = SimpleNamespace(
+        boundary_hits=(name,),
+        parameter_members=None,
+        profiles=(profile,),
+        strong_correlations=((name, "instrument.background", -0.999),),
+    )
+    return p, SimpleNamespace(uncertainty=report), ("unresolved parameter uncertainty: " + layer,)
+
+
+def test_missing_layer_and_supported_zero_use_propagated_count_precision_once():
+    problem, result, reasons = _incomplete_layer()
+    search = _search(problem, unused=50)
+    recovered = fitting._count_recovery(_prepared(problem), search, result, reasons, cancelled=None)
+    assert recovered is not None
+    revised, fitted = recovered
+    data = problem.data
+    y = data.intensity_normalized[data.fit_mask]
+    neighbours = np.r_[y[1], (y[:-2] + y[2:]) / 2, y[-2]]
+    expected = (neighbours + data.r_floor) / np.sqrt(np.maximum(neighbours, data.r_floor))
+    expected *= np.linalg.norm(problem.weights) / np.linalg.norm(expected)
+    np.testing.assert_allclose(revised.weights[data.fit_mask], expected)
+    assert revised.config == problem.config
+    assert refine_count_search(revised, fitted) is None
+    checkpoint = replace(completed_search_checkpoint(revised, fitted), runtime_warnings=())
+    for dataset in (_prepared(problem, checkpoint=checkpoint).updated_dataset, _prepared(problem).updated_dataset):
+        if dataset.checkpoint is None:
+            dataset.last_valid_result = replace(fitted, warnings=())
+        restored = fitting._restore_count_weights(problem, dataset)
+        np.testing.assert_array_equal(restored.weights, revised.weights)
+
+
+def test_incomplete_layer_keeps_blockers_sparse_tails_and_prefits_in_review():
+    problem, result, reasons = _incomplete_layer()
+    search = _search(problem)
+    for blocker in ("systematic residual", "distinct_equivalent_clusters", "analysis_failed:profile"):
+        assert fitting._count_recovery(_prepared(problem), search, result, (*reasons, blocker), cancelled=None) is None
+    assert (
+        fitting._count_recovery(_prepared(problem, AutomaticRole.JOINT), search, result, reasons, cancelled=None)
+        is None
+    )
+    assert (
+        fitting._count_recovery(_prepared(problem), _search(problem, unused=0), result, reasons, cancelled=None) is None
+    )
+    sparse = replace(
+        problem,
+        data=replace(
+            problem.data,
+            intensity_raw=problem.data.intensity_raw * 0.0,
+            intensity_normalized=problem.data.intensity_normalized * 0.0,
+        ),
+    )
+    assert fitting._count_recovery(_prepared(sparse), _search(sparse), result, reasons, cancelled=None) is None
+    assert fitting._count_recovery(_prepared(problem), search, result, (), cancelled=None) is None
+    profile = result.uncertainty.profiles[0]
+    for change in (dict(upper_closed=False), dict(name="instrument.scale"), dict(values=np.array([0.0, 0.5, 1.0]))):
+        result.uncertainty.profiles = (replace(profile, **change),)
+        assert fitting._count_recovery(_prepared(problem), search, result, reasons, cancelled=None) is None
+
+
+def test_precision_refit_requires_a_free_layer_reason_and_a_matching_boundary():
+    problem, result, reasons = _incomplete_layer()
+    search = _search(problem)
+    for axis in ("instrument.scale", "component.4.thickness_a", "component.0.roughness_a"):
+        unknown = ("unresolved parameter uncertainty: " + axis,)
+        assert fitting._count_recovery(_prepared(problem), search, result, unknown, cancelled=None) is None
+    result.uncertainty.boundary_hits = ()
+    assert fitting._count_recovery(_prepared(problem), search, result, reasons, cancelled=None) is None
+
+
+def test_restore_rejects_conflicting_count_precision_records():
+    problem, result, reasons = _incomplete_layer()
+    search = _search(problem)
+    _, regular = refine_count_search(problem, search)
+    revised, special = fitting._count_recovery(_prepared(problem), search, result, reasons, cancelled=None)
+    checkpoint = completed_search_checkpoint(revised, special)
+    mixed = replace(checkpoint, candidates=(regular.candidates[0], *checkpoint.candidates[1:]))
+    with pytest.raises(ValueError, match="conflicting count"):
+        fitting._restore_count_weights(problem, _prepared(problem, checkpoint=mixed).updated_dataset)

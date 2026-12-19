@@ -18,6 +18,7 @@ from xrr_fitter.model.provenance import fit_search_provenance_sha256
 from xrr_fitter.model.search import evaluation_budget_exhausted
 
 COUNT_REFIT_SUFFIX = "-count-refit"
+PRECISION_REFIT_SUFFIX = "-precision-refit"
 COUNT_REFINEMENT = "计数数据复核，已按邻点计数估计精度并重新拟合全部最终候选。"
 
 
@@ -36,12 +37,18 @@ def _allocations(candidate):
         yield from evidence.budget_allocations
 
 
-def _already_refined(search):
-    return any(
-        allocation.candidate_id == item.candidate_id + COUNT_REFIT_SUFFIX
+def _refit_kind(search):
+    kinds = {
+        suffix
         for item in search.candidates
         for allocation in _allocations(item)
-    )
+        if allocation.lineage_id == item.candidate_id
+        for suffix in (COUNT_REFIT_SUFFIX, PRECISION_REFIT_SUFFIX)
+        if allocation.candidate_id == item.candidate_id + suffix
+    }
+    if len(kinds) > 1:
+        raise ValueError("conflicting count precision records")
+    return next(iter(kinds), None)
 
 
 def restore_count_weights(problem, dataset):
@@ -51,8 +58,9 @@ def restore_count_weights(problem, dataset):
     source = dataset.checkpoint if dataset.checkpoint is not None else dataset.last_valid_result
     if source is None:
         return problem
-    if _already_refined(source):
-        return count_precision_problem(problem)
+    kind = _refit_kind(source)
+    if kind is not None:
+        return count_precision_problem(problem, propagated=kind == PRECISION_REFIT_SUFFIX)
     if dataset.checkpoint is not None or dataset.automation.role != AutomaticRole.JOINT:
         return problem
     # Joint projection replaces independent optimizer lineages. Only accept a
@@ -66,25 +74,48 @@ def restore_count_weights(problem, dataset):
     raise ValueError("joint result weights do not match the reconstructed objective")
 
 
-def count_precision_problem(problem):
-    """Geometric mean of equal log precision and approximate counting precision.
-
-    Neighbours exclude the response whose residual they weight. The measured
-    floor keeps zero-count regions represented. Preserve total quadratic mass.
-    """
-    data = problem.data
-    mask = data.fit_mask
-    observed = data.intensity_normalized[mask]
-    if not supports_count_refinement(problem):
-        raise ValueError("count refinement requires multiple robust-log observations")
+def _neighbour_intensity(data):
+    """Exclude the response whose residual the precision will weight."""
+    observed = data.intensity_normalized[data.fit_mask]
     proxy = np.empty_like(observed)
     proxy[0], proxy[-1] = observed[1], observed[-2]
     proxy[1:-1] = 0.5 * observed[:-2] + 0.5 * observed[2:]
+    return proxy
+
+
+def _precision_weights(problem, propagated):
+    data = problem.data
+    proxy = _neighbour_intensity(data)
+    signal = proxy + data.r_floor
+    if not propagated:
+        # Geometric mean of equal log precision and approximate count precision.
+        return signal**0.25
+    # Propagate count variance through log10(R + floor) only where even the
+    # noisiest neighbour estimate is within the robust loss transition.
+    variance = np.maximum(proxy, data.r_floor)
+    limit = signal * np.log(10.0) * problem.config.c_decades
+    if np.any(proxy <= 0.0) or np.any(np.sqrt(variance / data.normalization) > limit):
+        return None
+    return signal / np.sqrt(variance)
+
+
+def _with_precision(problem, precision):
+    mask = problem.data.fit_mask
     base = region_weights(problem.region_labels[mask])
-    weighted = base * (proxy + data.r_floor) ** 0.25
+    weighted = base * precision
     weights = np.zeros_like(problem.weights)
     weights[mask] = weighted * (np.linalg.norm(base) / np.linalg.norm(weighted))
     return replace(problem, weights=weights)
+
+
+def count_precision_problem(problem, *, propagated=False):
+    """Reconstruct a count objective, preserving the regional quadratic mass."""
+    if not supports_count_refinement(problem):
+        raise ValueError("count refinement requires multiple robust-log observations")
+    precision = _precision_weights(problem, propagated)
+    if precision is None:
+        raise ValueError("insufficient counts for propagated log precision")
+    return _with_precision(problem, precision)
 
 
 def _unused(candidate):
@@ -235,14 +266,12 @@ def _finish_remaining(problem, chosen, maximum, cancelled, widths):
     return _compare_steps(chosen, finish, "resume_widths")
 
 
-def _refine(problem, old, cancelled):
+def _refine(problem, old, cancelled, suffix):
     maximum = min(_unused(old), problem.config.budget.local_min_nfev)
     solved = _solve_count(problem, old.unit_vector, maximum, cancelled)
     rounds = (item.round_index for item in _allocations(old))
     name = old.candidate_id
-    evidence = optimizer_evidence(
-        name, old.search_evidence[-1].seed, name + COUNT_REFIT_SUFFIX, maximum, solved, max(rounds) + 1
-    )
+    evidence = optimizer_evidence(name, old.search_evidence[-1].seed, name + suffix, maximum, solved, max(rounds) + 1)
     new = candidate_from_evaluation(
         problem,
         solved.unit_vector,
@@ -298,21 +327,25 @@ def _rebuild_search(revised, search, candidates, ids):
     return revised, replace(result, provenance_sha256=fit_search_provenance_sha256(revised, result))
 
 
-def refine_count_search(problem, search, *, cancelled=None):
+def refine_count_search(problem, search, *, cancelled=None, propagated=False):
     """Use only unspent local work within each final lineage, once per search."""
     if search.provenance_sha256 != fit_search_provenance_sha256(problem, search):
         raise ValueError("search_result provenance does not match context")
-    if _already_refined(search) or not supports_count_refinement(problem):
+    if _refit_kind(search) is not None or not supports_count_refinement(problem):
         return None
     ids = _eligible_final(problem, search)
     if not ids:
         return None
-    revised = count_precision_problem(problem)
+    precision = _precision_weights(problem, propagated)
+    if precision is None:
+        return None
+    revised = _with_precision(problem, precision)
+    suffix = PRECISION_REFIT_SUFFIX if propagated else COUNT_REFIT_SUFFIX
     candidates = []
     for item in search.candidates:
         _poll(cancelled)
         if item.candidate_id in ids:
-            candidates.append(_refine(revised, item, cancelled))
+            candidates.append(_refine(revised, item, cancelled, suffix))
         else:
             candidates.append(_rescore(revised, item))
     return _rebuild_search(revised, search, candidates, ids)
