@@ -22,7 +22,7 @@ from functools import partial
 import numpy as np
 
 from xrr_fitter.analysis.bootstrap_samples import TaskRunner, run_tasks
-from xrr_fitter.analysis.profile_calibration import problem_profile_options
+from xrr_fitter.analysis.profile_calibration import axis_profile_options, problem_profile_options
 from xrr_fitter.analysis.profile_paths import SPILL_ANGLE, spill_sampling
 from xrr_fitter.evaluation import (
     EvaluationConstraintError,
@@ -67,6 +67,7 @@ def _problem_profile_plan[Plan](
     names = tuple(variable.name for variable in problem.variables)
     if name not in names:
         raise ValueError(f"unknown profile parameter: {name}")
+    interval_options = axis_profile_options(interval_options, name)
     index = names.index(name)
     if getattr(problem.variables[index], "transform", None) == "roughness_fraction":
         from xrr_fitter.analysis.roughness_profiles import prepare_roughness_profile

@@ -57,6 +57,7 @@ from types import MappingProxyType
 import numpy as np
 from scipy.optimize import least_squares, minimize, minimize_scalar
 
+from xrr_fitter.analysis.profile_calibration import qualify_profile
 from xrr_fitter.analysis.profile_paths import default_profile_path_merge as default_profile_path_merge
 from xrr_fitter.analysis.profile_paths import (
     loss_support_delta,
@@ -941,7 +942,7 @@ def _finish_profile_plan(
             order = np.argsort(units, kind="stable")
             units, vectors, objectives = units[order], vectors[order], objectives[order]
     profile = _publish_profile(plan, units, vectors, objectives, value_cache)
-    return profile, best_unit, best_objective, setup.delta
+    return qualify_profile(profile), best_unit, best_objective, setup.delta
 
 
 def _profile_scan(
