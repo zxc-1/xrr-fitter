@@ -272,7 +272,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-21` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-22` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -374,6 +374,11 @@ equal log precision and the square-root count precision factor.
 
 A separate single-curve trigger applies on original region weights when
 the only blockers are unresolved free layer thicknesses or densities.
+It also applies to a passing single curve when a free layer thickness is
+strongly correlated with background and has a measured, two-sided loss
+support wider than 6 Å. This conservative trigger uses twice the 3 Å
+weak-layer resolution target. The support must contain the fitted thickness,
+with finite crossings on both sides before any failed probe.
 A free roughness must hit its physical zero boundary with connected loss
 support wider than 3 Å, reaching zero and closing at a measured upper crossing.
 The same raw-count requirements apply. Every neighbour estimate must be
@@ -456,6 +461,37 @@ parameter uncertainties remain available. A roughness estimate compatible with
 physical zero receives a profile support interval. Disconnected profile islands
 are not combined into one interval; robust-loss support is not labeled a calibrated
 95% likelihood interval.
+
+Profile qualification is per parameter. A covariance matrix on an identifiable
+subspace cannot qualify an excluded axis for a likelihood-ratio threshold.
+A derived period or fraction needs both thickness axes. Excluded axes use the
+exploratory objective tolerance. An eligible likelihood scan retains the
+calculated threshold and method even when an open, incomplete, nonmonotonic,
+unbracketed or disjoint trace prevents a two-sided confidence statement.
+In that case the saved kind is `loss_support`, with no confidence level and
+an explicit reason. The workbook, GUI and offline audit use the saved
+absolute threshold and the same continuous component as the fit.
+
+For offline count experiments, run
+`python tools/count_interval_audit.py calibration.jsonl validation.jsonl`
+on two independent samples of the same synthetic design and solver. Each
+line records `scenario`, `seed`, input `hash`, fit `valid`, residual flags
+`systematic` and `autocorrelation`, and `parameters` by physical name.
+Each axis records `truth`, fitted `value`, fixed physical `domain`, covariance
+exclusion flag `excluded` and optional normal `bounds` (null if unavailable).
+Use the global representable domain, not a moving bound at one estimate.
+Repeated seeds or hashes invalidate the split. Missing diagnostics,
+fit failures and residual concerns remain in the all-trial denominator.
+
+The radius is the absolute error of rank `ceil(0.95 * (n + 1))` among
+eligible calibration trials for each axis. This evaluates marginal
+prediction of error under that simulation design. It does not calibrate
+an individual fit, the simultaneous coverage of a stack or another design.
+Always inspect ties, the number of distinct truths, the withheld axes,
+widths, interval yield and independent coverage alongside the normal
+approximation. Fixed truths at a boundary can make a wide range cover
+every trial. A degenerate calibration or an entirely excluded axis supplies
+no empirical range. Neither the radii nor the synthetic truths enter fitting.
 
 A roughness resting on its physical zero or on its moving geometry cap is listed
 beside the covariance instead of withholding it. At zero its first-order information
