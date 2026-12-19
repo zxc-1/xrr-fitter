@@ -45,6 +45,9 @@ def residual_metadata(candidate: FitCandidate) -> dict[str, str]:
 
 def profile_metadata(profile: ParameterProfile) -> dict[str, object]:
     payload = _profile_to_dict(profile)
+    bounds = profile.support_interval
+    payload["support_lower"] = None if bounds is None else bounds[0]
+    payload["support_upper"] = None if bounds is None else bounds[1]
     return {key: value for key, value in payload.items() if key not in {"values", "objectives"}}
 
 

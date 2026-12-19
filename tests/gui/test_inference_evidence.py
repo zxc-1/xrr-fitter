@@ -85,6 +85,37 @@ def test_loss_support_profile_shows_its_actual_method_without_nominal_coverage(q
     assert "95%" not in text
 
 
+def test_zero_roughness_shows_actual_support_and_warns_against_point_precision(qtbot):
+    profile = _profile(
+        name="backing.roughness_a",
+        values=np.array([0.0, 4.0, 8.0]),
+        objectives=np.array([0.0, 1.0, 4.0]),
+        lower_closed=False,
+        objective_threshold=2.25,
+        delta_total=1.0,
+    )
+    text = _view(qtbot, _report(profiles=(profile,))).text()
+    assert "连续支撑范围 0–6" in text
+    assert "数据无法排除零粗糙度" in text
+    assert "95%" not in text
+
+
+def test_shared_roughness_uses_member_names_for_the_zero_warning(qtbot):
+    profile = _profile(
+        name="axis-2", values=np.array([0.0, 1.0, 3.0]), lower_closed=False, objective_threshold=0.35, delta_total=0.25
+    )
+    members = tuple(api.ParameterReference(name, "backing.roughness_a") for name in ("A", "B"))
+    report = _report(correlation_names=("axis-2",), parameter_members=(members,), profiles=(profile,))
+    assert "数据无法排除零粗糙度" in _view(qtbot, report).text()
+
+
+def test_excluded_profile_explains_why_the_level_was_withheld(qtbot):
+    profile = _profile(unavailable_reason="profile_axis_unidentifiable", delta_total=0.15)
+    text = _view(qtbot, _report(profiles=(profile,))).text()
+    assert "该参数在协方差分析中不可辨识" in text
+    assert "95%" not in text
+
+
 def test_likelihood_profile_displays_its_declared_confidence_and_method(qtbot):
     profile = _profile(
         interval_kind="likelihood_ratio",

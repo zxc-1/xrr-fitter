@@ -641,23 +641,20 @@ def _profiles_frame(context: DatasetExportData) -> pd.DataFrame:
         "unavailable_reason",
         "delta_total",
         "objective_point_count",
+        "objective_threshold",
+        "support_lower",
+        "support_upper",
     ]
     report = context.selected_uncertainty
     if report is None:
         return pd.DataFrame(columns=columns)
-    rows = [
-        {
-            "value": value,
-            "objective": _finite_scalar(objective),
-            **profile_metadata(profile),
-        }
-        for profile in report.profiles
-        for value, objective in zip(
-            profile.values,
-            profile.objectives,
-            strict=True,
+    rows = []
+    for profile in report.profiles:
+        metadata = profile_metadata(profile)
+        rows.extend(
+            {"value": value, "objective": _finite_scalar(objective), **metadata}
+            for value, objective in zip(profile.values, profile.objectives, strict=True)
         )
-    ]
     return pd.DataFrame(rows, columns=columns)
 
 
