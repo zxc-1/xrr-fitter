@@ -13,7 +13,7 @@ from xrr_fitter.model.diagnostic_calibration import DiagnosticCalibration
 def test_rms_uses_one_current_identity_and_keeps_the_two_stage_refitter():
     project = api.new_project()
     assert project.schema_version == 5
-    assert project.algorithm_version == "xrr-fit-v2-poisson-20"
+    assert project.algorithm_version == "xrr-fit-v2-poisson-21"
     assert project.fit_config.objective_version == "2"
     assert project.fit_config.diagnostic_version == "poisson-refit-null-v4"
     evidence = DiagnosticCalibration("unavailable", 999, 7, "a" * 64, unavailable_reason="not_started")
@@ -38,7 +38,7 @@ def test_declaration_examples_use_the_current_statistical_version(filename):
     root = Path(__file__).resolve().parents[3]
     payload = json.loads((root / "examples" / filename).read_text())
     assert payload["schema_version"] == 5
-    assert payload["algorithm_version"] == "xrr-fit-v2-poisson-20"
+    assert payload["algorithm_version"] == "xrr-fit-v2-poisson-21"
     assert payload["fit_config"]["diagnostic_version"] == "poisson-refit-null-v4"
     assert payload["fit_config"]["objective_version"] == "2"
     assert all(item["last_valid_result"] is None and item["checkpoint"] is None for item in payload["datasets"])

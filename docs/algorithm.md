@@ -272,7 +272,7 @@ domains, including generated periodic drift bounds.
 
 ## Automatic Quality And Default Import Corpus
 
-`xrr-fit-v2-poisson-20` separates blocking evidence from notices. Analysis failure,
+`xrr-fit-v2-poisson-21` separates blocking evidence from notices. Analysis failure,
 noise-inconsistent residuals, unresolved solution clusters, unresolved structural
 boundaries and unstable exhausted searches require review. Physical-zero instrument
 parameters and Nevot–Croce applicability notices remain visible without excluding
@@ -299,6 +299,16 @@ that solve exhausts its share, the remaining evaluations can retry the
 same start in unit coordinates. The lower valid objective wins and retains
 its own stop reason. Both solves and the probes consume the same allocation.
 A probe must improve the objective strictly to request another solve.
+
+With the same free axes and budget, an interior start also reserves half
+the allocation, rounding the first share up. After probing narrow widths,
+a new roughness cap or an exhausted first share triggers a reflective
+least-squares retry from the original coordinates. Up to one third of the
+remaining evaluations (at least one) go to this retry. If it exhausts its
+share at a valid point, dogbox can refine it with the balance. A better
+unfinished point may use any remaining work after comparison. The count
+solver compares valid objectives under identical weights and keeps the
+selected stop reason. All attempts and probes count against the same limit.
 
 For robust-log and joint fits, the covariance check evaluates zero spill
 at fixed remaining coordinates whenever all direct owners permit it. If
@@ -345,7 +355,7 @@ the exact physical endpoints even when the optimum is a few ulps away.
 An independent automatic fit or a batch member's prefit may use one additional local refinement
 on evidence of count sensitivity or a roughness hit at a moving geometric cap.
 Only boundary and budget flags may accompany the sensitivity flag. Other
-blocking evidence prevents this step. A passing single-curve fit on the original
+blocking evidence prevents this sensitivity retry. A passing single-curve fit on the original
 region weights may also request it if a free roughness has a connected loss support
 wider than 3 Å, twice the 1.5 Å point precision target. This extra trigger is
 disabled for a reported strong correlation between background and any free
@@ -357,9 +367,25 @@ intensity uncertainties. This heuristic gives no coverage guarantee.
 
 For each fitted point, let `m` be the mean normalized intensity of its adjacent
 fitted observations, excluding itself and using one neighbour at an endpoint.
-Multiply the original region weight by `(m + floor) ** 0.25` and rescale the
+The ordinary refinement multiplies the original region weight by
+`(m + floor) ** 0.25` and rescales the
 weights to preserve their sum of squares. This interpolates geometrically between
-equal log precision and the square-root count precision factor. The robust-log
+equal log precision and the square-root count precision factor.
+
+A separate single-curve trigger applies on original region weights when
+the only blockers are unresolved free layer thicknesses or densities.
+A free roughness must hit its physical zero boundary with connected loss
+support wider than 3 Å, reaching zero and closing at a measured upper crossing.
+The same raw-count requirements apply. Every neighbour estimate must be
+positive and its propagated log standard deviation
+`sqrt(max(m, floor) / normalization) / ((m + floor) * ln(10))` must be
+at most `c_decades`. Otherwise the review stands. In this case use the
+inverse of that standard deviation, proportional to
+`(m + floor) / sqrt(max(m, floor))`, times the region weight and preserve
+the original sum of squares. This can test a layer and roughness trade-off
+even with correlated background. Joint prefits do not use this trigger.
+
+The robust-log
 loss, scale prior and quality thresholds stay fixed. Scores across the two
 weightings are not comparable. Each final E candidate uses only its own unspent
 local and restart evaluations, capped by `local_min_nfev`. If any start lacks
@@ -374,8 +400,8 @@ or resolve a multiple-solution classification from the free prefit.
 At a physical roughness limit, all direct owners must qualify before the axis
 is masked in the joint covariance. The other parameters retain the marginal
 uncertainty of the coupled fit. Active derived inequalities remain blocking.
-Projects and checkpoints from `-17` require that version of the application.
-Reimport the original observations for `-18`.
+Projects and checkpoints through `-20` require their original version.
+Reimport the original observations for `-21`.
 
 A budget-limited winner is stable only when a separate converged final candidate
 agrees within `sqrt(machine epsilon)` in unit coordinates and relative objective.
