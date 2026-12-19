@@ -239,8 +239,6 @@ def _decision_profile_requests(problem, decisions) -> set[tuple[str, str]]:
 
 def _requested_joint_profiles(problem, decisions) -> tuple[str, ...]:
     """Map blocking roughness checks and advisory footprint requests to their actual joint owners."""
-    if any(member.config.skip_profiles for member in problem.problems):
-        return ()
     requested = _decision_profile_requests(problem, decisions)
     return tuple(
         variable.name
@@ -267,7 +265,7 @@ def _assess_automatic_joint_refinement(
         assess_automatic_quality(item.problem, result) for item, result in zip(prepared, local_results, strict=True)
     )
     names = _requested_joint_profiles(problem, decisions)
-    if not names:
+    if not names or any(member.config.skip_profiles for member in problem.problems):
         return joint_results, local_results, decisions
     joint_results = analyze_joint_searches(problem, searches, priors, profile_names=names, **analysis_options)
     local_results = _local_quality_results(prepared, joint_results)
