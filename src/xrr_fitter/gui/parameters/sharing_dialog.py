@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -23,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 import xrr_fitter.api as api
+from xrr_fitter.gui import theme
 from xrr_fitter.gui.accessibility import localize_standard_buttons
 from xrr_fitter.gui.dialog_template import (
     dialog_layout,
@@ -150,8 +150,7 @@ class SharingDialog(QDialog):
                 int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
                 Qt.ItemDataRole.TextAlignmentRole,
             )
-        mono = QFont("Menlo")
-        mono.setPixelSize(13)
+        mono = theme.mono_font(14)
         ds_map = {} if self._project is None else {ds.dataset_id: ds for ds in self._project.datasets}
         for dataset_id in dataset_ids:
             ds = ds_map.get(dataset_id)

@@ -44,11 +44,7 @@ PALETTE_SWATCH_CYCLE: tuple[str, ...] = ("accent", "blue", "lav", "orange")
 
 def _mono_font(px: int, weight: QFont.Weight = QFont.Weight.Medium) -> QFont:
     """Return a tabular monospace font for physical layer quantities."""
-    font = QFont("Menlo")
-    font.setStyleHint(QFont.StyleHint.Monospace)
-    font.setPixelSize(px)
-    font.setWeight(weight)
-    return font
+    return theme.mono_font(px, weight)
 
 
 @dataclass(frozen=True, slots=True)

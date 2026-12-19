@@ -289,9 +289,7 @@ class OnboardingIllustration(QWidget):
         painter.drawRoundedRect(QRectF(42.0, 287.0, 413.0, 6.0), 3.0, 3.0)
         painter.setBrush(QColor(tokens.accent))
         painter.drawRoundedRect(QRectF(42.0, 287.0, 245.0, 6.0), 3.0, 3.0)
-        lbl_font = QFont(self.font())
-        lbl_font.setPixelSize(14)
-        lbl_font.setWeight(QFont.Weight.DemiBold)
+        lbl_font = theme.ui_font(14, QFont.Weight.DemiBold, base=self.font())
         painter.setFont(lbl_font)
         painter.setPen(QColor(tokens.body))
         painter.drawText(
@@ -299,9 +297,7 @@ class OnboardingIllustration(QWidget):
             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
             "正在精修仪器参数",
         )
-        mono = QFont("Menlo")
-        mono.setPixelSize(15)
-        mono.setWeight(QFont.Weight.DemiBold)
+        mono = theme.mono_font(15, QFont.Weight.DemiBold)
         painter.setFont(mono)
         painter.setPen(QColor(tokens.accent))
         painter.drawText(

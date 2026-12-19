@@ -165,9 +165,7 @@ class MonoNumberDelegate(QStyledItemDelegate):
             return
         _paint_row_backdrop(painter, option, tokens, first_col=False)
         text = str(index.data() or "")
-        font = QFont("Menlo")
-        font.setPixelSize(14)
-        font.setWeight(QFont.Weight.Medium)
+        font = theme.mono_font(14, QFont.Weight.Medium)
         painter.setFont(font)
         painter.setPen(QColor(tokens.ink if self._primary else tokens.mute))
         painter.drawText(
@@ -321,8 +319,7 @@ class PriorSummaryDelegate(QStyledItemDelegate):
         _paint_row_backdrop(painter, option, tokens, first_col=False)
         text = str(index.data() or "")
         if text:
-            font = QFont("Menlo")
-            font.setPixelSize(13)
+            font = theme.mono_font(13)
             painter.setFont(font)
             painter.setPen(QColor(tokens.mute))
             box = option.rect.adjusted(10, 0, -10, 0)

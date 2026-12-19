@@ -169,15 +169,15 @@ class StudioStatusPillTreeDelegate(QStyledItemDelegate):
         self, painter: QPainter, option: QStyleOptionViewItem, rect: QRect, col: int, text: str, tokens
     ) -> None:
         if col == self._mono_col:
-            font = QFont("Menlo")
-            font.setPixelSize(14)
+            font = theme.mono_font(14)
             align = Qt.AlignmentFlag.AlignRight
             box = rect.adjusted(10, 0, -16, 0)
         else:
-            font = QFont(option.font)
-            font.setPixelSize(14)
-            if col == 0:
-                font.setWeight(QFont.Weight.DemiBold)
+            font = theme.ui_font(
+                14,
+                QFont.Weight.DemiBold if col == 0 else QFont.Weight.Normal,
+                base=option.font,
+            )
             align = Qt.AlignmentFlag.AlignLeft
             box = rect.adjusted(14, 0, -10, 0)
         painter.setFont(font)

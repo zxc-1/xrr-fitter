@@ -337,8 +337,7 @@ class PriorPdfPreviewWidget(QWidget):
         painter.setPen(QPen(QColor(tokens.accent), 1.0, Qt.PenStyle.DashLine))
         painter.drawLine(QPointF(plot.center().x(), plot.top()), QPointF(plot.center().x(), plot.bottom()))
 
-        mono = QFont("Menlo")
-        mono.setPixelSize(12)
+        mono = theme.mono_font(12)
         painter.setFont(mono)
         painter.setPen(QColor(tokens.mute))
         for step in range(5):

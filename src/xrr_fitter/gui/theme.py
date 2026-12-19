@@ -9,6 +9,7 @@ hand-written inline stylesheets.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -148,15 +149,102 @@ SPACE_XXL = 32
 STATUS_DOT_PX = 8
 STATUS_DOT_RADIUS_PX = STATUS_DOT_PX // 2
 
+
 # Qt matches ``font-family`` against installed families only -- it does not read
 # the CSS generic ``monospace`` -- and no desktop ships a family under that name.
 # Asking for it therefore lands on the proportional UI font while Qt logs a
 # "missing font family" warning, which is how a monospaced label can look
 # monospaced in review and not be.  So the stack names the families each platform
 # actually installs, and keeps the generic last as a documented intent.
-MONO_FONT_STACK = '"Menlo", "Cascadia Code", "Consolas", "DejaVu Sans Mono", monospace'
-UI_FONT_STACK = '"Helvetica Neue", "Arial", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"'
-BRAND_FONT_STACK = '"Avenir Next", "Helvetica Neue", "Arial", "PingFang SC", "Microsoft YaHei"'
+def _platform_families(
+    darwin_first: tuple[str, ...],
+    win32_first: tuple[str, ...],
+    linux_first: tuple[str, ...],
+    shared: tuple[str, ...],
+) -> tuple[str, ...]:
+    lead = win32_first if sys.platform == "win32" else darwin_first if sys.platform == "darwin" else linux_first
+    return tuple(dict.fromkeys((*lead, *shared)))
+
+
+UI_FONT_FAMILIES = _platform_families(
+    ("Helvetica Neue", "PingFang SC"),
+    ("Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"),
+    ("Noto Sans CJK SC", "DejaVu Sans"),
+    (
+        "Helvetica Neue",
+        "Segoe UI",
+        "Arial",
+        "PingFang SC",
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+    ),
+)
+BRAND_FONT_FAMILIES = _platform_families(
+    ("Avenir Next", "Helvetica Neue", "PingFang SC"),
+    ("Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"),
+    ("Noto Sans CJK SC", "DejaVu Sans"),
+    (
+        "Avenir Next",
+        "Helvetica Neue",
+        "Segoe UI",
+        "Arial",
+        "PingFang SC",
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+    ),
+)
+MONO_FONT_FAMILIES = _platform_families(
+    ("Menlo",),
+    ("Cascadia Mono", "Consolas"),
+    ("DejaVu Sans Mono",),
+    ("Menlo", "Cascadia Mono", "Cascadia Code", "Consolas", "DejaVu Sans Mono"),
+)
+MONO_FONT_STACK = ", ".join(f'"{family}"' for family in MONO_FONT_FAMILIES) + ", monospace"
+UI_FONT_STACK = ", ".join(f'"{family}"' for family in UI_FONT_FAMILIES)
+BRAND_FONT_STACK = ", ".join(f'"{family}"' for family in BRAND_FONT_FAMILIES)
+
+
+def ui_font(
+    px: int = 14,
+    weight: QFont.Weight = QFont.Weight.Normal,
+    *,
+    base: QFont | None = None,
+) -> QFont:
+    """Build a pixel-sized cross-platform UI font."""
+    font = QFont(base) if base is not None else QFont()
+    font.setFamilies(list(UI_FONT_FAMILIES))
+    font.setPixelSize(px)
+    font.setWeight(weight)
+    return font
+
+
+def brand_font(
+    px: int = 21,
+    weight: QFont.Weight = QFont.Weight.Bold,
+) -> QFont:
+    """Build a pixel-sized cross-platform brand display font."""
+    font = QFont()
+    font.setFamilies(list(BRAND_FONT_FAMILIES))
+    font.setPixelSize(px)
+    font.setWeight(weight)
+    return font
+
+
+def mono_font(
+    px: int = 14,
+    weight: QFont.Weight = QFont.Weight.Normal,
+) -> QFont:
+    """Build a pixel-sized cross-platform tabular monospace font."""
+    font = QFont()
+    font.setFamilies(list(MONO_FONT_FAMILIES))
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setFixedPitch(True)
+    font.setPixelSize(px)
+    font.setWeight(weight)
+    return font
+
 
 # Point sizes for Matplotlib artists only. A figure renders at its own dpi, so a
 # point there is the same size on every desktop.
@@ -1890,16 +1978,30 @@ def _studio_styles(t: ThemeTokens) -> str:
     drop_bg = "rgba(22, 63, 64, 0.38)" if t.base == DARK_TOKENS.base else "rgba(227, 245, 241, 0.35)"
     drop_border = "rgba(86, 223, 202, 0.45)" if t.base == DARK_TOKENS.base else "rgba(0, 123, 115, 0.49)"
     return f"""
+QPushButton, QToolButton, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit,
+QCheckBox, QRadioButton, QListWidget, QTreeWidget, QTableWidget, QTableView {{
+    font-family: {UI_FONT_STACK};
+    font-size: 14px;
+}}
+QGroupBox::title, QTabBar::tab, QStatusBar, QToolTip {{
+    font-family: {UI_FONT_STACK};
+}}
+QDialog#importDialog QComboBox, QDialog#importDialog QSpinBox,
+QDialog#importDialog QDoubleSpinBox, QDialog#importDialog QLineEdit,
+QDialog#importDialog QCheckBox, QDialog#importDialog QRadioButton,
+QDialog#importDialog QPushButton {{
+    font-size: 13px;
+}}
 QWidget#studioStart {{ background: transparent; }}
 QFrame#studioWelcomeCard {{ background: {t.base}; border: 1px solid {t.stroke}; border-radius: 20px; }}
 QFrame#studioDropTarget {{ background: {drop_bg}; border: 1.5px dashed {drop_border}; border-radius: 13px; }}
 QFrame#studioDropTarget[dragging=true] {{ background: {t.tint}; border: 2px dashed {t.accent}; }}
-QLabel#studioWelcomeTitle {{ font-size: 30px; font-weight: 600; color: {t.ink}; }}
-QLabel#studioDropTitle {{ font-size: 19px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioWelcomeTitle {{ font-family: {UI_FONT_STACK}; font-size: 30px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioDropTitle {{ font-family: {UI_FONT_STACK}; font-size: 19px; font-weight: 600; color: {t.ink}; }}
 QLabel#studioUpload {{ background: {t.tint}; color: {t.accent}; border-radius: 13px; }}
-QLabel#studioIntro {{ font-size: 16px; color: {t.mute}; }}
-QLabel#studioExamples {{ color: {t.mute}; font-size: 14px; font-weight: 600; }}
-QLabel#studioCaption, QLabel#studioFormats {{ color: {t.mute}; font-size: 14px; }}
+QLabel#studioIntro {{ font-family: {UI_FONT_STACK}; font-size: 16px; color: {t.mute}; }}
+QLabel#studioExamples {{ font-family: {UI_FONT_STACK}; color: {t.mute}; font-size: 14px; font-weight: 500; }}
+QLabel#studioCaption, QLabel#studioFormats {{ font-family: {UI_FONT_STACK}; color: {t.mute}; font-size: 14px; }}
 QWidget#studioStart QPushButton {{
     border-radius: 8px; padding: 0px 18px; font-size: 15px; font-weight: 500;
     background: {t.base}; color: {t.body}; border: 1px solid {t.edge}; min-height: 40px;
@@ -1939,7 +2041,12 @@ QLabel#studioBrand {{
     font-family: {BRAND_FONT_STACK}; font-size: 21px; font-weight: 700; color: {t.ink}; padding: 0px 6px 0px 8px;
 }}
 QWidget#navigationColumn, QWidget#inspectorColumn, QStatusBar#mainStatusBar,
-QMenuBar, QToolBar#mainToolbar {{ background-color: {t.base}; }}
+QToolBar#mainToolbar {{ background-color: {t.base}; }}
+QMenuBar {{
+    background-color: {t.soft}; color: {t.body}; border-bottom: 1px solid {t.stroke};
+    font-family: {UI_FONT_STACK}; font-size: 14px; font-weight: 500; min-height: 29px; padding: 0px 8px;
+}}
+QMenuBar::item {{ padding: 4px 10px; border-radius: 5px; background: transparent; }}
 QToolBar#mainToolbar {{ padding: 0px 16px; spacing: 8px; min-height: 67px; border-bottom: 1px solid {t.stroke}; }}
 QToolBar#mainToolbar[compactBar=true] {{ min-height: 54px; padding: 0px 12px; spacing: 6px; }}
 QStatusBar#mainStatusBar {{ min-height: 31px; border-top: 1px solid {t.stroke}; color: {t.mute}; font-size: 12px; }}
@@ -1968,10 +2075,10 @@ QPushButton#addLayerButton {{
     font-size: 14px; font-weight: 600; min-height: 34px; max-height: 34px; padding: 0px 16px;
 }}
 QPushButton#addLayerButton:hover:enabled {{ border: 1px solid {t.accent}; }}
-QLabel[structureColHeader="true"] {{ font-size: 13px; font-weight: 500; color: {t.mute}; }}
-QLabel[structureColValue="true"] {{ font-size: 14px; color: {t.body}; }}
-QLabel#structureLayerName {{ font-size: 15px; font-weight: 600; color: {t.ink}; }}
-QLabel#structureLayerDetail {{ font-size: 13px; color: {t.icongray}; }}
+QLabel[structureColHeader="true"] {{ font-family: {UI_FONT_STACK}; font-size: 13px; font-weight: 500; color: {t.mute}; }}
+QLabel#structureLayerReading, QLabel[structureColValue="true"] {{ font-family: {MONO_FONT_STACK}; font-size: 14px; color: {t.body}; }}
+QLabel#structureLayerName {{ font-family: {UI_FONT_STACK}; font-size: 15px; font-weight: 600; color: {t.ink}; }}
+QLabel#structureLayerDetail {{ font-family: {UI_FONT_STACK}; font-size: 13px; color: {t.icongray}; }}
 QTreeWidget#structureTree {{ border: none; background: transparent; outline: none; }}
 QTreeWidget#structureTree::item {{ border: none; padding: 0px; background: transparent; }}
 QLabel#studioLayerInspectorHeading {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
@@ -1989,8 +2096,9 @@ QLabel[studioLayerFieldLabel="true"], QLabel[studioLayerSwitchLabel="true"] {{
     font-size: 14px; font-weight: 500; color: {t.body};
 }}
 QFrame#selectedLayerMaterialField, QFrame[studioMetricInputBox="true"] {{
-    background: {t.base}; border: 1px solid {t.edge}; border-radius: 7px;
+    background: {t.base}; border: 1px solid {t.edge}; border-radius: 7px; min-height: 36px;
 }}
+QLineEdit#selectedLayerFormulaInput {{ min-height: 24px; font-size: 14px; color: {t.ink}; }}
 QFrame[studioMetricInputBox="true"] QDoubleSpinBox {{
     border: none; background: transparent; padding: 0px; font-size: 14px; font-weight: 500; color: {t.ink};
 }}
@@ -2013,7 +2121,7 @@ QLabel#studioProgressStatusPill {{
     border-radius: 11px; padding: 0px 14px; font-size: 12px; font-weight: 600;
     background: {t.tint}; color: {t.accent};
 }}
-QLabel#studioProgressStatusPill[pillState="warn"] {{ background: {_tinted(t.orange, 30)}; color: {t.orange}; }}
+QLabel#studioProgressStatusPill[pillState="warn"] {{ background: {_tinted(t.orange, 0.12)}; color: {t.orange}; }}
 QLabel#studioProgressStatusPill[pillState="done"] {{ background: {t.green_bg}; color: {t.green}; }}
 QLabel#studioProgressStatusPill[pillState="idle"] {{ background: {t.soft}; color: {t.mute}; }}
 QLabel#studioProgressDatasetMeta {{ font-size: 14px; font-weight: 500; color: {t.mute}; }}
@@ -2044,7 +2152,7 @@ QPushButton#studioStopKeepButton {{
     background: transparent; color: {t.danger}; border: 1px solid {t.danger}; border-radius: 8px;
     font-size: 15px; font-weight: 550; min-height: 41px;
 }}
-QPushButton#studioStopKeepButton:hover:enabled {{ background: {_tinted(t.danger, 22)}; }}
+QPushButton#studioStopKeepButton:hover:enabled {{ background: {_tinted(t.danger, 0.09)}; }}
 QPushButton#studioStopKeepButton:disabled {{
     background: transparent; color: {t.subtle}; border-color: {t.stroke};
 }}
@@ -2068,9 +2176,9 @@ QFrame#studioVerdictCallout {{
     background: {t.soft}; border: none; border-radius: 10px;
 }}
 QFrame#studioVerdictCallout[verdictTone="green"] {{ background: {t.green_bg}; }}
-QFrame#studioVerdictCallout[verdictTone="blue"] {{ background: {_tinted(t.blue, 24)}; }}
-QFrame#studioVerdictCallout[verdictTone="orange"] {{ background: {_tinted(t.orange, 26)}; }}
-QFrame#studioVerdictCallout[verdictTone="danger"] {{ background: {_tinted(t.danger, 24)}; }}
+QFrame#studioVerdictCallout[verdictTone="blue"] {{ background: {_tinted(t.blue, 0.095)}; }}
+QFrame#studioVerdictCallout[verdictTone="orange"] {{ background: {_tinted(t.orange, 0.10)}; }}
+QFrame#studioVerdictCallout[verdictTone="danger"] {{ background: {_tinted(t.danger, 0.095)}; }}
 QLabel#studioVerdictHeading {{ font-size: 21px; font-weight: 650; color: {t.mute}; background: transparent; }}
 QLabel#studioVerdictHeading[verdictTone="green"] {{ color: {t.green}; }}
 QLabel#studioVerdictHeading[verdictTone="blue"] {{ color: {t.blue}; }}
@@ -2114,19 +2222,19 @@ QFrame#studioSample[compactSample="true"] {{ border-bottom: none; }}
 QFrame#studioInspectorDivider, QFrame#studioMetricSep {{ background: {t.stroke}; border: none; }}
 QFrame#studioRangeDash {{ background: {t.subtle}; border: none; }}
 QFrame#studioConditions {{ border-top: 1px solid {t.stroke}; background: {t.base}; }}
-QLabel#studioConditionTitle {{ font-size: 14px; color: {t.mute}; font-weight: 600; }}
-QLabel#studioConditionKey {{ font-size: 14px; color: {t.mute}; font-weight: 400; }}
-QLabel[conditionValue=true] {{ font-size: 14px; color: {t.body}; font-weight: 500; }}
+QLabel#studioConditionTitle {{ font-family: {UI_FONT_STACK}; font-size: 14px; color: {t.mute}; font-weight: 500; }}
+QLabel#studioConditionKey {{ font-family: {UI_FONT_STACK}; font-size: 14px; color: {t.mute}; font-weight: 400; }}
+QLabel[conditionValue=true] {{ font-family: {UI_FONT_STACK}; font-size: 14px; color: {t.body}; font-weight: 500; }}
 QFrame#studioSample QLabel[metric=true] {{ color: {t.ink}; font-size: 13px; padding: 2px 0px; }}
-QLabel#studioSampleTitle {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
-QLabel#studioInspectorSectionTitle {{ font-size: 17px; font-weight: 600; color: {t.ink}; }}
-QLabel#studioStatusSectionTitle {{ font-size: 16px; font-weight: 600; color: {t.ink}; }}
-QLabel#studioSampleName {{ font-size: 15px; color: {t.body}; font-weight: 500; }}
+QLabel#studioSampleTitle, QLabel#studioSampleSectionTitle {{ font-family: {UI_FONT_STACK}; font-size: 18px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioInspectorSectionTitle {{ font-family: {UI_FONT_STACK}; font-size: 17px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioStatusSectionTitle {{ font-family: {UI_FONT_STACK}; font-size: 16px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioSampleName {{ font-family: {UI_FONT_STACK}; font-size: 15px; color: {t.body}; font-weight: 500; }}
 QLabel#studioRepeatPill {{
     background: {t.tint}; color: {t.accent}; border-radius: 11px; padding: 0px 12px; font-size: 12px; font-weight: 600;
 }}
-QLabel#studioFieldLabel, QLabel#studioStatusKey {{ font-size: 14px; color: {t.body}; font-weight: 500; }}
-QLabel#studioExpertLabel {{ font-size: 14px; color: {t.body}; font-weight: 600; }}
+QLabel#studioFieldLabel, QLabel#studioStatusKey {{ font-family: {UI_FONT_STACK}; font-size: 14px; color: {t.body}; font-weight: 500; }}
+QLabel#studioExpertLabel {{ font-family: {UI_FONT_STACK}; font-size: 14px; color: {t.body}; font-weight: 500; }}
 QLabel#studioExpertHint {{ font-size: 13px; color: {t.mute}; }}
 QLabel#studioFreeCount {{ font-family: {MONO_FONT_STACK}; font-size: 15px; font-weight: 600; color: {t.ink}; }}
 QLabel#studioSharedStatus {{ font-size: 14px; color: {t.mute}; }}
@@ -2142,13 +2250,17 @@ QToolButton#studioModelMoreButton {{ border: none; background: transparent; bord
 QToolButton#studioModelMoreButton:hover {{ background: {t.soft}; }}
 QToolButton#studioModelMoreButton::menu-indicator {{ image: none; width: 0px; }}
 QPushButton#studioEvidence {{
-    background: {t.tint}; color: {t.accent}; border: 1px solid transparent; border-radius: 8px; font-weight: 600; min-height: 38px;
+    background: {t.tint}; color: {t.accent}; border: 1px solid transparent; border-radius: 8px;
+    font-family: {UI_FONT_STACK}; font-size: 14px; font-weight: 600; min-height: 38px;
 }}
 QPushButton#studioEvidence:hover:enabled {{ border: 1px solid {t.accent}; }}
-QPushButton#editStudioStructure {{
-    background: {t.base}; color: {t.body}; border: 1px solid {t.edge}; border-radius: 8px; font-weight: 500; min-height: 38px;
+QPushButton#editStudioStructure, QPushButton#studioViewProfileButton {{
+    background: {t.base}; color: {t.body}; border: 1px solid {t.edge}; border-radius: 8px;
+    font-family: {UI_FONT_STACK}; font-size: 14px; font-weight: 500; min-height: 38px;
 }}
-QPushButton#editStudioStructure:hover:enabled {{ background: {t.tint}; color: {t.accent}; border-color: {t.accent}; }}
+QPushButton#editStudioStructure:hover:enabled, QPushButton#studioViewProfileButton:hover:enabled {{
+    background: {t.tint}; color: {t.accent}; border-color: {t.accent};
+}}
 QWidget[studioSegment="true"] {{
     background: {t.soft}; border: 1px solid {t.stroke}; border-radius: 7px; padding: 2px;
 }}
@@ -2162,8 +2274,9 @@ QWidget[studioSegment="true"] QToolButton:checked {{
 }}
 QMenu {{
     background: {t.base}; color: {t.ink}; padding: 6px; border: 1px solid {t.stroke}; border-radius: 10px;
+    font-family: {UI_FONT_STACK}; font-size: 14px;
 }}
-QMenu::item {{ padding: 7px 18px; border-radius: 6px; font-size: 13px; }}
+QMenu::item {{ padding: 7px 18px; border-radius: 6px; font-family: {UI_FONT_STACK}; font-size: 14px; }}
 QMenu::item:selected, QMenuBar::item:selected {{ background-color: {t.tint}; color: {t.accent}; }}
 QMenu::item:disabled {{ color: {t.subtle}; }}
 QMenu::separator {{ height: 1px; margin: 5px 4px; background: {t.stroke}; }}
@@ -2171,7 +2284,7 @@ QToolTip {{
     background: {t.base}; color: {t.ink}; border: 1px solid {t.edge}; border-radius: 7px; padding: 6px 10px; font-size: 12px;
 }}
 QHeaderView::section {{
-    background-color: {t.soft}; color: {t.mute}; padding: 6px 8px; font-size: 12px; font-weight: 600;
+    background-color: {t.soft}; color: {t.mute}; padding: 6px 8px; font-family: {UI_FONT_STACK}; font-size: 13px; font-weight: 500;
     border: none; border-bottom: 1px solid {t.stroke};
 }}
 QTableView {{ gridline-color: {t.stroke}; selection-color: {t.ink}; selection-background-color: {t.tint}; }}
@@ -2233,13 +2346,13 @@ QTableWidget#parameterTable[compactTable="true"] {{
 }}
 QToolBar#mainToolbar QPushButton[commandBar=true]:hover:enabled {{ background: {t.tint}; color: {t.accent}; }}
 QToolButton#startFitToolButton, QToolButton#runMcmcToolButton, QToolButton#toolbarPauseButton {{
-    min-width: 146px; min-height: 36px; max-height: 36px; border-radius: 8px; font-size: 15px; font-weight: 600; padding: 0px 14px;
+    min-width: 152px; min-height: 38px; max-height: 38px; border-radius: 8px; font-size: 15px; font-weight: 600; padding: 0px 16px;
 }}
 QToolButton#toolbarStopButton, QToolButton[silentToolbarAlias="true"], QToolButton[silentToolbarAlias=true] {{
     min-width: 0px; max-width: 2px; min-height: 0px; max-height: 2px; border: none; background: transparent; color: transparent; padding: 0px; margin: 0px;
 }}
 QPushButton#exportResultsButton, QPushButton#runningExportButton {{
-    min-width: 80px; min-height: 36px; max-height: 36px; background: {t.base}; color: {t.body};
+    min-width: 90px; min-height: 38px; max-height: 38px; background: {t.base}; color: {t.body};
     border: 1px solid {t.edge}; border-radius: 8px; font-size: 14px; font-weight: 500; padding: 0px 14px;
 }}
 QPushButton#runningExportButton:disabled {{
@@ -2264,7 +2377,7 @@ QToolButton#importFolderQuickButton {{
 }}
 QToolButton#importFolderQuickButton:hover:enabled {{ background: {t.soft}; }}
 QFrame#pipelineSectionDivider {{ background: {t.stroke}; border: none; }}
-QLabel#pipelineNavHeader {{ font-size: 14px; font-weight: 600; color: {t.mute}; }}
+QLabel#pipelineNavHeader {{ font-family: {UI_FONT_STACK}; font-size: 14px; font-weight: 500; color: {t.mute}; }}
 QPushButton#studioRailGuideButton {{
     background: {t.soft}; border: 1px solid transparent; border-radius: 8px; padding: 0px; min-height: 43px;
 }}
@@ -2289,7 +2402,7 @@ QTabWidget#parameterTabs QTabBar::tab:selected {{
     background: {t.base}; color: {t.accent}; border-color: {t.accent}; font-weight: 600;
 }}
 QTableView#measurementPoints, QTableWidget#parameterTable, QTreeWidget#sharingTree, QTreeWidget#constraintTree {{
-    border: none; font-size: 13px; outline: none; background: {t.base}; color: {t.ink};
+    border: none; font-family: {UI_FONT_STACK}; font-size: 14px; outline: none; background: {t.base}; color: {t.ink};
 }}
 QFrame#measurementTableWrap, QFrame#sharingTableWrap, QFrame#constraintTableWrap {{
     background: {t.base}; border: 1px solid {t.stroke}; border-radius: 8px;
@@ -2369,12 +2482,12 @@ QLabel#studioCorrelationPairValue {{
     color: {t.warn}; background: transparent;
 }}
 QLabel#dialogHeader, QLabel#importDialogHeading, QLabel#exportDialogHeading {{
-    font-size: 20px; font-weight: 600; color: {t.ink}; padding: 0px;
+    font-family: {UI_FONT_STACK}; font-size: 21px; font-weight: 600; color: {t.ink}; padding: 0px;
 }}
-QLabel#dialogDescription {{ color: {t.mute}; font-size: 13px; padding: 0px; }}
+QLabel#dialogDescription {{ font-family: {UI_FONT_STACK}; color: {t.mute}; font-size: 14px; font-weight: 400; padding: 0px; }}
 QLabel#studioDialogBadge {{ background: {t.tint}; border-radius: 11px; }}
 QFrame#studioDialogHeaderDivider {{ background: {t.stroke}; border: none; }}
-QLabel[studioDialogFieldLabel="true"] {{ font-size: 13px; font-weight: 600; color: {t.body}; }}
+QLabel[studioDialogFieldLabel="true"] {{ font-family: {UI_FONT_STACK}; font-size: 14px; font-weight: 500; color: {t.body}; }}
 QFrame[studioBanner="info"] {{
     background: {t.tint}; border: 1px solid {_tinted(t.accent, 0.18)}; border-radius: 8px;
 }}
@@ -2387,17 +2500,17 @@ QFrame[studioBanner="warning"] {{
 QFrame[studioBanner="error"] {{
     background: {_tinted(t.danger, 0.10)}; border: 1px solid {_tinted(t.danger, 0.28)}; border-radius: 8px;
 }}
-QLabel[studioBannerText="info"], QLabel[studioBannerText="ok"] {{ color: {t.body}; font-size: 13px; font-weight: 500; background: transparent; }}
-QLabel[studioBannerText="warning"] {{ color: {t.warn}; font-size: 13px; font-weight: 500; background: transparent; }}
-QLabel[studioBannerText="error"] {{ color: {t.danger}; font-size: 13px; font-weight: 500; background: transparent; }}
+QLabel[studioBannerText="info"], QLabel[studioBannerText="ok"] {{ font-family: {UI_FONT_STACK}; color: {t.body}; font-size: 14px; font-weight: 500; background: transparent; }}
+QLabel[studioBannerText="warning"] {{ font-family: {UI_FONT_STACK}; color: {t.warn}; font-size: 14px; font-weight: 500; background: transparent; }}
+QLabel[studioBannerText="error"] {{ font-family: {UI_FONT_STACK}; color: {t.danger}; font-size: 14px; font-weight: 500; background: transparent; }}
 QFrame#exportManifestCard {{ background: #102638; border: 1px solid #1E3A52; border-radius: 10px; }}
 QLabel#exportManifestLineNumbers {{
     background: transparent; color: #94ADBF; border: none; padding: 14px 4px 14px 14px;
-    font-family: "Menlo", "Consolas", monospace; font-size: 13px;
+    font-family: {MONO_FONT_STACK}; font-size: 13px;
 }}
 QLabel#exportManifestPreview {{
     background: transparent; color: #A8DDFF; border: none; padding: 14px 16px 14px 10px;
-    font-family: "Menlo", "Consolas", monospace; font-size: 13px;
+    font-family: {MONO_FONT_STACK}; font-size: 13px;
 }}
 QFrame[substrateStackCard="true"] {{
     background: {t.soft}; border: 1px solid {t.stroke}; border-radius: 8px;
@@ -2429,8 +2542,11 @@ QFrame#studioModalSurface, QScrollArea#studioReceiptScroll, QScrollArea#studioRe
 QFrame#studioEvidenceTableWrap, QFrame#studioRawPreviewWrap, QFrame#importPreviewWrap {{
     background: {t.base}; border: 1px solid {t.stroke}; border-radius: 8px;
 }}
-QTableWidget#studioEvidenceSummaryTable, QTableWidget#studioMappingSampleTable, QTableWidget#importPreviewTable {{
-    border: none; background: {t.base}; outline: none; font-size: 13px;
+QTableWidget#studioEvidenceSummaryTable, QTableWidget#studioMappingSampleTable {{
+    border: none; background: {t.base}; outline: none; font-family: {UI_FONT_STACK}; font-size: 14px;
+}}
+QTableWidget#importPreviewTable {{
+    border: none; background: {t.base}; outline: none; font-family: {UI_FONT_STACK}; font-size: 13px;
 }}
 QTreeWidget#sharingDatasetList, QTreeWidget#constraintExpressionTree {{
     border: none; background: {t.base}; outline: none; font-size: 14px;
@@ -2448,7 +2564,7 @@ QLabel#studioMutedCountPill {{
 QLabel#studioReceiptFolderText {{ color: {t.accent}; background: transparent; font-size: 16px; font-weight: 600; }}
 QLabel#studioReceiptFileName {{
     color: {t.body}; background: transparent;
-    font-family: "Menlo", "Consolas", monospace; font-size: 14px;
+    font-family: {MONO_FONT_STACK}; font-size: 14px;
 }}
 QLabel#aboutBrandHeading {{ color: {t.ink}; background: transparent; font-size: 28px; font-weight: 700; }}
 QLabel#aboutBodyParagraph {{ color: {t.body}; background: transparent; font-size: 15px; }}

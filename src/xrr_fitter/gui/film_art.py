@@ -283,9 +283,7 @@ class FilmIllustration(QWidget):
 
     def _draw_hero_text(self, painter: QPainter, rect: QRectF) -> None:
         left = rect.width() * 0.10
-        title_font = QFont("Avenir Next")
-        title_font.setPixelSize(max(28, round(rect.height() * 0.067)))
-        title_font.setWeight(QFont.Weight.DemiBold)
+        title_font = theme.brand_font(max(28, round(rect.height() * 0.067)), QFont.Weight.DemiBold)
         painter.setFont(title_font)
         painter.setPen(QColor("#FFFFFF"))
         painter.drawText(QPointF(left, rect.height() * 0.173), "XRR Fitter")
@@ -297,9 +295,7 @@ class FilmIllustration(QWidget):
         painter.setPen(QColor("#B2D9DF"))
         painter.drawText(QPointF(left + 3.0, rect.height() * 0.238), "X 射线反射率分析")
 
-        foot_font = QFont("Avenir Next")
-        foot_font.setPixelSize(12)
-        foot_font.setWeight(QFont.Weight.Medium)
+        foot_font = theme.brand_font(12, QFont.Weight.Medium)
         foot_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.0)
         painter.setFont(foot_font)
         painter.setPen(QColor("#A2C8D4"))

@@ -25,9 +25,7 @@ INCLUDED_ROLE = Qt.ItemDataRole.UserRole + 10
 
 
 def _mono_font() -> QFont:
-    mono = QFont("Menlo")
-    mono.setPixelSize(13)
-    return mono
+    return theme.mono_font(14)
 
 
 def _status_text(included: bool, angle: float, fit_range: tuple[float, float] | None) -> str:

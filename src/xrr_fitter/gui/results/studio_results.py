@@ -53,11 +53,7 @@ VERDICT_STYLES: dict[str, tuple[str, str]] = {
 
 def _mono_font(px: int, weight: QFont.Weight = QFont.Weight.Medium) -> QFont:
     """Return a tabular monospace font for numeric readings and ΔJ values."""
-    font = QFont("Menlo")
-    font.setStyleHint(QFont.StyleHint.Monospace)
-    font.setPixelSize(px)
-    font.setWeight(weight)
-    return font
+    return theme.mono_font(px, weight)
 
 
 def _residual_rms_and_count(weighted_residuals: object | None) -> tuple[float | None, int]:

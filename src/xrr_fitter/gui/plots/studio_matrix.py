@@ -265,9 +265,7 @@ class StudioCorrelationMatrixWidget(QWidget):
         dark: bool,
     ) -> None:
         assert self._matrix is not None
-        mono = QFont("Menlo")
-        mono.setPixelSize(13 if step >= 46.0 else 11)
-        mono.setWeight(QFont.Weight.DemiBold)
+        mono = theme.mono_font(13 if step >= 46.0 else 11, QFont.Weight.DemiBold)
         painter.setFont(mono)
         cell_sz = max(4.0, step - gap)
         count = len(self._labels)
@@ -303,8 +301,7 @@ class StudioCorrelationMatrixWidget(QWidget):
         painter.setBrush(grad)
         painter.drawRoundedRect(bar_rect, 4.5, 4.5)
 
-        mono = QFont("Menlo")
-        mono.setPixelSize(12)
+        mono = theme.mono_font(12)
         painter.setFont(mono)
         painter.setPen(QColor(tokens.mute))
         for frac, label in ((0.0, "+1.0"), (0.25, "+0.5"), (0.5, "0"), (0.75, "−0.5"), (1.0, "−1.0")):

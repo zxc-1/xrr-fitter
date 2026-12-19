@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -629,11 +629,39 @@ class StudioIconEngine(QIconEngine):
         painter.drawPixmap(rect.topLeft(), pixmap)
 
     def clone(self) -> StudioIconEngine:
-        return StudioIconEngine(self._name, self._role, self._size)
+        cloned = StudioIconEngine(self._name, self._role, self._size)
+        CLONED_ICON_ENGINES.append(cloned)
+        return cloned
+
+
+STUDIO_ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
+CLONED_ICON_ENGINES: list[StudioIconEngine] = []
+ICON_CLEANUP_APPS: set[int] = set()
+
+
+def _clear_icon_caches() -> None:
+    STUDIO_ICON_CACHE.clear()
+    CLONED_ICON_ENGINES.clear()
+
+
+def _register_icon_cleanup() -> None:
+    app = QCoreApplication.instance()
+    if app is None:
+        return
+    app_id = id(app)
+    if app_id in ICON_CLEANUP_APPS:
+        return
+    ICON_CLEANUP_APPS.add(app_id)
+    app.aboutToQuit.connect(_clear_icon_caches)
 
 
 def studio_icon(name: str, *, role: str = "icongray", size: int = 20) -> QIcon:
     """Return a theme-reactive vector QIcon for `name` using a semantic token `role`."""
     if name not in STUDIO_ICON_PAINTERS:
         raise KeyError(f"unknown studio icon: {name!r}")
-    return QIcon(StudioIconEngine(name, role, size))
+    _register_icon_cleanup()
+    key = (name, role, size)
+    cached = STUDIO_ICON_CACHE.get(key)
+    if cached is None:
+        cached = STUDIO_ICON_CACHE[key] = QIcon(StudioIconEngine(name, role, size))
+    return QIcon(cached)

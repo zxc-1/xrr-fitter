@@ -18,7 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QSplashScreen
 
-from xrr_fitter.gui.theme import FONT_PX_MD, apply_theme, light_palette
+from xrr_fitter.gui.theme import FONT_PX_MD, apply_theme, light_palette, ui_font
 
 LOG = logging.getLogger(__name__)
 
@@ -169,6 +169,7 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
     # 个白，机架那一层于是一个像素也画不出来。复用已有应用时不动它的板——那多半是深色外观，
     # 或者是测试自己摆好的。
     application.setPalette(light_palette())
+    application.setFont(ui_font(14))
     apply_theme(application)
     application.setWindowIcon(_build_app_icon())
     return application

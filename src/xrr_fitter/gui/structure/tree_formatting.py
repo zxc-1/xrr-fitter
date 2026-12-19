@@ -132,8 +132,8 @@ def install_studio_structure_card(editor: QWidget, stack_body: QVBoxLayout) -> Q
 
     film = FilmIllustration(mode="structure")
     film.setMinimumWidth(196)
-    film.setMaximumWidth(308)
-    film.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+    film.setMaximumWidth(320)
+    film.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
     film.setMinimumHeight(290)
 
     right_col = QVBoxLayout()

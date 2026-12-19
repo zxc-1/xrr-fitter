@@ -279,10 +279,11 @@ def crosshair_card_html(
     mod_val: float | None,
 ) -> str:
     """Render the inner table HTML for `CrosshairCardItem`."""
+    mono_css = "Menlo,'Cascadia Mono',Consolas,'DejaVu Sans Mono',monospace"
     obs_row = (
         f'<tr><td style="padding:3px 16px 2px 0; color:{tokens.mute};">'
         f'<span style="color:{tokens.blue};">●</span> 观测</td>'
-        f'<td style="text-align:right; font-family:Menlo,Consolas,monospace; color:{tokens.body};">'
+        f'<td style="text-align:right; font-family:{mono_css}; color:{tokens.body};">'
         f"{obs_val:.4e}</td></tr>"
         if obs_val is not None
         else ""
@@ -290,7 +291,7 @@ def crosshair_card_html(
     mod_row = (
         f'<tr><td style="padding:2px 16px 0 0; color:{tokens.mute};">'
         f'<span style="color:{tokens.orange};">●</span> 模型</td>'
-        f'<td style="text-align:right; font-family:Menlo,Consolas,monospace; color:{tokens.body};">'
+        f'<td style="text-align:right; font-family:{mono_css}; color:{tokens.body};">'
         f"{mod_val:.4e}</td></tr>"
         if mod_val is not None
         else ""
@@ -299,7 +300,7 @@ def crosshair_card_html(
         f'<div style="padding:6px 10px; font-size:12px;">'
         f'<table cellspacing="0" cellpadding="0">'
         f'<tr><td style="padding:0 16px 4px 0; color:{tokens.mute}; font-weight:600;">2θ</td>'
-        f'<td style="text-align:right; padding-bottom:4px; font-family:Menlo,Consolas,monospace;'
+        f'<td style="text-align:right; padding-bottom:4px; font-family:{mono_css};'
         f' font-weight:600; color:{tokens.ink};">{x_val:.4f}°</td></tr>'
         f'<tr><td colspan="2" style="border-top:1px solid {tokens.stroke}; padding-top:4px;"></td></tr>'
         f"{obs_row}{mod_row}</table></div>"

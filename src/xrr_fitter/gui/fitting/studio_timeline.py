@@ -53,11 +53,7 @@ TIMELINE_STAGE_ORDER: tuple[str, ...] = (
 
 def _mono_font(px: int, weight: QFont.Weight = QFont.Weight.Medium) -> QFont:
     """Construct a tabular monospace font for numeric KPIs and stage timers."""
-    font = QFont("Menlo")
-    font.setStyleHint(QFont.StyleHint.Monospace)
-    font.setPixelSize(px)
-    font.setWeight(weight)
-    return font
+    return theme.mono_font(px, weight)
 
 
 class StudioProgressHero(QWidget):

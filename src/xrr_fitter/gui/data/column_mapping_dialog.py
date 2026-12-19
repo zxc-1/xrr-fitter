@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -135,8 +135,7 @@ class ColumnMappingDialog(QDialog):
                 int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
                 Qt.ItemDataRole.TextAlignmentRole,
             )
-        mono = QFont("Menlo")
-        mono.setPixelSize(13)
+        mono = theme.mono_font(14)
         samples = (
             ("1", "0.08000", "0.888104", "0.00910", "0.01500"),
             ("2", "0.08663", "0.885925", "0.00910", "0.01500"),

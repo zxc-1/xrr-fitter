@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -166,9 +166,7 @@ class LayerRow(QWidget):
         title_row.addWidget(self._sub_label, 1)
         layout.addLayout(title_row, 1)
 
-        mono = QFont("Menlo")
-        mono.setStyleHint(QFont.StyleHint.Monospace)
-        mono.setPixelSize(13)
+        mono = theme.mono_font(14)
         self._col_labels: list[QLabel] = []
         for idx, text in enumerate(columns):
             lbl = QLabel(text, self)
