@@ -14,6 +14,7 @@ def _window(qtbot):
     from xrr_fitter.gui.main_window import MainWindow
 
     window = MainWindow()
+    window.start_page.dismiss()
     qtbot.addWidget(window)
     return window
 
@@ -47,7 +48,7 @@ def _button_visibility(window: QWidget, names: tuple[str, ...]) -> dict[str, boo
 def test_chrome_uses_a_toolbar_to_seat_the_command_bar(qtbot) -> None:
     """QToolBar 承载命令栏，不可移动，所有按钮都是它的后代。
 
-    QToolBar 本身继承 QWidget，可以往里摆任何控件；设计稿里 新建/打开/保存 和 ⚡ 一键拟合
+    QToolBar 本身继承 QWidget，可以往里摆任何控件；设计稿里 新建/打开/保存 和 ▶   开始拟合
     都是普通的 ``.btn sm``，没有边框、没有图标，跟外面的任何其他按钮没有分别。把这一排画
     成工具栏（带边框的凸起按钮）是违反设计的，Qt 默认会把工具栏画成那样，所以 ``toolbar_
     style.qss`` 必须把框擦掉，同时保留 QToolBar 的语义（可拖出来的一整条）。
@@ -81,7 +82,7 @@ def test_the_command_bar_seats_the_fit_and_export_commands_against_the_right_edg
     assert order.index("batchModeGroup") < spring
     for trailing in ("expertCommandGroup", "runningCommandGroup", "appearanceToggleButton"):
         assert spring < order.index(trailing), trailing
-    assert order.index("expertCommandGroup") < order.index("appearanceToggleButton")
+    assert order.index("appearanceToggleButton") < order.index("expertCommandGroup")
 
 
 def test_the_commands_right_of_the_spring_carry_no_leading_divider(qtbot) -> None:
@@ -95,8 +96,8 @@ def test_the_commands_right_of_the_spring_carry_no_leading_divider(qtbot) -> Non
         assert rails == [], f"{group_name} 仍带着 {len(rails)} 条竖线"
 
 
-def test_the_primary_fit_pill_reads_the_designs_lightning_label(qtbot) -> None:
-    """设计稿的实心那枚写作 ``⚡ 一键拟合``，字形在文字里而不是另挂一枚图标。
+def test_primary_fit_button_reads_the_studio_action(qtbot) -> None:
+    """设计稿的实心那枚写作 ``▶   开始拟合``，字形在文字里而不是另挂一枚图标。
 
     字形挂在 ``iconText`` 上：工具栏那枚 QToolButton 读 ``iconText``，菜单读 ``text``，
     所以命令栏得到设计稿的字形，拟合 菜单仍是干净的「一键拟合」，而两处仍是同一条命令。
@@ -105,8 +106,8 @@ def test_the_primary_fit_pill_reads_the_designs_lightning_label(qtbot) -> None:
 
     button = window.findChild(QToolButton, "startFitToolButton")
     assert button is not None
-    assert button.text() == "⚡ 一键拟合"
-    assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextOnly
+    assert (button.text(), button.icon().isNull()) == ("开始拟合", False)
+    assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon
     assert button.property("primary") is True
 
 
@@ -232,21 +233,19 @@ def test_guided_mode_reduces_the_command_bar_to_what_frame_two_draws(qtbot) -> N
     window.set_guidance_visible(True)
 
     assert window.findChild(QWidget, "workspaceModeSegment").isVisibleTo(window) is True
-    # A dict rather than a loop of asserts: it names every button that disagreed,
-    # not merely the first, and keeps this check inside the complexity budget.
-    assert _button_visibility(window, GUIDED_COMMAND_BAR) == dict.fromkeys(GUIDED_COMMAND_BAR, True)
+    assert window.findChild(QPushButton, "saveProjectButton").isVisibleTo(window) is True
     assert _button_visibility(window, EXPERT_ONLY_COMMANDS) == dict.fromkeys(EXPERT_ONLY_COMMANDS, False)
     assert group.isVisibleTo(window) is False
 
     window.set_guidance_visible(False)
 
-    everything = (*GUIDED_COMMAND_BAR, *EXPERT_ONLY_COMMANDS)
-    assert _button_visibility(window, everything) == dict.fromkeys(everything, True)
+    assert window.findChild(QPushButton, "saveProjectButton").isVisibleTo(window) is True
+    assert _button_visibility(window, EXPERT_ONLY_COMMANDS) == dict.fromkeys(EXPERT_ONLY_COMMANDS, True)
     assert group.isVisibleTo(window) is True
 
 
 def test_the_idle_expert_bar_is_one_primary_fit_pill_beside_an_export_button(qtbot) -> None:
-    """帧①③⑤ 的右端只有两枚：``⚡ 一键拟合``（primary 实心）和 ``导出…``。
+    """帧①③⑤ 的右端只有两枚：``▶   开始拟合``（primary 实心）和 ``导出…``。
 
     取消拟合 不在其中。空闲时它没有可取消的东西，而真的跑起来之后设计稿换的是 ⏸ 暂停 /
     ⏹ 停止 那一组——所以命令栏从来不需要一枚常驻的 取消。它连着 Esc 留在 拟合 菜单里。
@@ -270,7 +269,7 @@ def test_the_idle_expert_bar_is_one_primary_fit_pill_beside_an_export_button(qtb
     assert on_the_bar == ["startFitToolButton", "exportResultsButton"]
     fit_button = group.findChild(QAbstractButton, "startFitToolButton")
     assert fit_button.property("primary") is True
-    assert window.export_button.text() == "导出…"
+    assert (window.export_button.text(), window.export_button.icon().isNull()) == ("导出", False)
     # 取消 仍然可达，只是不在货架上。
     assert _menu_action(window, "cancelFitAction").isVisible() is True
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 from functools import partial
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
 
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
@@ -93,7 +93,8 @@ OXIDE_TRAIT = "含表面氧化"
 # 列表之间的间隔。设计稿在这一处写的是行内的 6px，不是 ``--sm``，所以照抄它而不是就近取整
 # 到 8——两句抬头之间那点差别正是左栏「一段结束了」的读法。
 SECTION_GAP_PX = 6
-PIPELINE_HEADING_TEXT = "分析管线"
+PIPELINE_HEADING_TEXT = "分析流程"
+UNCERTAINTY_STEP_INDEX = 5
 
 
 def _active_dataset(project: api.XrrProject) -> api.DatasetProject | None:
@@ -277,6 +278,7 @@ class PipelineNav(QWidget):
     # 那三段。这个导航是仓库里唯一算过“furthest reached step”的地方，所以由它播报，而不是
     # 让画布和检视器各自再算一遍同一个判断。
     step_changed = Signal(int)
+    return_to_results_requested = Signal()
 
     def __init__(self, document=None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -288,6 +290,7 @@ class PipelineNav(QWidget):
         self.setAccessibleName("管线导航面板")
         self._document = document
         self._current_index = 0
+        self._uncertainty_view_active = False
         # 项目最远走到哪（``_determine_step``），以及读者手点停在哪。两件事分开存：走过的步
         # 还能回去看，所以「在看第几步」不等于「走到第几步」。手点的那个是 ``None`` 时就跟着
         # 项目走，这也是没人点过时的样子。
@@ -314,16 +317,19 @@ class PipelineNav(QWidget):
         # any gap here would break the line the six markers are meant to read as.
         layout.setSpacing(0)
 
-        # ``.nav-sec 分析管线``：抬头是这条管线的一部分，不是栏的一部分——它随着它命名的
-        # 那六行一起滚动、一起随步进重排，挂到栏上就会跟自己的列表脱开。
+        divider = QFrame(self)
+        divider.setObjectName("pipelineSectionDivider")
+        divider.setFixedHeight(1)
+        div_wrap = QVBoxLayout()
+        div_wrap.setContentsMargins(20, 4, 20, 4)
+        div_wrap.addWidget(divider)
+        layout.addLayout(div_wrap)
+
         self.section_heading = QLabel(PIPELINE_HEADING_TEXT, self)
         self.section_heading.setObjectName("pipelineNavHeader")
         theme.apply_section_heading(self.section_heading, tracking_px=theme.RAIL_SECTION_TRACKING_PX)
-        self.section_heading.setContentsMargins(theme.SPACE_MD, theme.SPACE_MD, theme.SPACE_MD, theme.SPACE_SM)
+        self.section_heading.setContentsMargins(22, 12, 20, 10)
         layout.addWidget(self.section_heading)
-        # ``.pipe`` 的上内边距：抬头与第一步之间的 8px。栏的上边距已经让给了抬头，所以这一段
-        # 单独加，否则第一步会贴着抬头。
-        layout.addSpacing(theme.SPACE_SM)
 
         self.step_labels: list[QLabel] = []
         self._dots: list[QLabel] = []
@@ -379,6 +385,21 @@ class PipelineNav(QWidget):
     def current_step_index(self) -> int:
         return self._current_index
 
+    def set_compact_mode(self, compact: bool) -> None:
+        """Collapse the section caption and switch rows to compact spacing on minimum shells."""
+        self.section_heading.setVisible(not compact)
+        for row in self._step_rows:
+            row.set_compact_mode(compact)
+        self.updateGeometry()
+
+    def set_uncertainty_view_active(self, active: bool) -> None:
+        """Visually highlight the Uncertainty row while viewing the uncertainty analysis workspace."""
+        flag = bool(active)
+        if flag == self._uncertainty_view_active:
+            return
+        self._uncertainty_view_active = flag
+        self._apply_index(self._current_index)
+
     def select_step(self, index: int) -> None:
         """停到走过的某一步上，比如从「参数」回到「结构」去再加一层。
 
@@ -390,6 +411,8 @@ class PipelineNav(QWidget):
         if self._running or not 0 <= index <= self._reached_index:
             return
         if index == self._current_index:
+            if self._uncertainty_view_active and index == RESULT_STEP_INDEX:
+                self.return_to_results_requested.emit()
             return
         self._selected_index = index
         self._refresh()
@@ -498,19 +521,20 @@ class PipelineNav(QWidget):
         走过的那几行同时开放点击。可点与否照 ``_reached_index`` 算，不是照 ``index``：从
         「参数」回到「结构」之后，「参数」那行仍然回得去。
         """
+        visual_index = 5 if (self._uncertainty_view_active and index == RESULT_STEP_INDEX) else index
         for i, marker in enumerate(self._dots):
-            if i < index:
-                state, glyph = "done", "✓"
-            elif i == index:
-                state, glyph = "current", str(i + 1)
+            if i < visual_index:
+                state = "done"
+            elif i == visual_index:
+                state = "current"
             else:
-                state, glyph = "pending", str(i + 1)
-            marker.setText(glyph)
+                state = "pending"
+            row = self._step_rows[i]
+            row.apply_visual_state(state)
+            marker.setText("✓" if state == "done" else str(i + 1))
             theme.set_step_state(marker, state)
             theme.set_step_state(self.step_labels[i], state)
-            self._step_rows[i].set_reachable(not self._running and i <= self._reached_index)
-        # 方法段只在「结果」这一步露面（设计稿帧⑤）。判据落在这里而不是 ``_apply_state``：可见性
-        # 是「在看第几步」的事，而这一步在 ``_refresh`` 里没有文档时也算得出来。
+            row.set_reachable(not self._running and i <= self._reached_index)
         self._methods.setVisible(index == RESULT_STEP_INDEX)
 
     def _apply_state(self, project: api.XrrProject) -> None:

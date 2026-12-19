@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
 
 import xrr_fitter.api as api
 from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.dialog_template import style_dialog_buttons
+from xrr_fitter.gui.sizing import CompactDoubleSpinBox
 from xrr_fitter.gui.structure.errors import is_formula_error, structure_error_text
 
 # 密度框空着时显示的字。``QDoubleSpinBox`` 只能把「没有数」画成顶在下限上的特殊文本。
@@ -22,10 +24,11 @@ DENSITY_BLANK_TEXT = "请填写"
 
 
 def number_editor(name: str, minimum: float, value: float = 0.0) -> QDoubleSpinBox:
-    editor = QDoubleSpinBox()
+    editor = CompactDoubleSpinBox()
     editor.setObjectName(name)
     editor.setDecimals(8)
     editor.setRange(minimum, 1_000_000.0)
+    editor.setMinimumHeight(34)
     editor.setValue(value)
     return editor
 
@@ -76,16 +79,17 @@ def dialog_buttons(name: str) -> QDialogButtonBox:
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     buttons.setObjectName(name)
     localize_standard_buttons(buttons, confirm="确定")
+    style_dialog_buttons(buttons)
     return buttons
 
 
 def show_rejection(dialog: QDialog, label: QLabel, error: BaseException, formula: QLineEdit | None = None) -> None:
-    """把拒绝写成中文留在对话框里；化学式错了就整段选中它。
-
-    对话框里没有「上一个有效值」可退：留住读者打的字，整段选中，重打一遍就是替换。
-    """
+    """把拒绝写成中文留在对话框里；化学式错了就整段选中它。"""
     label.setText(structure_error_text(error))
     label.show()
+    parent = label.parentWidget()
+    if parent is not None and parent.property("studioBanner"):
+        parent.show()
     if not dialog.isVisible():
         dialog.show()
     if formula is not None and is_formula_error(error):

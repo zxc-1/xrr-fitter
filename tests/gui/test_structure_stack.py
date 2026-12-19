@@ -234,8 +234,14 @@ def test_each_tree_row_carries_the_colour_of_its_own_band(qtbot, tmp_path) -> No
     for row in range(tree.topLevelItemCount()):
         item = tree.topLevelItem(row)
         index = item.data(0, Qt.ItemDataRole.UserRole)
-        expected = theme.DATA_NEUTRAL if index is None else bands[index]
-        assert _swatch_colour(tree, item) == QColor(expected).name(), f"row {row} swatch does not match its band"
+        component = None if index is None else panel.editor._structure.components[index]
+        if index is None:
+            expected = QColor(theme.DATA_NEUTRAL).name()
+        elif isinstance(component, api.PeriodicBlock):
+            expected = QColor(theme.LIGHT_TOKENS.accent).name()
+        else:
+            expected = QColor(bands[index]).name()
+        assert _swatch_colour(tree, item) == expected, f"row {row} swatch does not match its band"
 
 
 def test_the_bounding_media_do_not_spend_a_data_hue(qtbot, tmp_path) -> None:
@@ -267,4 +273,4 @@ def test_a_child_layer_of_a_periodic_block_is_not_given_its_own_colour(qtbot, tm
     block = tree.topLevelItem(1)
 
     assert block.childCount() == 2
-    assert [_swatch_colour(tree, block.child(row)) for row in range(2)] == [None, None]
+    assert [_swatch_colour(tree, block.child(row)) for row in range(2)] == ["#007b73", "#316ace"]

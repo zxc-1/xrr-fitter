@@ -76,6 +76,8 @@ def _set_mutating_routes_enabled(window: object, *, enabled: bool) -> None:
     _set_all_enabled(
         (
             window.structure_panel,
+            window.sample_card,
+            window.start_page,
             window.parameters_panel,
             window.parameter_disposition,
             window.selected_layer_panel,

@@ -58,6 +58,7 @@ def _painted_window(qtbot):
 
     window = _window(qtbot)
     palette = light_palette()
+    window.start_page.dismiss()
     window.setPalette(palette)
     window.setStyleSheet(build_stylesheet(palette))
     window.resize(1280, 760)
@@ -163,7 +164,7 @@ def test_the_seam_between_columns_is_one_pixel_of_border(qtbot) -> None:
     edge = window.canvas_column.geometry().left()
     seam = shot.at(edge - 1, y)
     wash = shot.at(edge + 2, y)
-    assert wash == window.palette().color(QPalette.ColorRole.Base), wash.name()
+    assert wash == window.palette().color(QPalette.ColorRole.Window), wash.name()
     assert seam.lightness() < wash.lightness(), f"缝 {seam.name()} 没有比画布底 {wash.name()} 暗"
 
 
@@ -188,8 +189,8 @@ def test_the_rail_wash_is_not_covered_by_its_own_scroll_surfaces(qtbot) -> None:
     spot = pipeline.mapTo(window, QPoint(pipeline.width() // 2, free_y))
     shown = painted_at(window, spot)
     palette = window.palette()
-    assert shown != palette.color(QPalette.ColorRole.Base), "机架仍被内容色盖着"
-    assert shown == palette.color(QPalette.ColorRole.AlternateBase), shown.name()
+    assert shown != palette.color(QPalette.ColorRole.Window), "侧栏被画布色盖住"
+    assert shown == palette.color(QPalette.ColorRole.Base), shown.name()
 
 
 def test_the_rail_has_no_divider_of_its_own(qtbot) -> None:
@@ -532,6 +533,7 @@ def test_the_summary_is_padded_and_ruled_off_like_the_design_footer(qtbot, tmp_p
     """
     window = _populated(qtbot, tmp_path, datasets=2, layers=0)
     palette = theme.light_palette()
+    window.start_page.dismiss()
     window.setPalette(palette)
     window.setStyleSheet(theme.build_stylesheet(palette))
     window.resize(1280, 760)

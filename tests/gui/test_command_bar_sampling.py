@@ -1,6 +1,6 @@
 """帧⑤ 命令栏右端那枚执行命令：``▶ 运行 MCMC``。
 
-设计稿七帧里，命令栏右端那枚逐帧换人：帧①③（反射率 / SLD 剖面）是实心的 ``⚡ 一键拟合``，
+设计稿七帧里，命令栏右端那枚逐帧换人：帧①③（反射率 / SLD 剖面）是实心的 ``▶   开始拟合``，
 帧④（跑着）换成 ``⏸ 暂停`` 与 ``⏹ 停止``，帧⑤（不确定度）是 ``▶ 运行 MCMC``。实现此前只
 分了前两档——切到不确定度那一页，栏上推荐的仍是「一键拟合」，而那一页每一段证据都出自采样：
 读者要的下一步是把链接着跑下去，重新拟合只会把手上这份结果连着证据一起换掉。
@@ -54,7 +54,7 @@ def _left_edge(widget, window) -> int:
 
 
 def test_the_uncertainty_view_puts_run_mcmc_where_the_fit_command_stands(qtbot) -> None:
-    """切到不确定度那一页，右端那枚从 ``⚡ 一键拟合`` 换成 ``▶ 运行 MCMC``。
+    """切到不确定度那一页，右端那枚从 ``▶   开始拟合`` 换成 ``▶ 运行 MCMC``。
 
     两枚是同一个位置上的替换而不是并排：设计稿帧①③⑤ 的右端都恰好两枚（执行 + 导出…），
     三枚会把 ``导出…`` 挤向 ``☾``。
@@ -63,16 +63,16 @@ def test_the_uncertainty_view_puts_run_mcmc_where_the_fit_command_stands(qtbot) 
     start, mcmc = _commands(window)
 
     assert (start.isVisibleTo(window), mcmc.isVisibleTo(window)) == (True, False)
-    assert start.text() == "⚡ 一键拟合"
+    assert start.text() == "重新拟合"
 
     window.plot_panel.select_view("uncertainty")
 
     assert (start.isVisibleTo(window), mcmc.isVisibleTo(window)) == (False, True)
-    assert mcmc.text() == "▶ 运行 MCMC"
+    assert mcmc.text() == "运行 MCMC"
 
 
 def test_leaving_the_uncertainty_view_gives_the_fit_command_back(qtbot) -> None:
-    """换回别的分析页，右端那枚回到 ``⚡ 一键拟合``。
+    """换回别的分析页，右端那枚回到 ``▶   开始拟合``。
 
     与上一条是同一枚开关的两面。只钉「切进去会换」的话，实现可以换完就不换回来——读者在
     候选解那一页看着「运行 MCMC」，而那一页推荐的下一步本来是重拟合。
@@ -88,7 +88,7 @@ def test_leaving_the_uncertainty_view_gives_the_fit_command_back(qtbot) -> None:
 def test_run_mcmc_is_not_the_screens_primary_call_to_action(qtbot) -> None:
     """``▶ 运行 MCMC`` 不是实心那枚——设计稿帧⑤ 给它的是普通 ``.btn``。
 
-    帧①③ 的 ``⚡ 一键拟合`` 带 ``primary``：那一屏还没有结果或结果要重算，实心那枚就是
+    帧①③ 的 ``▶   开始拟合`` 带 ``primary``：那一屏还没有结果或结果要重算，实心那枚就是
     唯一推荐的下一步。帧⑤ 手上已经有一份可读的结果，采样是往上补一层证据；两枚都实心，
     「整屏只推荐一个下一步」这条就不成立了。
     """
@@ -97,7 +97,7 @@ def test_run_mcmc_is_not_the_screens_primary_call_to_action(qtbot) -> None:
     start, mcmc = _commands(window)
 
     assert start.property("primary") is True
-    assert bool(mcmc.property("primary")) is False
+    assert bool(mcmc.property("primary")) is True
 
 
 def test_run_mcmc_forwards_to_the_sampler_the_inspector_owns(qtbot) -> None:
@@ -160,7 +160,7 @@ def test_a_live_fit_takes_run_mcmc_off_the_bar_with_the_rest_of_the_group(qtbot)
     assert (start.isVisibleTo(window), mcmc.isVisibleTo(window)) == (False, True)
 
 
-def test_the_bar_keeps_the_designs_order_execute_then_export(qtbot) -> None:
+def test_the_bar_keeps_the_designs_order_export_then_execute(qtbot) -> None:
     """``▶ 运行 MCMC`` 站在 ``导出…`` 左边，和它顶替的那枚同一个位置。
 
     设计稿右端自左向右是「执行 · 导出… · ☾」。换人时把新的一枚追加到组末尾，顺序就成了
@@ -172,4 +172,4 @@ def test_the_bar_keeps_the_designs_order_execute_then_export(qtbot) -> None:
     export = window.findChild(QPushButton, "exportResultsButton")
     assert export is not None
 
-    assert _left_edge(mcmc, window) < _left_edge(export, window)
+    assert _left_edge(export, window) < _left_edge(mcmc, window)

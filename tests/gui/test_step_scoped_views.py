@@ -113,7 +113,8 @@ def test_the_result_card_draws_the_three_headings_the_design_has_and_no_fourth(q
     """
     window = _window(qtbot, _fitted_project())
 
-    assert _section_headings(window, "inspectorResults") == ["拟合判定", "参数 · 结果值", "候选解"]
+    assert _section_headings(window, "inspectorResults") == ["拟合判定", "候选解"]
+    assert window.canvas_column.findChild(QLabel, "resultValuesCardTitle").text() == "参数 · 结果值"
 
 
 def test_the_result_card_has_no_border_of_its_own_around_the_three_sections(qtbot) -> None:
@@ -155,13 +156,18 @@ def test_the_result_card_keeps_the_designs_section_order(qtbot) -> None:
         for section in sorted(
             (
                 card.findChild(QFrame, "resultConfidenceCard"),
-                card.findChild(QFrame, "resultValuesCard"),
                 card.findChild(QFrame, "resultCandidatesCard"),
             ),
             key=lambda section: section.mapTo(card, section.rect().topLeft()).y(),
         )
     ]
-    assert order == ["resultConfidenceCard", "resultValuesCard", "resultCandidatesCard"]
+    assert order == ["resultConfidenceCard", "resultCandidatesCard"]
+    values = window.canvas_column.findChild(QFrame, "resultValuesCard")
+    assert values.isVisibleTo(window)
+    assert (
+        values.geometry().top()
+        >= window.central_stack.mapTo(window.canvas_column, window.central_stack.rect().bottomLeft()).y()
+    )
 
 
 def test_the_structure_step_shows_the_three_sections_frame_three_draws(qtbot) -> None:

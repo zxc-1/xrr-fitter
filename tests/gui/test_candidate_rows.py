@@ -204,12 +204,12 @@ def test_the_glyph_colour_survives_a_token_written_as_rgba(kind: str) -> None:
 
 
 def test_the_hollow_ring_keeps_the_muted_alpha_instead_of_painting_solid() -> None:
-    """空心圈取 ``muted_text``，设计稿里是 #5B6270（不透明灰）。"""
+    """空心圈取 ``muted_text``，设计稿里是 #597080（不透明灰）。"""
     from xrr_fitter.gui.results.candidate_row import glyph_colour
 
     colour = glyph_colour(_row(_candidate(), graded=True, confidence=None), _light_palette())
 
-    assert (colour.red(), colour.green(), colour.blue(), colour.alpha()) == (91, 98, 112, 255)
+    assert (colour.red(), colour.green(), colour.blue(), colour.alpha()) == (89, 112, 128, 255)
 
 
 def _light_palette():

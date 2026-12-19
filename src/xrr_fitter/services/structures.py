@@ -9,6 +9,8 @@ from types import MappingProxyType
 from xrr_fitter.io.source import dataset_index
 from xrr_fitter.model.analysis import StructureEvidence
 from xrr_fitter.model.data import BeamSpec
+from xrr_fitter.model.fitting import FitConfig
+from xrr_fitter.model.instrument import InstrumentSpec, resolution_to_sigma_q
 from xrr_fitter.model.parameters import (
     ConstraintRule,
     ParameterFreedom,
@@ -25,6 +27,7 @@ from xrr_fitter.model.structure import (
     PeriodicBlock,
     StructureSpec,
 )
+from xrr_fitter.physics.reflectivity import instrument_reflectivity
 from xrr_fitter.physics.sld_profile import sld_depth_profile
 from xrr_fitter.physics.stack import expand_structure
 from xrr_fitter.services import fitting
@@ -62,6 +65,78 @@ def validate_structure(structure: StructureSpec, beam: BeamSpec) -> None:
 def sld_nominal_profile(structure, *, wavelength_a, step_a=0.5):
     """Return the view-only SLD profile of a declaration at its nominal values."""
     return sld_depth_profile(expand_structure(structure, wavelength_a), step_a=step_a)
+
+
+def _secondary_point_sigma(data, secondary, spec: InstrumentSpec, valid):
+    if (
+        secondary is None
+        or spec.resolution_domain != "q"
+        or data.resolution_raw is None
+        or data.column_mapping.resolution_kind is None
+    ):
+        return None
+    return resolution_to_sigma_q(
+        data.two_theta_deg,
+        data.resolution_raw,
+        data.column_mapping.resolution_kind,
+        data.beam.wavelength_2_a,
+        data.import_angle_offset_deg,
+    )[valid]
+
+
+def _fallback_nominal_reflectivity(data, structure, spec: InstrumentSpec):
+    valid = data.validation_mask
+    out = data.qz_a_inv.copy()
+    out[:] = float("nan")
+    if not any(valid):
+        return out
+    beam = data.beam
+    primary = expand_structure(structure, beam.effective_wavelength_a)
+    secondary = expand_structure(structure, beam.wavelength_2_a) if beam.kind == "mixed_kalpha" else None
+    q_domain = spec.resolution_domain == "q"
+    point_sigma = data.sigma_q_a_inv[valid] if (q_domain and data.sigma_q_a_inv is not None) else None
+    sec_sigma = _secondary_point_sigma(data, secondary, spec, valid)
+    theta_valid = (data.two_theta_deg / 2.0 + data.import_angle_offset_deg)[valid]
+    rel_sigma = (0.0 if spec.relative_sigma is None else spec.relative_sigma) if q_domain else 0.0
+    out[valid] = instrument_reflectivity(
+        theta_valid,
+        primary,
+        beam,
+        secondary_stack=secondary,
+        footprint_spill_angle_deg=spec.footprint_spill_angle_deg,
+        resolution_domain=spec.resolution_domain,
+        relative_sigma=rel_sigma,
+        sigma_q_a_inv=point_sigma,
+        secondary_sigma_q_a_inv=sec_sigma,
+        emit_warning=False,
+    )
+    return out
+
+
+def nominal_reflectivity(
+    data,
+    structure,
+    *,
+    instrument=None,
+    config=None,
+    settings=(),
+    constraint_rules=(),
+):
+    """Return the view-only normalized reflectivity of a declaration at its nominal values."""
+    validate_structure(structure, data.beam)
+    spec = InstrumentSpec() if instrument is None else instrument
+    fit_cfg = FitConfig.fast(0) if config is None else config
+    compiled = fitting.nominal_reflectivity_for(
+        data,
+        structure,
+        spec,
+        fit_cfg,
+        settings,
+        constraint_rules,
+    )
+    if compiled is not None:
+        return compiled
+    return _fallback_nominal_reflectivity(data, structure, spec)
 
 
 def analyze_structure(

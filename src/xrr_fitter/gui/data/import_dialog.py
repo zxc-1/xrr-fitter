@@ -6,7 +6,7 @@ import logging
 from math import asin, degrees, isclose
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
-    QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QRadioButton,
-    QSpinBox,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -34,15 +34,25 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.data.column_mapping_dialog import (
+    COLUMN_DISPLAY_OFFSET,
+    ColumnMappingDialog,
+)
 from xrr_fitter.gui.data.resolution import ResolutionCalibrationEditor
 from xrr_fitter.gui.data.sources import folder_data_paths
+from xrr_fitter.gui.dialog_template import (
+    build_studio_modal_header,
+    dialog_layout,
+    style_dialog_buttons,
+)
 from xrr_fitter.gui.noise import NOISE_MODE_LABELS, NOISE_MODE_REQUIREMENTS
 from xrr_fitter.gui.sizing import CompactDoubleSpinBox, ContentSizedTable
+from xrr_fitter.gui.studio_icons import studio_icon
 
 LOG = logging.getLogger(__name__)
 
 VALIDATION_TEXT = "请选择光路类型：单色 / 混合 Kα"
-DIALOG_HEADING = "📥 导入数据 · 批量预览"
+DIALOG_HEADING = "导入数据 · 批量预览"
 # 批量预览表：每个待导入文件一行，角度约定、列映射、行数与校验状态在确认前就摆在明面上。
 # 状态一律"字形 + 文字"双编码（可访问性要求），坏文件保留成行并标红，而不是静默吞掉。
 PREVIEW_HEADERS = ("文件", "角度", "列映射", "行数", "状态")
@@ -64,10 +74,6 @@ PREVIEW_FAILED = "✕ 无数据列"
 PREVIEW_MEASUREMENT = "✕ 测量参数冲突"
 PREVIEW_HELP = "已自动检测分隔符、列映射与角度约定；可逐文件覆盖。无有效数据列的文件将被跳过，不影响其余导入。"
 PREVIEW_MAPPING_TIP = "列号从 1 开始（文件里的第几列），与「列映射」对话框中的列编辑器一致。"
-# 用户看得见的列号一律从 1 数起：文件里数得出来的是第一列、第二列，而
-# ``DataColumnMapping`` 存的是 0 基下标。差的这个 1 在显示层加、读回时减，界面上就
-# 不会出现「第 0 列」这种打开文件也数不出来的东西。
-COLUMN_DISPLAY_OFFSET = 1
 ANGLE_CAPTION = "角度约定（全局默认）"
 ANGLE_TWO_THETA_TEXT = "2θ（衍射角）"
 ANGLE_THETA_TEXT = "θ（掠射角）"
@@ -93,12 +99,6 @@ HEADER_SKIP_TIP = "读取器从第一处连续两行都是数字的位置开始�
 LOG_INTENSITY_CAPTION = "强度列取对数"
 LOG_INTENSITY_TEXT = "否（按线性强度读入）"
 LOG_INTENSITY_TIP = "读取器只收线性强度，取对数发生在拟合的目标函数里（残差按量级算），导入这一步没有这个开关。"
-RESOLUTION_KINDS = (
-    ("σ(q) / Å⁻¹", "sigma_q_a_inv"),
-    ("FWHM(q) / Å⁻¹", "fwhm_q_a_inv"),
-    ("σ(2θ) / °", "sigma_two_theta_deg"),
-    ("FWHM(2θ) / °", "fwhm_two_theta_deg"),
-)
 
 
 def preview_mapping_text(mapping: api.DataColumnMapping | None) -> str:
@@ -115,20 +115,6 @@ def preview_mapping_text(mapping: api.DataColumnMapping | None) -> str:
     if active.resolution is not None:
         text = f"{text} · 分辨率:{active.resolution + COLUMN_DISPLAY_OFFSET}"
     return text
-
-
-def _column_spin(name: str, index: int) -> QSpinBox:
-    """A column picker showing 1-based column numbers over a 0-based API index."""
-    editor = QSpinBox()
-    editor.setObjectName(name)
-    editor.setRange(COLUMN_DISPLAY_OFFSET, 1024)
-    editor.setValue(index + COLUMN_DISPLAY_OFFSET)
-    return editor
-
-
-def _column_index(editor: QSpinBox) -> int:
-    """The API's 0-based index behind a 1-based column picker."""
-    return editor.value() - COLUMN_DISPLAY_OFFSET
 
 
 def _double_spin(
@@ -203,103 +189,6 @@ def _undecided_convention_text(
     return DETECT_NOTHING if reason is None else DETECT_UNDECLARED.format(reason=reason)
 
 
-class ColumnMappingDialog(QDialog):
-    """Collect an explicit validated mapping for optional source columns."""
-
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        *,
-        mapping: api.DataColumnMapping | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self.setObjectName("columnMappingDialog")
-        self.setWindowTitle("列映射")
-        self.setAccessibleName("列映射")
-        self.setModal(True)
-        self.two_theta = _column_spin("twoThetaColumnEditor", 0)
-        self.intensity = _column_spin("intensityColumnEditor", 1)
-        self.sigma_enabled = QCheckBox("强度不确定度列")
-        self.sigma_enabled.setObjectName("intensitySigmaEnabled")
-        self.intensity_sigma = _column_spin("intensitySigmaColumnEditor", 2)
-        self.resolution_enabled = QCheckBox("分辨率列")
-        self.resolution_enabled.setObjectName("resolutionEnabled")
-        self.resolution = _column_spin("resolutionColumnEditor", 3)
-        self.resolution_kind = _combo("resolutionKindEditor", RESOLUTION_KINDS)
-        self.error_label = QLabel()
-        self.error_label.setObjectName("columnMappingError")
-        self.error_label.setWordWrap(True)
-        self.error_label.hide()
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        localize_standard_buttons(self.buttons, confirm="应用映射")
-        self._connect_controls()
-        if mapping is not None:
-            self._load_mapping(mapping)
-        self._arrange()
-
-    def _load_mapping(self, mapping: api.DataColumnMapping) -> None:
-        """Reopen the committed mapping, including enabled optional columns."""
-        self.two_theta.setValue(mapping.two_theta + COLUMN_DISPLAY_OFFSET)
-        self.intensity.setValue(mapping.intensity + COLUMN_DISPLAY_OFFSET)
-        for enabled, editor, column in (
-            (self.sigma_enabled, self.intensity_sigma, mapping.intensity_sigma),
-            (self.resolution_enabled, self.resolution, mapping.resolution),
-        ):
-            if column is not None:
-                enabled.setChecked(True)
-                editor.setValue(column + COLUMN_DISPLAY_OFFSET)
-        if mapping.resolution_kind is not None:
-            self.resolution_kind.setCurrentIndex(self.resolution_kind.findData(mapping.resolution_kind))
-
-    def _connect_controls(self) -> None:
-        self.sigma_enabled.toggled.connect(self.intensity_sigma.setEnabled)
-        self.resolution_enabled.toggled.connect(self.resolution.setEnabled)
-        self.resolution_enabled.toggled.connect(self.resolution_kind.setEnabled)
-        self.intensity_sigma.setEnabled(False)
-        self.resolution.setEnabled(False)
-        self.resolution_kind.setEnabled(False)
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-
-    def _arrange(self) -> None:
-        form = QFormLayout()
-        form.addRow("2θ 列", self.two_theta)
-        form.addRow("强度列", self.intensity)
-        form.addRow(self.sigma_enabled, self.intensity_sigma)
-        form.addRow(self.resolution_enabled, self.resolution)
-        form.addRow("分辨率类型", self.resolution_kind)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.error_label)
-        layout.addWidget(self.buttons)
-
-    def mapping(self) -> api.DataColumnMapping:
-        """Return the API value represented by the visible controls."""
-        sigma = _column_index(self.intensity_sigma) if self.sigma_enabled.isChecked() else None
-        resolution = _column_index(self.resolution) if self.resolution_enabled.isChecked() else None
-        kind = self.resolution_kind.currentData() if resolution is not None else None
-        return api.DataColumnMapping(
-            _column_index(self.two_theta),
-            _column_index(self.intensity),
-            sigma,
-            resolution,
-            kind,
-        )
-
-    def accept(self) -> None:
-        """Keep invalid input open and show the API validation error unchanged."""
-        try:
-            self.mapping()
-        except ValueError as error:
-            self.error_label.setText(str(error))
-            self.error_label.show()
-            if not self.isVisible():
-                self.show()
-            return
-        self.error_label.hide()
-        super().accept()
-
-
 def _beam_notice(warnings: tuple[str, ...]) -> tuple[str, str]:
     """Preview status for a fit-ready file and the warnings that explain it.
 
@@ -354,6 +243,12 @@ class ImportDialog(QDialog):
             self._load_saved_preset(preset)
         for editor in (self.mono_wavelength, self.wavelength_1, self.wavelength_2, self.intensity_ratio):
             editor.valueChanged.connect(self._refresh_preview)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        hint.setWidth(min(960, int(self.screen().availableGeometry().width() * 0.9)))
+        hint.setHeight(min(max(hint.height(), 680), 776))
+        return hint
 
     def _source_wavelength(self, path: Path) -> float | None:
         """Only importable sources participate in the batch wavelength choice."""
@@ -428,16 +323,22 @@ class ImportDialog(QDialog):
         self.preview_table = ContentSizedTable(0, len(PREVIEW_HEADERS))
         self.preview_table.setObjectName("importPreviewTable")
         self.preview_table.setAccessibleName("待导入文件预览")
+        self.preview_table.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.preview_table.setHorizontalHeaderLabels(list(PREVIEW_HEADERS))
         self.preview_table.verticalHeader().setVisible(False)
         self.preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.preview_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         header = self.preview_table.horizontalHeader()
+        header.setFixedHeight(35)
         # 文件名吃掉多余的宽度，其余四列贴着自己的内容——角度与状态都是短字形串，
         # 平分列宽会把文件名挤成省略号。
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, len(PREVIEW_HEADERS)):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self._file_count_pill = QLabel("0 个文件", self)
+        self._file_count_pill.setObjectName("studioAccentPill")
+        self._file_count_pill.setFixedHeight(23)
+        self._file_count_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.noise_label = QLabel(f"噪声模式：{NOISE_MODE_LABELS[self._noise_model]}")
         self.noise_label.setObjectName("importNoiseModel")
         self.noise_requirements = QLabel(NOISE_MODE_REQUIREMENTS[self._noise_model])
@@ -559,25 +460,19 @@ class ImportDialog(QDialog):
             return api.BeamSpec("monochromatic", wavelength_a=1.5406)
 
     def _detect_convention(self) -> None:
-        """把源文件表头里写着的轴回填到那两个单选上，没有依据就只说明原因。
-
-        静默回填才是这里真正的危险：把没有依据的猜测写进单选，用户会以为那是文件说的。
-        所以三种「说不清」——一份都没声明、某一份自己的表头写了两个轴、批内两份写了不同
-        的轴——一律不动选择，只在状态行里写清是哪一种。回填成功时也要出示那一行表头：轴
-        被改了却看不见凭据，用户没法核对，而选错轴的代价是整段角度差一倍。
-        """
         evidence = tuple(api.detect_angle_convention(path) for path in self._paths)
         declared = {item.convention for item in evidence if item.declared}
         if len(declared) != 1:
             self.convention_status.setText(_undecided_convention_text(evidence, declared))
+            self.convention_status.show()
             return
         convention = declared.pop()
         label = ANGLE_THETA_TEXT if convention == "theta" else ANGLE_TWO_THETA_TEXT
-        # 互斥按钮组里只勾该勾的那一个，另一个会自动松开；两个都设会让预览重画两遍。
         button = self.theta_convention if convention == "theta" else self.two_theta_convention
         button.setChecked(True)
         header = next(item.header_line for item in evidence if item.declared)
         self.convention_status.setText(DETECT_DECLARED.format(label=label, header=header))
+        self.convention_status.show()
 
     def _refresh_preview(self) -> None:
         """Re-scan the batch and re-label the confirm button."""
@@ -645,6 +540,8 @@ class ImportDialog(QDialog):
         }
         beam = self._preview_beam()
         self.preview_table.setRowCount(len(self._paths))
+        if hasattr(self, "_file_count_pill"):
+            self._file_count_pill.setText(f"{len(self._paths)} 个文件")
         self._failed_count = 0
         for row, path in enumerate(self._paths):
             rows, angle, status, detail, inferred_mapping = self._scan_path(path, beam)
@@ -681,6 +578,8 @@ class ImportDialog(QDialog):
     def _build_buttons(self) -> None:
         self.mapping_button = QPushButton("高级列映射…")
         self.mapping_button.setObjectName("columnMappingButton")
+        self.mapping_button.setIcon(studio_icon("setting", role="body", size=16))
+        self.mapping_button.setIconSize(QSize(16, 16))
         self.mapping_button.clicked.connect(self._edit_column_mapping)
         self.validation_label = QLabel(VALIDATION_TEXT)
         self.validation_label.setObjectName("importValidation")
@@ -691,9 +590,8 @@ class ImportDialog(QDialog):
         self._import_button.setEnabled(False)
         self.button_box.accepted.connect(self.accept)
         self.button_box.rejected.connect(self.reject)
-        # 只本地化取消：确认按钮的文案由 ``_apply_import_button_text`` 按批次计数接管，
-        # 交给共享入口会把「导入 4 个（跳过 1 个失败）」覆写成一个笼统的确认。
         localize_standard_buttons(self.button_box)
+        style_dialog_buttons(self.button_box)
 
     def _arrange(self) -> None:
         beam_box = QGroupBox("光路")
@@ -720,29 +618,69 @@ class ImportDialog(QDialog):
             )
         ):
             _wrap2_field(instrument_grid, index, caption, field)
-        layout = QVBoxLayout(self)
-        layout.setSpacing(theme.SPACE_XS)
-        layout.addWidget(self.heading)
-        layout.addWidget(self.preview_help)
-        layout.addWidget(self.preview_table)
-        layout.addWidget(self.noise_label)
-        layout.addWidget(self.noise_requirements)
-        layout.addWidget(self.recursive_check)
+        layout = dialog_layout(self, "", 660, heading=False, compact_header=True)
+        layout.setContentsMargins(18, 12, 18, 12)
+        layout.setSpacing(6)
+        self.preview_table.setShowGrid(False)
+        self.preview_table.verticalHeader().setDefaultSectionSize(34)
+        hdr, title_lbl, rule = build_studio_modal_header(
+            self,
+            title_text=DIALOG_HEADING,
+            subtitle="",
+            icon_name="database",
+            title_object_name="importDialogHeading",
+            compact=True,
+        )
+        self.heading = title_lbl
+        layout.addWidget(hdr)
+        layout.addWidget(rule)
+
+        preview_head = QHBoxLayout()
+        preview_head.setContentsMargins(0, 2, 0, 0)
+        preview_head.setSpacing(10)
+        p_title = QLabel("文件预览", self)
+        p_title.setProperty("sectionHeader", True)
+        preview_head.addWidget(p_title)
+        preview_head.addWidget(self._file_count_pill)
+        preview_head.addWidget(self.recursive_check)
+        preview_head.addStretch(1)
+        preview_head.addWidget(self.mapping_button)
+        layout.addLayout(preview_head)
+
+        table_wrap = QFrame(self)
+        table_wrap.setObjectName("importPreviewWrap")
+        table_wrap.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        tw_box = QVBoxLayout(table_wrap)
+        tw_box.setContentsMargins(1, 1, 1, 1)
+        tw_box.setSpacing(0)
+        tw_box.addWidget(self.preview_table)
+        layout.addWidget(table_wrap)
+
+        noise_row = QHBoxLayout()
+        noise_row.setContentsMargins(0, 0, 0, 0)
+        noise_row.setSpacing(12)
+        self.noise_label.setProperty("mutedText", True)
+        self.noise_requirements.setProperty("mutedText", True)
+        self.preview_help.hide()
+        noise_row.addWidget(self.noise_label)
+        noise_row.addWidget(self.noise_requirements, 1)
+        layout.addLayout(noise_row)
+
         convention_grid = _wrap2()
         _wrap2_field(convention_grid, 0, ANGLE_CAPTION, self.angle_row)
-        # 角度约定与列分隔符各占一行（0 与 2 都落在左半边），而不是并排在同一行：角度那格是
-        # 一对单选钮，「2θ（衍射角）」与「θ（掠射角）」加上 132px 的标签，一行摆开要 699px，
-        # 那已经超过整个对话框允许的最小宽度。竖着排把这一格的下限降到一半出头。
-        # 右半边空着的两格放读取器另外两件定死的事（取对数、跳过表头行），它们和分隔符同属「这个
-        # 文件怎么读」；在「高级」里单独占一行时，发货外观下对话框的最小高度超出笔记本的可用高度。
         _wrap2_field(convention_grid, 1, LOG_INTENSITY_CAPTION, self.log_intensity_field)
         _wrap2_field(convention_grid, 2, DELIMITER_CAPTION, self.delimiter_select)
         _wrap2_field(convention_grid, 3, HEADER_SKIP_CAPTION, self.header_skip_field)
         layout.addLayout(convention_grid)
-        # 判定依据是一整行表头原文，独占整宽才不至于把那一栏挤成两个字一行。
+        self.convention_status.setVisible(bool(self.convention_status.text().strip()))
         layout.addWidget(self.convention_status)
         layout.addWidget(self.wavelength_status)
         layout.addWidget(self._advanced_section(beam_box, instrument_box))
+        layout.addStretch(1)
+        f_rule = QFrame(self)
+        f_rule.setObjectName("studioDialogHeaderDivider")
+        f_rule.setFixedHeight(1)
+        layout.addWidget(f_rule)
         layout.addLayout(self._footer())
 
     def _advanced_section(self, beam_box: QGroupBox, instrument_box: QGroupBox) -> QGroupBox:
@@ -770,14 +708,9 @@ class ImportDialog(QDialog):
         return self.advanced_box
 
     def _footer(self) -> QHBoxLayout:
-        """列映射与「请选择光路类型」并进按钮那一行。
-
-        两者各占一整行时，发货外观下对话框的最小高度是 723px，超出 1280×800 的可用高度，窗管会
-        连着「导入」一起裁掉。列映射是和导入同一层的动作（打开一个子对话框），放在按钮行左端是
-        对话框的惯例；那句提示说的正是「导入」为什么是灰的，紧挨着它读起来最顺。
-        """
+        self.button_box.setProperty("studioFooterHosted", "true")
         footer = QHBoxLayout()
-        footer.addWidget(self.mapping_button)
+        footer.setContentsMargins(0, 2, 0, 0)
         footer.addWidget(self.validation_label, 1)
         footer.addWidget(self.button_box)
         return footer

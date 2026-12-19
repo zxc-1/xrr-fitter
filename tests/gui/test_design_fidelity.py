@@ -649,7 +649,7 @@ INSPECTOR_CAPTIONS = {
     "inspectorSelectedLayer": "",
     "inspectorParameters": "",
     "inspectorStructureDiagnostics": "",
-    "inspectorLiveMetrics": "独立",
+    "inspectorLiveMetrics": "独立拟合",
     "inspectorFit": "",
 }
 
@@ -675,12 +675,12 @@ def test_the_live_metrics_caption_reports_the_batch_mode_in_force(qtbot, tmp_pat
     window = _window(qtbot, project)
     caption = window.findChild(QLabel, "inspectorLiveMetricsSubtitle")
     assert caption is not None
-    assert caption.text() == "独立"
+    assert caption.text() == "独立拟合"
 
     window.document.replace_project(api.set_batch_mode(project, "joint"))
 
-    assert caption.text() == "联合"
-    assert caption.toolTip() == "联合"
+    assert caption.text() == "联合拟合"
+    assert caption.toolTip() == "联合拟合"
 
 
 def test_the_selected_layer_header_writes_the_layer_name_with_one_separator(qtbot, tmp_path) -> None:
@@ -841,7 +841,7 @@ def test_the_import_dialog_heads_itself_with_the_batch_preview_title(qtbot, tmp_
     heading = dialog.findChild(QLabel, "importDialogHeading")
 
     assert heading is not None and heading.isVisibleTo(dialog)
-    assert heading.text() == DIALOG_HEADING == "📥 导入数据 · 批量预览"
+    assert heading.text() == DIALOG_HEADING == "导入数据 · 批量预览"
 
 
 def test_the_import_preview_names_the_angle_then_the_columns_it_read(qtbot, tmp_path) -> None:
@@ -1005,7 +1005,7 @@ def test_the_export_dialog_heads_itself_and_offers_the_vector_profile(qtbot) -> 
     heading = dialog.findChild(QLabel, "exportDialogHeading")
 
     assert heading is not None and heading.isVisibleTo(dialog)
-    assert heading.text() == EXPORT_HEADING == "📤 导出结果"
+    assert heading.text() == EXPORT_HEADING == "导出拟合结果"
     assert dialog.include_svg is True
 
 

@@ -10,11 +10,15 @@ whose side widths are budgets and whose middle absorbs the rest.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
+    QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -29,16 +33,20 @@ from xrr_fitter.gui.command_icons import command_icon
 from xrr_fitter.gui.data.panel import DataPanel
 from xrr_fitter.gui.fitting.panel import FitPanel
 from xrr_fitter.gui.guidance.panel import GuidancePanel
+from xrr_fitter.gui.measurements import measurement_card
 from xrr_fitter.gui.navigation import panel as nav_panel
 from xrr_fitter.gui.navigation.panel import PipelineNav
 from xrr_fitter.gui.parameters.panel import ParametersPanel
 from xrr_fitter.gui.plots.panel import PlotPanel
 from xrr_fitter.gui.project.actions import ProjectActions
 from xrr_fitter.gui.results.panel import ResultsPanel
+from xrr_fitter.gui.results.studio_correlation import StudioCorrelationInspector
+from xrr_fitter.gui.sample_card import SampleCard
 from xrr_fitter.gui.sizing import VISIBLE_ROW_CEILING, AnchorSizedScroll, ContentSizedScroll, ContentSizedSplitter
 from xrr_fitter.gui.structure import naming
 from xrr_fitter.gui.structure.panel import StructurePanel
 from xrr_fitter.gui.structure.selection import SelectedLayerCard, layer_bounds, layer_locks
+from xrr_fitter.gui.studio_icons import studio_icon
 
 WORKFLOW_ACTION_SPECS = (
     ("startFitAction", "一键拟合", "Ctrl+Return", "start_fit"),
@@ -62,6 +70,16 @@ WORKFLOW_ACTION_SPECS = (
 # would leave the canvas narrower than the design gives it.
 LEFT_COLUMN_WIDTH = api.ProjectUiState().workspace_splitter_sizes[0]
 RIGHT_COLUMN_WIDTH = api.ProjectUiState().workspace_splitter_sizes[2]
+COMPACT_LEFT_WIDTH = 200
+COMPACT_RIGHT_WIDTH = 271
+
+
+def column_budgets(widget: QWidget | None) -> tuple[int, int]:
+    """Return `(left_width, right_width)` column budgets for standard vs compact shells."""
+    if theme.is_compact_shell(widget):
+        return COMPACT_LEFT_WIDTH, COMPACT_RIGHT_WIDTH
+    return LEFT_COLUMN_WIDTH, RIGHT_COLUMN_WIDTH
+
 
 # 窗口能被拖到的最窄宽度（``MainWindow.setMinimumSize`` 的第一个数）。画布列在那一刻
 # 拿到的就是这个数减去两侧固定列——住在画布里的面板得能在这个宽度下排完，否则它会在
@@ -123,7 +141,8 @@ INSPECTOR_SECTIONS = (
     # 设计稿里「拟合判定」只指判读那张卡（帧① 右栏第一节），运行控件那一节叫「控制」
     # （帧② 右栏末节）。这一节装的是批量模式与开始/取消/强制停止，所以用后者——两张
     # 卡同名同时挂在一栏里的话，抬头就不再是路标。
-    ("inspectorFit", "控制", "", "fit_panel"),
+    ("inspectorFit", "拟合设置", "", "fit_panel"),
+    ("inspectorCorrelation", "参数相关性", "", "correlation_inspector"),
     # 帧⑤ 的右栏三段。帧⑤ 与帧① 在实现里是同一个流程步（结果步），换的是画布列那一页：
     # 读者对着相关矩阵要问的是「这条链能不能当证据用」，而帧① 那三段一句也答不上。所以
     # 这三段不按步骤入场，按画布列此刻显示哪一页（见 ``UNCERTAINTY_INSPECTOR_SECTIONS``）。
@@ -263,7 +282,9 @@ def _dataset_band_floor(panel: QWidget) -> int:
     if rows <= DATASET_BAND_ROW_FLOOR or row <= 0:
         return panel.sizeHint().height()
     shown = min(rows, VISIBLE_ROW_CEILING)
-    return panel.sizeHint().height() - (shown - DATASET_BAND_ROW_FLOOR) * row
+    hint_floor = panel.sizeHint().height() - (shown - DATASET_BAND_ROW_FLOOR) * row
+    laid_out_floor = tree.viewport().mapTo(panel, QPoint(0, DATASET_BAND_ROW_FLOOR * row)).y()
+    return max(hint_floor, laid_out_floor)
 
 
 def _scrolled(name: str, inner: QWidget, *, content_height: bool = False, anchor: QWidget | None = None) -> QScrollArea:
@@ -332,6 +353,29 @@ def _detached_summary(panel: DataPanel) -> QWidget:
     return summary
 
 
+class _RailGuideBudgetFilter(QWidget):
+    """Adjust bottom rail guide padding on short viewports so dataset rows keep their 3-row floor."""
+
+    def __init__(self, window: QWidget, wrap: QWidget, button: QPushButton) -> None:
+        super().__init__(wrap)
+        self._window = window
+        self._wrap = wrap
+        self._button = button
+        self.hide()
+
+    def sync(self) -> None:
+        short = 0 < self._window.height() <= 820
+        box = self._wrap.layout()
+        if box is not None:
+            box.setContentsMargins(16, 2 if short else 8, 16, 4 if short else 16)
+        self._button.setFixedHeight(28 if short else 43)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        if watched is self._window and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self.sync()
+        return False
+
+
 def _navigation_column(window) -> QWidget:
     """The design's left rail: what to work on, where you are, and how much.
 
@@ -366,11 +410,51 @@ def _navigation_column(window) -> QWidget:
     # 下边缘之上。这里把六步地图的高度显式报成下限——只算地图，不算结果步展开的方法段：
     # 方法段算进来时下限涨到 582px，1280×800 的机架剩给数据集列表的不到两行（F19）。
     # 方法段在这一带里靠滚动去够，也可以折起来。
-    pipeline_scroll.setMinimumHeight(window.pipeline_nav.map_height())
+    map_h = window.pipeline_nav.map_height() + 2
+    pipeline_scroll.setMinimumHeight(map_h)
+    pipeline_scroll.setMaximumHeight(map_h)
+    pipeline_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     lists.addWidget(pipeline_scroll)
     layout.addWidget(lists, 1)
     layout.addStretch(0)
     layout.addWidget(window.dataset_summary)
+    guide_wrap = QWidget(column)
+    guide_wrap.setObjectName("studioRailGuideWrap")
+    guide_box = QVBoxLayout(guide_wrap)
+    guide_box.setContentsMargins(16, 8, 16, 16)
+    guide_box.setSpacing(0)
+    guide_btn = QPushButton(guide_wrap)
+    guide_btn.setObjectName("studioRailGuideButton")
+    guide_btn.setAccessibleName("操作引导")
+    guide_btn.setToolTip("打开分步操作引导")
+    guide_btn.setFixedHeight(43)
+    guide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_row = QHBoxLayout(guide_btn)
+    btn_row.setContentsMargins(13, 0, 12, 0)
+    btn_row.setSpacing(10)
+    from xrr_fitter.gui.studio_icons import studio_pixmap
+
+    help_icon = QLabel(guide_btn)
+    help_icon.setFixedSize(18, 18)
+    help_icon.setPixmap(studio_pixmap("help", role="mute", size=17, scale=2.0))
+    help_icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    guide_label = QLabel("操作引导", guide_btn)
+    guide_label.setObjectName("studioRailGuideLabel")
+    guide_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    chev_icon = QLabel(guide_btn)
+    chev_icon.setFixedSize(16, 16)
+    chev_icon.setPixmap(studio_pixmap("right", role="icongray", size=15, scale=2.0))
+    chev_icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    btn_row.addWidget(help_icon)
+    btn_row.addWidget(guide_label, 1)
+    btn_row.addWidget(chev_icon)
+    guide_btn.clicked.connect(window.open_onboarding_dialog)
+    guide_box.addWidget(guide_btn)
+    window.rail_guide_button = guide_btn
+    budget = _RailGuideBudgetFilter(window, guide_wrap, guide_btn)
+    window.installEventFilter(budget)
+    window._rail_guide_budget = budget
+    layout.addWidget(guide_wrap)
     return column
 
 
@@ -403,20 +487,162 @@ def _follow_canvas_tabs(window, canvas: QSplitter, stack_scroll: QScrollArea, ov
     window.structure_panel.editor.canvas_view_changed.connect(follow)
 
 
+def _sync_relation_add_button(
+    rel_add_btn: QPushButton,
+    header_rule: QFrame,
+    panel,
+    tab_idx: int,
+    *,
+    compact: bool,
+) -> None:
+    on_relation = tab_idx in (1, 2) and not compact
+    rel_add_btn.setVisible(on_relation)
+    header_rule.setVisible(on_relation)
+    if tab_idx not in (1, 2):
+        return
+    source = panel.sharing_editor.add_button if tab_idx == 1 else panel.constraint_editor.add_button
+    rel_add_btn.setText("添加共享组" if tab_idx == 1 else "添加约束")
+    rel_add_btn.setEnabled(source.isEnabled())
+    rel_add_btn.setToolTip(source.toolTip())
+
+
+def _sync_sample_inspector_mode(window, step: int, *, compact: bool) -> None:
+    sample = getattr(window, "sample_card", None)
+    if sample is None or not sample.isVisible():
+        return
+    insp = window.inspector_column.findChild(QScrollArea, "inspectorScroll")
+    vh = 0 if insp is None else insp.viewport().height()
+    sample.set_context_mode(step, window.parameters_panel.tabs.currentIndex(), compact=compact, viewport_height=vh)
+
+
 def _overview_card(window) -> QFrame:
-    """帧③ ``.canvas-top`` 第三个 tab「参数总览」指的那张卡（HTML 645）。
+    """Central parameter table card matching XRR Studio's 参数表 header and controls."""
+    from xrr_fitter.gui.segmented import SegmentedControl
+    from xrr_fitter.gui.studio_icons import studio_pixmap
 
-    设计稿只在那个 tab 上写过这四个字，没画这张卡的样子——``.canvas-body`` 里只有层堆叠与
-    SLD 剖面两张 ``.plotcard``。而右栏「参数化」那一段是画完的（711-720）：三档加两枚徽标，
-    没有表。表得有个去处，而 tab 是这一列的目录，于是它落在这一列。
+    card, body = theme.titled_card(None, "canvasParameterOverview", "参数表", "")
+    body.setContentsMargins(0, 12, 0, 8)
+    body.setSpacing(10)
+    panel = window.parameters_panel
+    tab_bar = panel.tabs.tabBar()
+    tab_bar.setObjectName("hiddenStudioTabBar")
+    tab_bar.setFixedHeight(2)
+    panel.expert_toggle.set_visual_hidden(True)
+    panel.expert_toggle.setFixedSize(18, 2)
+    panel.layout().setSpacing(2)
+    panel.sharing_editor.set_studio_hosted(True)
+    panel.constraint_editor.set_studio_hosted(True)
 
-    因此这张卡有抬头、没有副题：副题若写了，就是设计稿里没有的一句说明，而它和抬头一样醒目。
+    header = body.itemAt(0).layout()
+    header.setContentsMargins(22, 2, 20, 4)
+    header.setSpacing(14)
 
-    卡里装的是整个 ``ParametersPanel``——勾选框、三页（参数 / 共享 / 约束）和底下那行状态字是
-    同一个面板的零件。拆开它们等于把「哪一行在哪一页」这件事分到两栏去读。
-    """
-    card, body = theme.titled_card(None, "canvasParameterOverview", "参数总览", "")
-    body.addWidget(window.parameters_panel, 1)
+    tab_specs = (
+        ("params", "parameterModeParams", "初值与界限", "编辑参数初值与拟合上下限"),
+        ("sharing", "parameterModeSharing", "共享", "配置跨数据集共享参数"),
+        ("constraints", "parameterModeConstraints", "约束", "配置参数表达式约束"),
+    )
+    tab_keys = ("params", "sharing", "constraints")
+    mode_seg = SegmentedControl(tab_specs, name="parameterModeSegment", parent=card, studio=True)
+    mode_seg.setFixedSize(276, 32)
+    mode_seg.set_value("params")
+    mode_seg.chosen.connect(lambda key: panel.tabs.setCurrentIndex(tab_keys.index(key)))
+    panel.tabs.currentChanged.connect(lambda idx: mode_seg.set_value(tab_keys[idx]) if 0 <= idx < 3 else None)
+    header.insertWidget(1, mode_seg)
+
+    filter_icon = QLabel(card)
+    filter_icon.setFixedSize(16, 16)
+    filter_icon.setPixmap(studio_pixmap("filter", role="icongray", size=15, scale=2.0))
+    filter_combo = QComboBox(card)
+    filter_combo.setObjectName("parameterFilterCombo")
+    filter_combo.setAccessibleName("按参数状态筛选")
+    for key, label in (("all", "全部参数"), ("free", "仅自由"), ("fixed", "仅固定"), ("prior", "含先验")):
+        filter_combo.addItem(label, key)
+    filter_combo.currentIndexChanged.connect(
+        lambda _i: panel.parameter_table.set_filter_mode(str(filter_combo.currentData() or "all"))
+    )
+
+    sep = QFrame(card)
+    sep.setObjectName("parameterHeaderSep")
+    sep.setFixedSize(1, 20)
+
+    from PySide6.QtWidgets import QToolButton
+
+    search_btn = QToolButton(card)
+    search_btn.setObjectName("parameterSearchToggle")
+    search_btn.setCheckable(True)
+    search_btn.setAccessibleName("搜索参数")
+    search_btn.setToolTip("展开或收起参数搜索框")
+    search_btn.setIcon(studio_icon("search", role="icongray", size=16))
+    search_btn.setIconSize(QSize(16, 16))
+    search_btn.setFixedSize(28, 28)
+    search_btn.setProperty("studioIconButton", True)
+    search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    search = QLineEdit(card)
+    search.setObjectName("parameterSearch")
+    search.setPlaceholderText("搜索参数")
+    search.setAccessibleName("按物理量或材料搜索参数")
+    search.setClearButtonEnabled(True)
+    search.setFixedWidth(136)
+    search.hide()
+    search_btn.toggled.connect(lambda on: (search.setVisible(on), search.setFocus() if on else search.clear()))
+    search.textChanged.connect(
+        lambda text: (
+            search_btn.setChecked(True) if text and not search_btn.isChecked() else None,
+            panel.parameter_table.filter_names(text),
+        )
+    )
+    panel.parameter_table.rows_reloaded.connect(lambda: panel.parameter_table.filter_names(search.text()))
+
+    rel_add_btn = QPushButton("添加共享组", card)
+    rel_add_btn.setObjectName("studioRelationAddButton")
+    rel_add_btn.setIcon(studio_icon("plus", role="accent", size=15))
+    rel_add_btn.setIconSize(QSize(15, 15))
+    rel_add_btn.setFixedHeight(36)
+    rel_add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    rel_add_btn.hide()
+
+    def _trigger_relation_add() -> None:
+        idx = panel.tabs.currentIndex()
+        if idx == 1:
+            panel.sharing_editor.add_button.click()
+        elif idx == 2:
+            panel.constraint_editor.add_button.click()
+
+    rel_add_btn.clicked.connect(_trigger_relation_add)
+
+    header_rule = QFrame(card)
+    header_rule.setObjectName("parameterHeaderDivider")
+    header_rule.setFixedHeight(1)
+    header_rule.hide()
+
+    def _sync_tools(index: int | None = None) -> None:
+        tab_idx = panel.tabs.currentIndex() if index is None else index
+        compact = theme.is_compact_shell(card)
+        show = tab_idx == 0 and not compact
+        for widget in (filter_icon, filter_combo, sep, search_btn):
+            widget.setVisible(show)
+        search.setVisible(show and (search_btn.isChecked() or bool(search.text())))
+        _sync_relation_add_button(rel_add_btn, header_rule, panel, tab_idx, compact=compact)
+        mode_seg.setFixedSize(243 if compact else 276, 32)
+        panel.layout().setContentsMargins(18, 0, 18, 8) if compact else panel.layout().setContentsMargins(0, 0, 0, 0)
+        if bool(panel.parameter_table.property("compactTable")) != compact:
+            panel.parameter_table.setProperty("compactTable", compact)
+            theme.repolish(panel.parameter_table)
+        _sync_sample_inspector_mode(window, window.pipeline_nav.current_step_index(), compact=compact)
+
+    card._sync_compact_tools = _sync_tools
+    panel.tabs.currentChanged.connect(_sync_tools)
+    window.document.project_changed.connect(lambda *_: _sync_tools())
+    header.addWidget(filter_icon)
+    header.addWidget(filter_combo)
+    header.addWidget(sep)
+    header.addWidget(search_btn)
+    header.addWidget(search)
+    header.addWidget(rel_add_btn)
+    body.addWidget(header_rule)
+    body.addWidget(panel, 1)
     return card
 
 
@@ -442,6 +668,7 @@ def _canvas_column(window) -> QWidget:
     canvas.setObjectName("canvasSplitter")
     canvas.setChildrenCollapsible(False)
     overview = _overview_card(window)
+    window.parameter_card = overview
     scrolled = QWidget()
     scrolled.setObjectName("structurePaneContents")
     scrolled_layout = QVBoxLayout(scrolled)
@@ -449,6 +676,8 @@ def _canvas_column(window) -> QWidget:
     scrolled_layout.setSpacing(theme.SPACE_SM)
     scrolled_layout.addWidget(window.structure_panel)
     scrolled_layout.addWidget(overview)
+    window.measurement_card = measurement_card(window)
+    scrolled_layout.addWidget(window.measurement_card)
     stack_scroll = _scrolled("structurePanelScroll", scrolled, anchor=window.structure_panel)
     stack_scroll.setMinimumHeight(STRUCTURE_PANE_FLOOR_PX)
     # 这一段的高度请求照层堆叠自己算（``anchor``），不照整段滚动内容：默认那个封死的 360px
@@ -461,6 +690,12 @@ def _canvas_column(window) -> QWidget:
     # 而这一帧里它就是主角。搬走不改归属：``fit_panel.progress_view`` 仍是同一个对象，
     # 起停仍由 ``_project_running_state`` 控制它的可见性，只是画在中间那一列。不另外包
     # 滚动区：包了的话没在运行时留下的是一个空框，而 splitter 认的是控件自己的可见性。
+    # Keep the progress bar, stage and timing row visible above the live curve.
+    window.fit_panel.progress_view.setMinimumHeight(296)
+    window.fit_panel.progress_view.setMaximumHeight(304)
+    window.fit_panel.progress_view.canvas_tabs.currentChanged.connect(
+        lambda idx: window.fit_panel.progress_view.setMaximumHeight(16777215 if idx != 0 else 370)
+    )
     canvas.addWidget(window.fit_panel.progress_view)
     canvas.addWidget(window.central_stack)
     canvas.setStretchFactor(0, 0)
@@ -472,8 +707,20 @@ def _canvas_column(window) -> QWidget:
     _follow_canvas_tabs(window, canvas, stack_scroll, overview)
     # Keep the same operation-owned notice visible after the result step hides
     # inspectorFit, including in guided mode where the entire inspector is off.
+    layout.setContentsMargins(12, 10, 12, 10)
+    canvas.setHandleWidth(9)
     layout.addWidget(window.fit_panel.status_label)
     layout.addWidget(canvas, 1)
+    window.results_card = window.result_panel.detach_value_card()
+    layout.addWidget(window.results_card)
+    window.results_card.hide()
+    window._curve_expanded = False
+
+    def _toggle_curve_expanded(expanded: bool) -> None:
+        window._curve_expanded = bool(expanded)
+        apply_step_scope(window)
+
+    window.plot_panel.toolbar.expand_toggled.connect(_toggle_curve_expanded)
     return column
 
 
@@ -600,6 +847,11 @@ def _refit_on_structure_change(canvas: QSplitter, scroll: QScrollArea, panel: QW
     """
 
     def refit() -> None:
+        if canvas.indexOf(scroll) > 0:
+            return
+        for widget in (panel.editor.stack_card, panel.editor, panel):
+            widget.layout().invalidate()
+            widget.layout().activate()
         wanted = panel.sizeHint().height()
         total = sum(canvas.sizes())
         if total <= 0:
@@ -607,7 +859,7 @@ def _refit_on_structure_change(canvas: QSplitter, scroll: QScrollArea, panel: QW
         scroll.setMinimumHeight(min(wanted, max(total - SLD_PANE_RESERVE_PX, STRUCTURE_PANE_FLOOR_PX)))
         if canvas.sizes()[0] >= wanted:
             return
-        canvas.setSizes([wanted, max(total - wanted, 0)])
+        canvas.setSizes([wanted, 0, max(total - wanted, 0)])
 
     panel.editor.contents_resized.connect(refit)
 
@@ -625,6 +877,9 @@ def _reveal_when_relevant(window, scroll: QScrollArea, cards: dict[str, QWidget]
 
     def reveal(card: QWidget | None) -> None:
         if card is None:  # pragma: no cover - both sections are always built
+            return
+        if card is selected_layer:
+            scroll.verticalScrollBar().setValue(card.y())
             return
         # 判定本体是这张卡里的一段，不是整张卡；整张卡装着候选解列表和不确定度，比视口还
         # 高，滚到它的顶边等于把判定推到上边界之外。所以滚判定那一段自己。
@@ -653,6 +908,38 @@ def _plain_section(parent: QWidget, name: str) -> tuple[QFrame, QVBoxLayout]:
     return card, layout
 
 
+def _collapse_card_captions(card: QWidget, card_layout: QVBoxLayout, name: str, suffixes: tuple[str, ...]) -> None:
+    card_layout.setContentsMargins(0, 0, 0, 0)
+    card_layout.setSpacing(0)
+    for suffix in suffixes:
+        hdr = card.findChild(QLabel, f"{name}{suffix}")
+        if hdr is not None:
+            hdr.setMaximumHeight(0)
+
+
+def _configure_inspector_card(
+    window,
+    card: QWidget,
+    card_layout: QVBoxLayout,
+    name: str,
+    title: str | None,
+    attribute: str,
+) -> None:
+    if attribute == "selected_layer_panel":
+        _name_card_after_selection(window, card, name, title or "")
+        _collapse_card_captions(card, card_layout, name, ("Title",))
+    elif attribute == "parameter_disposition":
+        _name_card_after_parameter(window, card, name, title or "")
+    elif attribute == "live_metrics":
+        _name_card_after_batch_mode(window, card, name)
+        _collapse_card_captions(card, card_layout, name, ("Title", "Subtitle"))
+        card_layout.insertWidget(0, window.fit_panel.stage_timeline)
+    elif attribute == "quantile_panel":
+        _name_card_after_posterior(window, card, name, title or "")
+    elif attribute == "correlation_inspector":
+        _collapse_card_captions(card, card_layout, name, ("Title", "Subtitle"))
+
+
 def _inspector_column(window) -> QWidget:
     """The right column: the sections this step needs, scrolling as one body.
 
@@ -676,6 +963,8 @@ def _inspector_column(window) -> QWidget:
     # 提供，所以横线是通栏的。
     body_layout.setContentsMargins(0, 0, 0, 0)
     body_layout.setSpacing(0)
+    window.sample_card = SampleCard(window)
+    body_layout.addWidget(window.sample_card)
     cards: dict[str, QWidget] = {}
     for name, title, subtitle, attribute in INSPECTOR_SECTIONS:
         if title is None:
@@ -685,14 +974,7 @@ def _inspector_column(window) -> QWidget:
         card_layout.addWidget(getattr(window, attribute))
         body_layout.addWidget(card)
         cards[name] = card
-        if attribute == "selected_layer_panel":
-            _name_card_after_selection(window, card, name, title)
-        if attribute == "parameter_disposition":
-            _name_card_after_parameter(window, card, name, title)
-        if attribute == "live_metrics":
-            _name_card_after_batch_mode(window, card, name)
-        if attribute == "quantile_panel":
-            _name_card_after_posterior(window, card, name, title)
+        _configure_inspector_card(window, card, card_layout, name, title, attribute)
     body_layout.addStretch(1)
     # 结果那一段照设计稿只画三张卡；面板自己带的清除按钮、证据散文、状态行留给单独立起来
     # 的面板，命令改从拟合菜单进。
@@ -735,6 +1017,118 @@ def refresh_sampling_footer(window) -> None:
     window.data_panel.set_sampling_summary(window.result_panel.sampling_rule_summary() if ready else None)
 
 
+def _position_editor(window, below_curve: bool) -> None:
+    scroll = window.canvas_column.findChild(QScrollArea, "structurePanelScroll")
+    canvas = window.canvas_column.findChild(QSplitter, "canvasSplitter")
+    slot = 2 if below_curve else 0
+    compact = theme.is_compact_shell(window)
+    min_h = 232 if (below_curve and compact) else (175 if below_curve else STRUCTURE_PANE_FLOOR_PX)
+    scroll.setMinimumHeight(min_h)
+    if canvas.indexOf(scroll) == slot:
+        return
+    canvas.insertWidget(slot, scroll)
+    for index in range(canvas.count()):
+        canvas.setStretchFactor(index, int(canvas.widget(index) is window.central_stack))
+    scroll.verticalScrollBar().setValue(0)
+    height = max(canvas.height(), 500)
+    if below_curve:
+        canvas.setSizes([0, int(height * 0.565), int(height * 0.435)])
+    else:
+        canvas.setSizes([min(window.structure_panel.sizeHint().height(), height // 2), 0, height // 2])
+
+
+def _studio_inspector_for_step(step: int, fallback, *, compact: bool = False):
+    """Map loaded Studio steps 0/1/2 to their concise right-hand inspector sections."""
+    if compact and step in (0, 2):
+        return ()
+    mapping = {
+        0: ("inspectorFit",),
+        1: ("inspectorSelectedLayer",),
+        2: ("inspectorParameters", "inspectorFit"),
+    }
+    return mapping.get(step, fallback)
+
+
+def _sync_dataset_summary_budget(window, *, loaded: bool) -> None:
+    has_structure = any(ds.structure is not None for ds in window.document.project.datasets)
+    window.dataset_summary.setMaximumHeight(0 if (loaded and has_structure) else 16777215)
+
+
+def _arrange_unloaded_studio(window, visible):
+    window.measurement_card.setVisible(False)
+    window.parameter_card.setVisible(True)
+    window.parameter_card.setMinimumHeight(400)
+    window.point_model.project_points(None, None)
+    window.sample_card.setVisible(False)
+    window.structure_panel.setVisible(True)
+    window.parameters_panel.tabs.setMinimumHeight(150)
+    _position_editor(window, False)
+    return visible
+
+
+def _project_active_measurements(window, *, reading: bool) -> None:
+    if not reading:
+        window.point_model.project_points(None, None)
+        return
+    pts, mask = window.plot_panel.measurement_snapshot()
+    active_ds = next(
+        (d for d in window.document.project.datasets if d.dataset_id == window.document.active_dataset_id),
+        None,
+    )
+    window.point_model.project_points(
+        pts,
+        mask,
+        nominal=window.plot_panel.nominal_raw_intensity(),
+        fit_range=None if active_ds is None else active_ds.fit_range_two_theta_deg,
+    )
+
+
+def _arrange_studio(window, step, visible):
+    """Give the active editor the lower half of the curve view without duplicating controls."""
+    loaded = window.plot_panel.active_data_available() and bool(window.document.project.datasets)
+    _sync_dataset_summary_budget(window, loaded=loaded)
+    if not loaded:
+        return _arrange_unloaded_studio(window, visible)
+    reading = step == 0
+    editing = step == 2
+    in_table = editing or reading
+    window.measurement_card.setVisible(reading)
+    window.parameter_card.setVisible(not reading)
+    _project_active_measurements(window, reading=reading)
+    window.sample_card.setVisible(in_table)
+    window.structure_panel.setVisible(not in_table)
+    compact = theme.is_compact_shell(window)
+    _sync_sample_inspector_mode(window, step, compact=compact)
+    card_floor = 200 if compact else 400
+    window.parameters_panel.tabs.setMinimumHeight(86 if (editing and compact) else 150)
+    window.parameter_card.setMinimumHeight(card_floor)
+    window.measurement_card.setMinimumHeight(card_floor)
+    _position_editor(window, in_table)
+    return _studio_inspector_for_step(step, visible, compact=compact)
+
+
+def _show_result_table(window, step) -> None:
+    panel = window.plot_panel
+    expanded = bool(getattr(window, "_curve_expanded", False))
+    show = step == RESULT_STEP_INDEX and not window.guidance_is_visible() and not expanded
+    window.results_card.setVisible(show and panel.active_analysis_view() is None)
+
+
+def _sync_canvas_step_panes(window, step: int) -> None:
+    """Update central layer-stack and progress-view visibility for the active step."""
+    if window.guidance_is_visible():
+        return
+    expanded = bool(getattr(window, "_curve_expanded", False))
+    stack_pane = window.canvas_column.findChild(QWidget, "structurePanelScroll")
+    if stack_pane is not None:
+        stack_pane.setVisible(step in STEPS_WITH_LAYER_STACK and not expanded)
+    progress_view = window.fit_panel.progress_view
+    if progress_view.pages.currentIndex() == 0:
+        has_joint = not progress_view.joint_label.isHidden()
+        progress_view.setMaximumHeight(375 if has_joint else 304)
+    progress_view.setVisible((window.fit_panel.is_running or step == RUNNING_STEP_INDEX) and not expanded)
+
+
 def apply_step_scope(window, step: int | None = None) -> None:
     """Show the canvas and inspector content the project's current step calls for.
 
@@ -758,16 +1152,22 @@ def apply_step_scope(window, step: int | None = None) -> None:
     # 帧⑤ 与帧① 是同一个流程步，换的是画布那一页——所以这一层按步骤挑完之后，还要再问一次
     # 画布此刻在看什么。只在右栏摆着结果那张卡时替换：拟合中（第 3 步）右栏是进度，那一帧
     # 不该被分析页的选择改掉。
-    if "inspectorResults" in visible and _uncertainty_evidence_is_ready(window):
-        visible = UNCERTAINTY_INSPECTOR_SECTIONS
+    on_uncertainty = "inspectorResults" in visible and window.plot_panel.active_analysis_view() == "uncertainty"
+    window.pipeline_nav.set_uncertainty_view_active(on_uncertainty)
+    if on_uncertainty:
+        if _uncertainty_evidence_is_ready(window):
+            visible = UNCERTAINTY_INSPECTOR_SECTIONS
+        elif window.plot_panel.uncertainty_workspace.ranked_pairs():
+            window.correlation_inspector.set_ranked_pairs(window.plot_panel.uncertainty_workspace.ranked_pairs())
+            visible = ("inspectorCorrelation",)
+    _show_result_table(window, step)
+    visible = _arrange_studio(window, step, visible)
     for name, card in cards.items():
         card.setVisible(name in visible)
     # 末段的横线要摘掉，而哪一段是末段刚刚才定下来：``cards`` 按 ``INSPECTOR_SECTIONS`` 的
     # 次序遍历，就是它们在栏里自上而下的次序。
     theme.mark_last_section(cards.values())
-    stack_pane = window.canvas_column.findChild(QWidget, "structurePanelScroll")
-    if stack_pane is not None and not window.guidance_is_visible():
-        stack_pane.setVisible(step in STEPS_WITH_LAYER_STACK)
+    _sync_canvas_step_panes(window, step)
     # 画布跟着同一个步骤收窄。绘图栈的四段此前全都常驻，和检视器五段常驻是同一个毛病的
     # 另一半：每段分到 ~180px，帧⑤ 的两张子图叠在一起、SLD 剖面掉到折叠线以下。
     window.plot_panel.set_step_scope(step)
@@ -793,6 +1193,7 @@ def follow_pipeline_step(window) -> None:
     那条边——判定卡此刻已经填好，等项目提交完再换步会让它闪一下才出现。
     """
     window.pipeline_nav.step_changed.connect(lambda _index: apply_step_scope(window))
+    window.document.project_changed.connect(lambda _project: apply_step_scope(window))
     # 联合批量那行「N 共享 + M 独立」要数自由参数，而 ``describe_parameters`` 会读源文件——
     # 参数面板已经为参数表编译过一次，左栏订阅那个结果而不是自己再读一遍。
     window.parameters_panel.definitions_changed.connect(window.pipeline_nav.set_parameter_definitions)
@@ -813,6 +1214,8 @@ def follow_pipeline_step(window) -> None:
         lambda running: apply_step_scope(window, RUNNING_STEP_INDEX if running else None)
     )
     window.fit_panel.result_published.connect(lambda _result: apply_step_scope(window, RESULT_STEP_INDEX))
+    window.plot_panel.view_changed.connect(lambda _index: apply_step_scope(window))
+    window.pipeline_nav.return_to_results_requested.connect(lambda: window.plot_panel.select_view("log"))
 
 
 def _pin_columns(splitter: QSplitter) -> None:
@@ -859,28 +1262,53 @@ class PinnedColumnSplitter(QSplitter):
 
     def _clamped(self, sizes: list[int]) -> list[int]:
         # 画布该有的那一份按分割器此刻的宽度算：两侧都退回预算之后剩给它的就是这么多。
-        floor = min(CANVAS_COLUMN_FLOOR, self.width() - 2 * self.handleWidth() - LEFT_COLUMN_WIDTH - RIGHT_COLUMN_WIDTH)
+        left_budget, right_budget = column_budgets(self)
+        canvas_floor = MINIMUM_SHELL_WIDTH - left_budget - right_budget
+        floor = min(canvas_floor, self.width() - 2 * self.handleWidth() - left_budget - right_budget)
         if len(sizes) != 3 or floor <= 0 or sizes[1] >= floor:
             return sizes
         left, canvas, right = sizes
         short = floor - canvas
-        from_left = min(short, max(left - LEFT_COLUMN_WIDTH, 0))
-        from_right = min(short - from_left, max(right - RIGHT_COLUMN_WIDTH, 0))
+        from_left = min(short, max(left - left_budget, 0))
+        from_right = min(short - from_left, max(right - right_budget, 0))
         return [left - from_left, canvas + from_left + from_right, right - from_right]
 
 
 def apply_default_columns(splitter: QSplitter) -> None:
-    """Give the side columns their budgets and the canvas whatever is left.
-
-    Written as a function because three callers need the same arithmetic: the
-    initial assembly, the first ``showEvent`` (before which the splitter has no
-    width to divide), and ``reset_layout``.  Qt raises a requested size to the
-    widget's own minimum, so a column asking for more than its budget silently
-    takes it -- which is what the ``fits_its_budget`` contracts measure.
-    """
+    """Give the side columns their budgets and the canvas whatever is left."""
+    left_budget, right_budget = column_budgets(splitter)
     total = sum(splitter.sizes()) or splitter.width()
-    canvas = max(total - LEFT_COLUMN_WIDTH - RIGHT_COLUMN_WIDTH, 1)
-    splitter.setSizes([LEFT_COLUMN_WIDTH, canvas, RIGHT_COLUMN_WIDTH])
+    canvas = max(total - left_budget - right_budget, 1)
+    splitter.setSizes([left_budget, canvas, right_budget])
+
+
+def sync_compact_shell(window, compact: bool) -> None:
+    """Synchronize rails, plot header, parameter card, and column budgets for compact viewports."""
+    guide_wrap = window.nav_column.findChild(QWidget, "studioRailGuideWrap")
+    if guide_wrap is not None:
+        guide_wrap.setVisible(not compact)
+    window.data_panel.set_compact_mode(compact)
+    window.pipeline_nav.set_compact_mode(compact)
+    pipe_scroll = window.nav_column.findChild(QScrollArea, "pipelineNavScroll")
+    if pipe_scroll is not None:
+        map_h = window.pipeline_nav.map_height() + 2
+        pipe_scroll.setMinimumHeight(map_h)
+        pipe_scroll.setMaximumHeight(map_h)
+    window.plot_panel.set_compact_mode(compact)
+    sync_tools = getattr(window.parameter_card, "_sync_compact_tools", None)
+    if callable(sync_tools):
+        sync_tools()
+    window.sample_card._place_conditions(window.nav_column)
+    apply_default_columns(window.workspace_splitter)
+    apply_step_scope(window)
+    canvas = window.canvas_column.findChild(QSplitter, "canvasSplitter")
+    if canvas is not None and canvas.height() > 100 and window.parameter_card.isVisible():
+        h = canvas.height()
+        canvas.setSizes([0, int(h * 0.56), int(h * 0.44)])
+    table = window.parameters_panel.parameter_table
+    table._apply_prior_width()
+    table._apply_bounds_widths()
+    table._apply_name_width()
 
 
 def _layer_bounds_lookup(window):
@@ -929,7 +1357,8 @@ def _build_panels(window, document) -> None:
     # 「参数化」那一段里，而面板自己带着的那张表在画布列。检视器按属性名取段，所以这里把
     # 这一件零件抬到窗口上，和 ``live_metrics`` 一样，而不是复制一份。
     window.parameter_disposition = window.parameters_panel.disposition
-    window.fit_panel = FitPanel(document)
+    window.fit_panel = FitPanel(document, studio_mode=True)
+    window.stage_timeline = window.fit_panel.stage_timeline
     # 指标视图归拟合面板所有——喂它的是同一条 ``progress_changed``，起停也随同一次运行。
     # 检视器按属性名取段，所以这里把它抬到窗口上，而不是复制一份。
     window.live_metrics = window.fit_panel.live_metrics
@@ -939,14 +1368,33 @@ def _build_panels(window, document) -> None:
     window.convergence_panel = window.result_panel.convergence_panel
     window.quantile_panel = window.result_panel.quantile_panel
     window.bootstrap_panel = window.result_panel.bootstrap_panel
+    window.correlation_inspector = StudioCorrelationInspector()
     window.plot_panel = PlotPanel()
+    window.plot_panel.uncertainty_workspace.pairs_projected.connect(window.correlation_inspector.set_ranked_pairs)
+    window.plot_panel.uncertainty_workspace.pair_selected.connect(window.correlation_inspector.select_pair)
+    window.correlation_inspector.profile_requested.connect(
+        lambda: window.plot_panel.uncertainty_workspace.set_subpage("profile")
+    )
+    window.correlation_inspector.mcmc_requested.connect(
+        lambda: window.result_panel.open_uncertainty_dialog(sampling=True).show()
+    )
     editor = window.structure_panel.editor
     window.selected_layer_panel = SelectedLayerCard(
         editor.replace_component,
         _layer_bounds_lookup(window),
         _layer_locks_lookup(window),
+        studio_mode=True,
+        commit_sublayer=editor.replace_sublayer,
+        on_view_parameters=lambda: window.pipeline_nav.select_step(2),
+        on_edit_transition=editor._choose_layer,
+        on_edit_periodic=editor._edit_selected,
     )
-    editor.component_selected.connect(window.selected_layer_panel.show_component)
+    if window.selected_layer_panel._studio_chrome is not None:
+        more_menu = QMenu(window.selected_layer_panel)
+        for act in (editor.accept_oxide_action, *editor.row_menu.actions()):
+            more_menu.addAction(act)
+        window.selected_layer_panel._studio_chrome.more_button.setMenu(more_menu)
+    editor.studio_item_selected.connect(window.selected_layer_panel.show_studio_selection)
     _follow_layer_picks(editor, window.parameters_panel.focus_component, window.plot_panel.highlight_component)
     # 状态栏那一段读的是同一次选中：设计稿帧③ 屏幕最下面写「选中：a-Si」。
     from xrr_fitter.gui import chrome
@@ -958,13 +1406,13 @@ def _build_panels(window, document) -> None:
     window.structure_diagnostics_panel = _structure_diagnostics_hint(document)
     window.pipeline_nav = PipelineNav(document)
     window.dataset_summary = _detached_summary(window.data_panel)
-    # 设计稿栏上写的是「导出…」：省略号表示按下去先开对话框问导出什么、导到哪，不是当场
-    # 就往磁盘写。要念的完整名字由 ``accessibleName`` 承担。
-    window.export_button = QPushButton("导出…")
+    window.export_button = QPushButton("导出")
     window.export_button.setObjectName("exportResultsButton")
     window.export_button.setAccessibleName("导出拟合结果")
     window.export_button.setToolTip("将当前项目的拟合结果导出到所选目录")
-    # 字形只挂在 文件 菜单那条 QAction 上：设计稿命令栏这枚是 ``.btn`` 纯文字格。
+    window.export_button.setIcon(studio_icon("down", role="body", size=17))
+    window.export_button.setIconSize(QSize(17, 17))
+    window.export_button.setCursor(Qt.CursorShape.PointingHandCursor)
     window.export_button.clicked.connect(window.export_results_dialog)
     # Guidance and the plot share the canvas: they are two surfaces onto one
     # project, so a stack swaps them without either being rebuilt.

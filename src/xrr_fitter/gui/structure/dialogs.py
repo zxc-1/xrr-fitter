@@ -8,19 +8,26 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QDoubleSpinBox,
-    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
+    QSizePolicy,
     QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 import xrr_fitter.api as api
+from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.dialog_template import dialog_layout, stacked_field, studio_dialog_footer, studio_info_banner
 from xrr_fitter.gui.structure.fields import (
     NominalDensity,
     density_editor,
@@ -29,6 +36,8 @@ from xrr_fitter.gui.structure.fields import (
     show_rejection,
     table_cell,
 )
+from xrr_fitter.gui.studio_dialog_previews import GradientSldPreviewWidget, TransitionPreviewWidget
+from xrr_fitter.gui.studio_widgets import ToggleSwitch
 
 # 梯度层的 SLD 按 10⁻⁶ Å⁻² 输入，和 SLD 剖面图的纵轴同一个单位。
 SLD_DISPLAY_SCALE = 1e6
@@ -52,45 +61,155 @@ class LayerDialog(QDialog):
         self._layer: api.LayerSpec | None = None
         self.name_editor = QLineEdit()
         self.name_editor.setObjectName("layerNameInput")
+        self.name_editor.setMinimumHeight(38)
         self.formula_editor = QLineEdit()
         self.formula_editor.setObjectName("layerFormulaInput")
+        self.formula_editor.setMinimumHeight(38)
         self.density_editor = density_editor("layerDensityInput")
+        self.density_editor.setSuffix(" g/cm³")
         self._density = NominalDensity(self.formula_editor, self.density_editor)
         self.thickness_editor = number_editor("layerThicknessInput", 0.2, 1.0)
+        self.thickness_editor.setSuffix(" nm")
         self.roughness_editor = number_editor("layerRoughnessInput", 0.0)
-        self.transition_toggle = QCheckBox()
+        self.roughness_editor.setSuffix(" nm")
+        self.transition_toggle = ToggleSwitch()
         self.transition_toggle.setObjectName("layerTransitionToggle")
         self.transition_toggle.setAccessibleName("启用界面过渡")
         self.transition_toggle.setToolTip("用可归一化的过渡函数族替代 Névot-Croce 粗糙度")
         self.microslab_editor = number_editor("layerMicroslabInput", 0.001, 0.1)
+        self.microslab_editor.setSuffix(" nm")
+        for spin in (self.density_editor, self.thickness_editor, self.roughness_editor, self.microslab_editor):
+            spin.setMinimumHeight(38)
         self.branch_table = QTableWidget(2, 3)
         self.branch_table.setObjectName("layerTransitionTable")
         self.branch_table.setHorizontalHeaderLabels(("过渡类型", "权重", "宽度 (nm)"))
+        self.branch_table.horizontalHeader().setFixedHeight(37)
+        self.branch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.branch_table.verticalHeader().setVisible(False)
+        self.branch_table.verticalHeader().setDefaultSectionSize(46)
+        self.branch_table.setShowGrid(False)
+        self.branch_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.branch_table.setFixedHeight(37 + 2 * 46 + 2)
+        for row_idx, defaults in enumerate((("erf", "0.700", "0.300"), ("linear", "0.300", "0.120"))):
+            for col_idx, val in enumerate(defaults):
+                item = QTableWidgetItem(val)
+                if col_idx > 0:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.branch_table.setItem(row_idx, col_idx, item)
+        self.transition_preview = TransitionPreviewWidget(self)
+        self._weight_sum_lbl = QLabel("1.000", self)
+        self._weight_sum_lbl.setObjectName("studioFreeCount")
         self.error_label = QLabel()
         self.error_label.setObjectName("layerDialogError")
         self.error_label.setWordWrap(True)
+        self._error_banner, _ = studio_info_banner(kind="error", label=self.error_label, parent=self)
+        self._error_banner.hide()
         self.error_label.hide()
         self.buttons = dialog_buttons("layerDialogButtons")
+        localize_standard_buttons(self.buttons, confirm="添加膜层")
         self.buttons.accepted.connect(self._accept_fields)
         self.buttons.rejected.connect(self.reject)
         self.transition_toggle.toggled.connect(self._sync_transition_inputs)
+        self.branch_table.itemChanged.connect(self._refresh_transition_preview)
         self._arrange()
         self._sync_transition_inputs(False)
 
     def _arrange(self) -> None:
-        form = QFormLayout()
-        form.addRow("名称", self.name_editor)
-        form.addRow("化学式", self.formula_editor)
-        form.addRow("密度 (g/cm³)", self.density_editor)
-        form.addRow("厚度 (nm)", self.thickness_editor)
-        form.addRow("粗糙度 (nm)", self.roughness_editor)
-        form.addRow("界面过渡", self.transition_toggle)
-        form.addRow("切片上限 (nm)", self.microslab_editor)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.branch_table)
-        layout.addWidget(self.error_label)
-        layout.addWidget(self.buttons)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        top_grid = QGridLayout()
+        top_grid.setHorizontalSpacing(14)
+        top_grid.setVerticalSpacing(12)
+        top_grid.addWidget(stacked_field("膜层名称", self.name_editor), 0, 0)
+        top_grid.addWidget(stacked_field("材料化学式", self.formula_editor), 0, 1)
+
+        geom_row = QHBoxLayout()
+        geom_row.setSpacing(18)
+        geom_row.addWidget(stacked_field("厚度  d", self.thickness_editor), 1)
+        geom_row.addWidget(stacked_field("密度  ρ", self.density_editor), 1)
+        geom_row.addWidget(stacked_field("粗糙度  σ", self.roughness_editor), 1)
+
+        rule = QFrame(self)
+        rule.setObjectName("studioDialogHeaderDivider")
+        rule.setFixedHeight(1)
+
+        toggle_row = QHBoxLayout()
+        toggle_lbl = QLabel("界面过渡")
+        toggle_lbl.setProperty("sectionHeader", True)
+        toggle_lbl.setBuddy(self.transition_toggle)
+        toggle_row.addWidget(toggle_lbl)
+        toggle_row.addStretch(1)
+        toggle_row.addWidget(self.transition_toggle)
+
+        self._transition_hint = QLabel("默认用粗糙度描述界面。开启过渡后可设置分支、权重与切片上限。")
+        self._transition_hint.setProperty("mutedText", True)
+
+        self._transition_box = QWidget(self)
+        trans_box_layout = QVBoxLayout(self._transition_box)
+        trans_box_layout.setContentsMargins(0, 0, 0, 0)
+        trans_box_layout.setSpacing(14)
+        trans_cols = QHBoxLayout()
+        trans_cols.setSpacing(20)
+        left_trans = QVBoxLayout()
+        left_trans.setSpacing(12)
+        left_trans.addWidget(stacked_field("切片上限", self.microslab_editor))
+        left_trans.addWidget(self.transition_preview)
+        trans_cols.addLayout(left_trans)
+
+        right_trans = QVBoxLayout()
+        right_trans.setSpacing(10)
+        branch_wrap = QFrame(self._transition_box)
+        branch_wrap.setObjectName("studioEvidenceTableWrap")
+        branch_wrap.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        bw_box = QVBoxLayout(branch_wrap)
+        bw_box.setContentsMargins(1, 1, 1, 1)
+        bw_box.setSpacing(0)
+        bw_box.addWidget(self.branch_table)
+        right_trans.addWidget(branch_wrap)
+        w_row = QHBoxLayout()
+        w_cap = QLabel("总权重", self._transition_box)
+        w_cap.setProperty("mutedText", True)
+        w_row.addWidget(w_cap)
+        w_row.addStretch(1)
+        w_row.addWidget(self._weight_sum_lbl)
+        right_trans.addLayout(w_row)
+        trans_cols.addLayout(right_trans, 1)
+
+        info_banner, _ = studio_info_banner(
+            "过渡函数已定义界面宽度。启用后，粗糙度输入框会锁定。",
+            kind="info",
+            parent=self._transition_box,
+        )
+        trans_box_layout.addLayout(trans_cols)
+        trans_box_layout.addWidget(info_banner)
+
+        f_rule, f_bar, _ = studio_dialog_footer(self.buttons, "显示长度单位为 nm", parent=self)
+        layout = dialog_layout(self, "样品结构   /   在选中层下方插入", 782, icon_name="stack")
+        layout.addLayout(top_grid)
+        layout.addLayout(geom_row)
+        layout.addWidget(rule)
+        layout.addLayout(toggle_row)
+        layout.addWidget(self._transition_hint)
+        layout.addWidget(self._transition_box)
+        layout.addWidget(self._error_banner)
+        layout.addStretch(1)
+        layout.addWidget(f_rule)
+        layout.addWidget(f_bar)
+        self._sync_transition_inputs(self.transition_toggle.isChecked())
+
+    def _refresh_transition_preview(self, *_args: object) -> None:
+        parsed: list[tuple[str, float, float]] = []
+        for row in range(self.branch_table.rowCount()):
+            cells = [self.branch_table.item(row, col) for col in range(3)]
+            if any(c is None or not c.text().strip() for c in cells):
+                continue
+            try:
+                parsed.append((cells[0].text().strip(), float(cells[1].text()), float(cells[2].text())))
+            except ValueError:
+                continue
+        if parsed:
+            self.transition_preview.set_branches(tuple(parsed))
+            self._weight_sum_lbl.setText(f"{sum(item[1] for item in parsed):.3f}")
 
     def _sync_transition_inputs(self, enabled: bool) -> None:
         """Make the roughness/transition exclusion visible before commit time.
@@ -104,6 +223,11 @@ class LayerDialog(QDialog):
             self.roughness_editor.setValue(0.0)
         self.microslab_editor.setEnabled(enabled)
         self.branch_table.setEnabled(enabled)
+        self.transition_preview.setEnabled(enabled)
+        if hasattr(self, "_transition_box"):
+            self._transition_box.setVisible(enabled)
+            self._transition_hint.setVisible(not enabled)
+            self.adjustSize()
 
     def _branch_at(self, row: int) -> api.TransitionBranch:
         kind, weight, width = (table_cell(self.branch_table, row, column, "transition branch") for column in range(3))
@@ -132,6 +256,7 @@ class LayerDialog(QDialog):
             show_rejection(self, self.error_label, error, self.formula_editor)
             return
         self._layer = candidate
+        self._error_banner.hide()
         self.error_label.hide()
         self.accept()
 
@@ -154,40 +279,58 @@ class BackingDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("backingDialog")
-        self.setWindowTitle("编辑基底")
-        self.setAccessibleName("编辑基底")
+        self.setWindowTitle("编辑半无限基底")
+        self.setAccessibleName("编辑半无限基底")
         self.setModal(True)
         self._commit_backing = commit_backing
         self._backing: api.MaterialSpec | None = None
         self._roughness_a: float | None = None
         self.formula_editor = QLineEdit()
         self.formula_editor.setObjectName("backingFormulaInput")
+        self.formula_editor.setMinimumHeight(38)
         self.formula_editor.setText("" if backing.formula is None else backing.formula)
         self.density_editor = density_editor("backingDensityInput")
+        self.density_editor.setMinimumHeight(38)
+        self.density_editor.setSuffix(" g/cm³")
         self._density = NominalDensity(self.formula_editor, self.density_editor, backing.bulk_density_g_cm3)
         self.roughness_editor = number_editor(
             "backingRoughnessInput",
             0.0,
             roughness_a / 10.0,
         )
+        self.roughness_editor.setMinimumHeight(38)
+        self.roughness_editor.setSuffix(" nm")
         self.error_label = QLabel()
         self.error_label.setObjectName("backingDialogError")
         self.error_label.setWordWrap(True)
+        self._error_banner, _ = studio_info_banner(kind="error", label=self.error_label, parent=self)
+        self._error_banner.hide()
         self.error_label.hide()
         self.buttons = dialog_buttons("backingDialogButtons")
+        localize_standard_buttons(self.buttons, confirm="保存基底")
         self.buttons.accepted.connect(self._accept_fields)
         self.buttons.rejected.connect(self.reject)
         self._arrange()
 
     def _arrange(self) -> None:
-        form = QFormLayout()
-        form.addRow("化学式", self.formula_editor)
-        form.addRow("密度 (g/cm³)", self.density_editor)
-        form.addRow("连接界面粗糙度 (nm)", self.roughness_editor)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.error_label)
-        layout.addWidget(self.buttons)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(16)
+        grid.addWidget(stacked_field("材料化学式", self.formula_editor), 0, 0)
+        grid.addWidget(stacked_field("密度  ρ", self.density_editor), 0, 1)
+        grid.addWidget(stacked_field("连接界面粗糙度  σ", self.roughness_editor), 1, 0, 1, 2)
+        info_banner, _ = studio_info_banner("此处的粗糙度描述最下方有限层与基底的界面。", kind="info", parent=self)
+        f_rule, f_bar, _ = studio_dialog_footer(self.buttons, "半无限介质无需输入厚度", parent=self)
+        layout = dialog_layout(self, "当前结构   /   末端介质", 664, icon_name="stack")
+        layout.addLayout(grid)
+        layout.addWidget(info_banner)
+        layout.addWidget(self._error_banner)
+        layout.addStretch(1)
+        layout.addWidget(f_rule)
+        layout.addWidget(f_bar)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return QSize(664, 484)
 
     def _accept_fields(self) -> None:
         try:
@@ -201,6 +344,7 @@ class BackingDialog(QDialog):
             return
         self._backing = backing
         self._roughness_a = roughness_a
+        self._error_banner.hide()
         self.error_label.hide()
         self.accept()
 
@@ -234,40 +378,103 @@ class GradientDialog(QDialog):
         self._gradient: api.GradientLayerSpec | None = None
         self.name_editor = QLineEdit()
         self.name_editor.setObjectName("gradientNameInput")
+        self.name_editor.setMinimumHeight(38)
         self.upper_editor = _sld_number("gradientUpperSldInput", -1_000_000.0)
         self.upper_absorption_editor = _sld_number("gradientUpperAbsorptionInput", 0.0)
         self.lower_editor = _sld_number("gradientLowerSldInput", -1_000_000.0)
         self.lower_absorption_editor = _sld_number("gradientLowerAbsorptionInput", 0.0)
         self.thickness_editor = number_editor("gradientThicknessInput", 0.2, 1.0)
+        self.thickness_editor.setSuffix(" nm")
         self.roughness_editor = number_editor("gradientRoughnessInput", 0.0)
+        self.roughness_editor.setSuffix(" nm")
         self.microslab_editor = number_editor("gradientMicroslabInput", 0.001, 0.1)
+        self.microslab_editor.setSuffix(" nm")
+        for spin in (
+            self.upper_editor,
+            self.upper_absorption_editor,
+            self.lower_editor,
+            self.lower_absorption_editor,
+            self.thickness_editor,
+            self.roughness_editor,
+            self.microslab_editor,
+        ):
+            spin.setMinimumHeight(38)
+        self.sld_preview = GradientSldPreviewWidget(self)
         self.error_label = QLabel()
         self.error_label.setObjectName("gradientDialogError")
         self.error_label.setWordWrap(True)
+        self._error_banner, _ = studio_info_banner(kind="error", label=self.error_label, parent=self)
+        self._error_banner.hide()
         self.error_label.hide()
         self.buttons = dialog_buttons("gradientDialogButtons")
+        localize_standard_buttons(self.buttons, confirm="添加梯度层" if gradient is None else "保存梯度层")
         self.buttons.accepted.connect(self._accept_fields)
         self.buttons.rejected.connect(self.reject)
-        # 每只框预填时显示的值与它背后的原值；确定时框里还是那个数，就交回原值。
         self._exact: dict[QDoubleSpinBox, tuple[float, float]] = {}
         if gradient is not None:
             self._prefill(gradient)
+        for spin in (self.upper_editor, self.upper_absorption_editor, self.lower_editor, self.lower_absorption_editor):
+            spin.valueChanged.connect(self._refresh_sld_preview)
+        self._refresh_sld_preview()
         self._arrange()
 
+    def _refresh_sld_preview(self, *_args: object) -> None:
+        self.sld_preview.set_sld_endpoints(
+            self.upper_editor.value(),
+            self.upper_absorption_editor.value(),
+            self.lower_editor.value(),
+            self.lower_absorption_editor.value(),
+        )
+
     def _arrange(self) -> None:
-        form = QFormLayout()
-        form.addRow("名称", self.name_editor)
-        form.addRow("上侧 SLD 实部 (10⁻⁶ Å⁻²)", self.upper_editor)
-        form.addRow("上侧 SLD 吸收 (10⁻⁶ Å⁻²)", self.upper_absorption_editor)
-        form.addRow("下侧 SLD 实部 (10⁻⁶ Å⁻²)", self.lower_editor)
-        form.addRow("下侧 SLD 吸收 (10⁻⁶ Å⁻²)", self.lower_absorption_editor)
-        form.addRow("厚度 (nm)", self.thickness_editor)
-        form.addRow("上界面粗糙度 (nm)", self.roughness_editor)
-        form.addRow("切片上限 (nm)", self.microslab_editor)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.error_label)
-        layout.addWidget(self.buttons)
+        top_grid = QGridLayout()
+        top_grid.setHorizontalSpacing(18)
+        top_grid.setVerticalSpacing(14)
+        top_grid.addWidget(stacked_field("膜层名称", self.name_editor), 0, 0)
+        top_grid.addWidget(stacked_field("厚度  d", self.thickness_editor), 0, 1)
+        top_grid.addWidget(stacked_field("上界面粗糙度  σ", self.roughness_editor), 1, 0)
+        top_grid.addWidget(stacked_field("切片上限", self.microslab_editor), 1, 1)
+
+        mid_rule = QFrame(self)
+        mid_rule.setObjectName("studioDialogHeaderDivider")
+        mid_rule.setFixedHeight(1)
+
+        sld_heading = QLabel("散射长度密度  /  SLD")
+        sld_heading.setProperty("sectionHeader", True)
+        sld_grid = QGridLayout()
+        sld_grid.setHorizontalSpacing(16)
+        sld_grid.setVerticalSpacing(14)
+        sld_grid.addWidget(stacked_field("上侧实部", self.upper_editor), 0, 0)
+        sld_grid.addWidget(stacked_field("上侧吸收", self.upper_absorption_editor), 0, 1)
+        sld_grid.addWidget(stacked_field("下侧实部", self.lower_editor), 1, 0)
+        sld_grid.addWidget(stacked_field("下侧吸收", self.lower_absorption_editor), 1, 1)
+
+        sld_split = QHBoxLayout()
+        sld_split.setSpacing(20)
+        sld_left = QVBoxLayout()
+        sld_left.addLayout(sld_grid)
+        sld_split.addLayout(sld_left, 1)
+        sld_split.addWidget(self.sld_preview, 1)
+
+        info_banner, _ = studio_info_banner(
+            "按深度对 SLD 实部和吸收分别插值，切片上限控制离散精度。",
+            kind="info",
+            parent=self,
+        )
+        f_rule, f_bar, _ = studio_dialog_footer(self.buttons, "SLD 单位为 10⁻⁶ Å⁻²", parent=self)
+        layout = dialog_layout(self, "线性 SLD 梯度   /   从上界面到下界面", 866, icon_name="curve")
+        layout.addLayout(top_grid)
+        layout.addWidget(mid_rule)
+        layout.addWidget(sld_heading)
+        layout.addLayout(sld_split)
+        layout.addWidget(info_banner)
+        layout.addWidget(self._error_banner)
+        layout.addStretch(1)
+        layout.addWidget(f_rule)
+        layout.addWidget(f_bar)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return QSize(866, 730)
 
     def _prefill(self, gradient: api.GradientLayerSpec) -> None:
         self.name_editor.setText(gradient.name)
@@ -306,6 +513,7 @@ class GradientDialog(QDialog):
             show_rejection(self, self.error_label, error)
             return
         self._gradient = candidate
+        self._error_banner.hide()
         self.error_label.hide()
         self.accept()
 

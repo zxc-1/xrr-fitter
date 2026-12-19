@@ -117,4 +117,4 @@ def test_pipeline_nav_dot_marks_completed_steps(qtbot, tmp_path) -> None:
 
     for i in range(current):
         dot = nav.findChild(QLabel, f"pipelineDot_{nav.step_titles()[i]}")
-        assert dot.text() == "✓", f"step {i} should be completed"
+        assert dot.property("stepState") == "done", f"step {i} should be completed"

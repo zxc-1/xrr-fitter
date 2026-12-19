@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
-    QFormLayout,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QTreeWidget,
@@ -21,7 +21,15 @@ from PySide6.QtWidgets import (
 )
 
 import xrr_fitter.api as api
+from xrr_fitter.gui import theme
 from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.dialog_template import (
+    dialog_layout,
+    stacked_field,
+    studio_dialog_footer,
+    studio_info_banner,
+    style_dialog_buttons,
+)
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.parameters.constraint_text import (
     OPERATOR_TEXTS,
@@ -33,17 +41,35 @@ from xrr_fitter.gui.parameters.constraint_text import (
     parameter_labels,
     reference_label,
 )
+from xrr_fitter.gui.sizing import CompactDoubleSpinBox
+from xrr_fitter.gui.studio_icons import studio_icon
+from xrr_fitter.gui.studio_relation_helpers import (
+    StudioStatusPillTreeDelegate,
+    eval_constraint_node,
+    evaluate_project_constraints,
+    format_internal_value,
+)
 
 # The binary operators the builder can reduce with; leaf operands ("ref",
 # "const") are pushed directly and are never selected as an operator.
 BINARY_OPERATORS = ("add", "sub", "mul", "div", "pow")
 
 
-def _command_button(text: str, name: str, tooltip: str, slot: Callable[[], None]) -> QPushButton:
+def _command_button(
+    text: str,
+    name: str,
+    tooltip: str,
+    slot: Callable[[], None],
+    *,
+    icon_name: str | None = None,
+) -> QPushButton:
     button = QPushButton(text)
     button.setObjectName(name)
     button.setAccessibleName(text)
     button.setToolTip(tooltip)
+    if icon_name is not None:
+        button.setIcon(studio_icon(icon_name, role="body", size=15))
+        button.setIconSize(QSize(15, 15))
     button.clicked.connect(slot)
     return button
 
@@ -63,11 +89,39 @@ class ConstraintEditor(QWidget):
     def __init__(self, document: ProjectDocument) -> None:
         super().__init__()
         self.document = document
+        self._studio_hosted = False
         self.setObjectName("constraintEditor")
         self.tree = QTreeWidget()
         self.tree.setObjectName("constraintTree")
         self.tree.setAccessibleName("表达式约束列表")
-        self.tree.setHeaderLabels(("目标参数", "表达式"))
+        self.tree.setHeaderLabels(("目标参数", "表达式", "结果", "状态"))
+        hdr = self.tree.header()
+        hdr.setFixedHeight(37)
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.tree.setColumnWidth(0, 215)
+        self.tree.setColumnWidth(2, 132)
+        self.tree.setColumnWidth(3, 142)
+        hdr.model().setHeaderData(
+            2,
+            Qt.Orientation.Horizontal,
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            Qt.ItemDataRole.TextAlignmentRole,
+        )
+        self.tree.setItemDelegate(
+            StudioStatusPillTreeDelegate(mono_col=2, pill_col=3, pill_role="accent", parent=self.tree)
+        )
+
+        self._table_wrap = QFrame(self)
+        self._table_wrap.setObjectName("constraintTableWrap")
+        wrap_box = QVBoxLayout(self._table_wrap)
+        wrap_box.setContentsMargins(1, 1, 1, 1)
+        wrap_box.setSpacing(0)
+        wrap_box.addWidget(self.tree)
+
         self.error_label = QLabel()
         self.error_label.setObjectName("constraintValidationError")
         self.error_label.setAccessibleName("约束校验错误")
@@ -87,13 +141,32 @@ class ConstraintEditor(QWidget):
         commands.addWidget(self.add_button)
         commands.addWidget(self.delete_button)
         commands.addStretch(1)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(commands)
-        layout.addWidget(self.tree)
-        layout.addWidget(self.error_label)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(12)
+        self._layout.addLayout(commands)
+        self._layout.addWidget(self._table_wrap, 1)
+        self._banner, _ = studio_info_banner(
+            "约束关系使用内部单位。长度常数 70 Å 对应界面中的 7.00 nm。", kind="info", parent=self
+        )
+        self._layout.addWidget(self._banner)
+        self._layout.addWidget(self.error_label)
         self._labels: tuple[object, dict[api.ParameterReference, str]] | None = None
         document.project_changed.connect(self._render)
+        self._render()
+
+    def set_studio_hosted(self, hosted: bool) -> None:
+        self._studio_hosted = hosted
+        self.tree.setRootIsDecorated(not hosted)
+        self._layout.setContentsMargins(22, 12, 22, 16) if hosted else self._layout.setContentsMargins(0, 0, 0, 0)
+        for btn in (self.add_button, self.delete_button):
+            btn.setProperty("silentToolbarAlias", "true" if hosted else "false")
+            if hosted:
+                btn.setFixedSize(2, 2)
+            else:
+                btn.setMinimumSize(0, 0)
+                btn.setMaximumSize(16777215, 16777215)
+            theme.repolish(btn)
         self._render()
 
     @property
@@ -235,8 +308,12 @@ class ConstraintEditor(QWidget):
         if not self.rules:
             return
         labels = self.labels()
+        values = evaluate_project_constraints(self.document.project)
         for rule in self.rules:
-            parent = QTreeWidgetItem((reference_label(rule.target, labels), expression_text(rule.expression, labels)))
+            res_str = format_internal_value(rule.target.parameter_name, values.get(rule.target))
+            parent = QTreeWidgetItem(
+                (reference_label(rule.target, labels), expression_text(rule.expression, labels), res_str, "受约束")
+            )
             parent.setData(0, Qt.ItemDataRole.UserRole, rule.target)
             # 原始标识留在悬停提示里：两个数据集里同名的层读起来一样。
             parent.setToolTip(0, reference_label(rule.target))
@@ -244,7 +321,10 @@ class ConstraintEditor(QWidget):
             for operand in rule.expression.operands:
                 parent.addChild(expression_item(operand, labels))
             self.tree.addTopLevelItem(parent)
-        self.tree.expandAll()
+        if not self._studio_hosted:
+            self.tree.expandAll()
+        elif self.tree.topLevelItemCount() > 0:
+            self.tree.setCurrentItem(self.tree.topLevelItem(0))
 
 
 class ConstraintDialog(QDialog):
@@ -261,11 +341,12 @@ class ConstraintDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("constraintDialog")
-        self.setWindowTitle("添加参数约束")
-        self.setAccessibleName("添加参数约束")
+        self.setWindowTitle("添加关系约束")
+        self.setAccessibleName("添加关系约束")
         self.setModal(True)
         self._commit_rule = commit_rule
         self._labels: Labels = {} if labels is None else labels
+        self._project = getattr(getattr(parent, "document", None), "project", None)
         self._rule: api.ConstraintRule | None = None
         self._stack: list[api.ConstraintNode] = []
         # 每一步之前的整栈快照：撤销一次运算要把它吃掉的两个操作数原样吐回来。
@@ -278,26 +359,40 @@ class ConstraintDialog(QDialog):
             "添加参数", "constraintAddParameterButton", "将选中的自变量参数压入表达式栈", self._push_parameter
         )
         self.add_operator_button = _command_button(
-            "添加运算符", "constraintAddOperatorButton", "弹出栈顶两个操作数并压入其运算结果", self._push_operator
+            "执行运算", "constraintAddOperatorButton", "弹出栈顶两个操作数并压入其运算结果", self._push_operator
         )
         self.undo_button = _command_button("撤销一步", "constraintUndoButton", "撤回上一次压栈或运算", self._undo)
+        self.undo_button.setProperty("studioInlineLink", "true")
         self.clear_button = _command_button("清空", "constraintClearButton", "清空表达式栈（可撤销）", self._clear)
+        self.clear_button.setProperty("studioInlineLink", "true")
+        for btn in (self.add_constant_button, self.add_parameter_button, self.add_operator_button):
+            btn.setMinimumSize(116, 38)
         self.expression_tree = QTreeWidget()
         self.expression_tree.setObjectName("constraintExpressionTree")
         self.expression_tree.setAccessibleName("表达式栈")
         self.expression_tree.setToolTip("当前构建中的表达式栈")
         self.expression_tree.setHeaderLabels(("类型", "内容"))
+        self.expression_tree.setHeaderHidden(True)
+        self.expression_tree.setColumnWidth(0, 72)
+        self._stack_count_label = QLabel("栈顶   ·   0 项", self)
+        self._stack_count_label.setProperty("mutedText", True)
+        self._preview_value_label = QLabel("—", self)
+        self._preview_value_label.setObjectName("constraintFormulaPreview")
         self.error_label = QLabel()
         self.error_label.setObjectName("constraintDialogError")
         self.error_label.setAccessibleName("约束构建错误")
         self.error_label.setToolTip("表达式构建或校验失败时显示的原因")
         self.error_label.setWordWrap(True)
+        self._error_banner, _ = studio_info_banner(kind="error", label=self.error_label, parent=self)
+        self._error_banner.hide()
         self.error_label.hide()
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.setObjectName("constraintDialogButtons")
-        localize_standard_buttons(self.buttons, confirm="确定")
+        localize_standard_buttons(self.buttons, confirm="添加约束")
+        style_dialog_buttons(self.buttons)
         self.buttons.accepted.connect(self._accept_fields)
         self.buttons.rejected.connect(self.reject)
+        self.target_input.currentIndexChanged.connect(self._update_preview_label)
         self._arrange()
         self._render_stack()
 
@@ -322,33 +417,112 @@ class ConstraintDialog(QDialog):
         self.operator_input.setToolTip(OPERATOR_TOOLTIP)
         for operator in BINARY_OPERATORS:
             self.operator_input.addItem(OPERATOR_TEXTS[operator], operator)
-        self.constant_input = QDoubleSpinBox()
+        self.constant_input = CompactDoubleSpinBox()
         self.constant_input.setObjectName("constraintConstantInput")
         self.constant_input.setAccessibleName("常数值")
         # 常数按内部单位参与运算：厚度与粗糙度是 Å，相对密度是比值。
         self.constant_input.setToolTip("要压入表达式栈的常数；厚度、粗糙度按 Å 计（1 nm = 10 Å），相对密度是比值")
         self.constant_input.setDecimals(8)
+        self.constant_input.setSuffix(" Å")
         self.constant_input.setRange(-1e6, 1e6)
 
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return QSize(910, 732)
+
+    def _build_left_builder_col(self) -> QVBoxLayout:
+        left_col = QVBoxLayout()
+        left_col.setSpacing(14)
+        left_title = QLabel("构建表达式")
+        left_title.setProperty("sectionHeader", True)
+        left_col.addWidget(left_title)
+        for caption, field, btn in (
+            ("常数", self.constant_input, self.add_constant_button),
+            ("自变量参数", self.source_input, self.add_parameter_button),
+            ("运算符", self.operator_input, self.add_operator_button),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            row.addWidget(field, 1)
+            row.addWidget(btn)
+            wrap = QWidget(self)
+            wcol = QVBoxLayout(wrap)
+            wcol.setContentsMargins(0, 0, 0, 0)
+            wcol.setSpacing(6)
+            lbl = QLabel(caption, wrap)
+            lbl.setProperty("studioDialogFieldLabel", True)
+            lbl.setBuddy(field)
+            wcol.addWidget(lbl)
+            wcol.addLayout(row)
+            left_col.addWidget(wrap)
+        left_col.addStretch(1)
+        return left_col
+
+    def _build_right_stack_col(self) -> QVBoxLayout:
+        right_col = QVBoxLayout()
+        right_col.setSpacing(10)
+        right_title = QLabel("操作数栈")
+        right_title.setProperty("sectionHeader", True)
+        right_col.addWidget(right_title)
+        stack_card = QFrame(self)
+        stack_card.setProperty("substrateStackCard", "true")
+        scol = QVBoxLayout(stack_card)
+        scol.setContentsMargins(16, 12, 16, 14)
+        scol.setSpacing(10)
+        shead = QHBoxLayout()
+        shead.addWidget(self._stack_count_label)
+        shead.addStretch(1)
+        shead.addWidget(self.undo_button)
+        shead.addWidget(self.clear_button)
+        scol.addLayout(shead)
+
+        tree_wrap = QFrame(stack_card)
+        tree_wrap.setObjectName("studioEvidenceTableWrap")
+        twbox = QVBoxLayout(tree_wrap)
+        twbox.setContentsMargins(1, 1, 1, 1)
+        twbox.addWidget(self.expression_tree)
+        scol.addWidget(tree_wrap, 1)
+
+        p_div = QFrame(stack_card)
+        p_div.setObjectName("studioDialogHeaderDivider")
+        p_div.setFixedHeight(1)
+        scol.addWidget(p_div)
+        p_cap = QLabel("表达式预览", stack_card)
+        p_cap.setProperty("mutedText", True)
+        scol.addWidget(p_cap)
+        scol.addWidget(self._preview_value_label)
+        right_col.addWidget(stack_card, 1)
+        return right_col
+
     def _arrange(self) -> None:
-        form = QFormLayout()
-        form.addRow("目标参数", self.target_input)
-        form.addRow("自变量参数", self.source_input)
-        form.addRow("常数值", self.constant_input)
-        form.addRow("运算符", self.operator_input)
-        buttons_row = QHBoxLayout()
-        buttons_row.addWidget(self.add_constant_button)
-        buttons_row.addWidget(self.add_parameter_button)
-        buttons_row.addWidget(self.add_operator_button)
-        buttons_row.addStretch(1)
-        buttons_row.addWidget(self.undo_button)
-        buttons_row.addWidget(self.clear_button)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addLayout(buttons_row)
-        layout.addWidget(self.expression_tree)
-        layout.addWidget(self.error_label)
-        layout.addWidget(self.buttons)
+        for ctrl in (self.target_input, self.source_input, self.operator_input, self.constant_input):
+            ctrl.setMinimumHeight(38)
+        rule = QFrame(self)
+        rule.setObjectName("studioDialogHeaderDivider")
+        rule.setFixedHeight(1)
+        v_rule = QFrame(self)
+        v_rule.setObjectName("studioDialogHeaderDivider")
+        v_rule.setFixedWidth(1)
+
+        split = QHBoxLayout()
+        split.setSpacing(22)
+        split.addLayout(self._build_left_builder_col(), 1)
+        split.addWidget(v_rule)
+        split.addLayout(self._build_right_stack_col(), 1)
+
+        self._info_banner, _ = studio_info_banner(
+            "目标参数将由表达式计算。确认前请检查量纲和取值范围。",
+            kind="info",
+            parent=self,
+        )
+        f_rule, f_row, _ = studio_dialog_footer(self.buttons, "长度常数使用 Å", parent=self)
+        layout = dialog_layout(self, "表达式栈构建   /   将栈顶归约为单个表达式后保存", 860, icon_name="link")
+        layout.addWidget(stacked_field("目标参数", self.target_input))
+        layout.addWidget(rule)
+        layout.addLayout(split, 1)
+        layout.addWidget(self._info_banner)
+        layout.addWidget(self._error_banner)
+        layout.addWidget(f_rule)
+        layout.addWidget(f_row)
 
     def _push_constant(self) -> None:
         try:
@@ -382,14 +556,18 @@ class ConstraintDialog(QDialog):
         """栈顶 ``count`` 个节点换成 ``node``，换之前记一份快照供撤销。"""
         self._history.append(tuple(self._stack))
         self._stack[len(self._stack) - count :] = [node]
+        self._error_banner.hide()
         self.error_label.hide()
+        self._info_banner.show()
         self._render_stack()
 
     def _undo(self) -> None:
         if not self._history:
             return
         self._stack = list(self._history.pop())
+        self._error_banner.hide()
         self.error_label.hide()
+        self._info_banner.show()
         self._render_stack()
 
     def _clear(self) -> None:
@@ -397,7 +575,9 @@ class ConstraintDialog(QDialog):
             return
         self._history.append(tuple(self._stack))
         self._stack = []
+        self._error_banner.hide()
         self.error_label.hide()
+        self._info_banner.show()
         self._render_stack()
 
     def _build_rule(self) -> api.ConstraintRule:
@@ -419,20 +599,42 @@ class ConstraintDialog(QDialog):
             self._show_error(error)
             return
         self._rule = candidate
+        self._error_banner.hide()
         self.error_label.hide()
         self.accept()
 
     def _show_error(self, error: Exception) -> None:
+        self._info_banner.hide()
         self.error_label.setText(constraint_error_text(error, self._labels))
         self.error_label.show()
+        self._error_banner.show()
+
+    def _update_preview_label(self, *_args) -> None:
+        target = self.target_input.currentData()
+        lhs = self.target_input.currentText().split("·")[-1].strip() if self.target_input.count() else "目标参数"
+        if not self._stack:
+            self._preview_value_label.setText(f"{lhs}  =  —")
+            return
+        if len(self._stack) > 1:
+            self._preview_value_label.setText(f"{lhs}  =  待归约（{len(self._stack)} 项）")
+            return
+        if isinstance(self._project, api.XrrProject) and isinstance(target, api.ParameterReference):
+            computed = eval_constraint_node(self._stack[0], evaluate_project_constraints(self._project))
+            if computed is not None:
+                self._preview_value_label.setText(f"{lhs}  =  {format_internal_value(target.parameter_name, computed)}")
+                return
+        rhs = expression_text(self._stack[0], self._labels) if self._labels else f"{len(self._stack)} 项已归约"
+        self._preview_value_label.setText(f"{lhs}  =  {rhs}")
 
     def _render_stack(self) -> None:
         self.expression_tree.clear()
         for node in self._stack:
             self.expression_tree.addTopLevelItem(expression_item(node, self._labels))
         self.expression_tree.expandAll()
+        self._stack_count_label.setText(f"栈顶   ·   {len(self._stack)} 项")
         self.undo_button.setEnabled(bool(self._history))
         self.clear_button.setEnabled(bool(self._stack))
+        self._update_preview_label()
 
     def rule(self) -> api.ConstraintRule:
         if self._rule is None:

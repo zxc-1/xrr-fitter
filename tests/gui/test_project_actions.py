@@ -76,6 +76,7 @@ def test_project_buttons_route_through_public_main_window_workflows(
 
     window = MainWindow()
     qtbot.addWidget(window)
+    window.start_page.dismiss()
     calls: list[str] = []
     callbacks = {
         "newProjectButton": ("new_project_dialog", "new"),

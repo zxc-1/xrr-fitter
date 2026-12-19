@@ -461,6 +461,7 @@ def test_the_command_bar_swaps_the_fit_group_for_pause_and_stop_while_running(qt
     from xrr_fitter.gui.chrome import set_command_bar_running
 
     window = _window(qtbot)
+    window.start_page.dismiss()
     running_group = window.findChild(QWidget, "runningCommandGroup")
     assert running_group is not None
     assert running_group.isVisibleTo(window) is False

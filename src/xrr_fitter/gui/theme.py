@@ -41,38 +41,95 @@ class ThemeTokens:
     warn: str
     error: str
     selection_bg: str
+    base: str = "#FFFFFF"
+    bg: str = "#F0F4F7"
+    soft: str = "#F5F8FA"
+    stroke: str = "#DCE4EB"
+    edge: str = "#CCD7E1"
+    ink: str = "#132C3C"
+    body: str = "#334C5C"
+    mute: str = "#597080"
+    subtle: str = "#718695"
+    icongray: str = "#4C6576"
+    tint: str = "#E3F5F1"
+    primary: str = "#FFFFFF"
+    blue: str = "#316ACE"
+    orange: str = "#E47836"
+    green: str = "#168160"
+    green_bg: str = "#E6F7F0"
+    grid: str = "#E5EBF0"
+    lav: str = "#7468CC"
+    danger: str = "#B93E43"
 
 
 LIGHT_TOKENS = ThemeTokens(
-    accent="#2F6BD8",
-    accent_hover="#255CC0",
+    accent="#007B73",
+    accent_hover="#006960",
     accent_text="#FFFFFF",
     surface="rgba(0, 0, 0, 12)",
-    surface_border="#D9DCE3",
-    border_strong="#C2C7D2",
-    muted_text="#5B6270",
-    faint_text="#8A909C",
-    ok="#2E7D32",
-    info="#1565C0",
-    warn="#9A6700",
-    error="#B3261E",
-    selection_bg="rgba(47, 107, 216, 36)",
+    surface_border="#DCE4EB",
+    border_strong="#CCD7E1",
+    muted_text="#597080",
+    faint_text="#718695",
+    ok="#168160",
+    info="#316ACE",
+    warn="#A15312",
+    error="#B93E43",
+    selection_bg="rgba(0, 123, 115, 29)",
+    base="#FFFFFF",
+    bg="#F0F4F7",
+    soft="#F5F8FA",
+    stroke="#DCE4EB",
+    edge="#CCD7E1",
+    ink="#132C3C",
+    body="#334C5C",
+    mute="#597080",
+    subtle="#718695",
+    icongray="#4C6576",
+    tint="#E3F5F1",
+    primary="#FFFFFF",
+    blue="#316ACE",
+    orange="#E47836",
+    green="#168160",
+    green_bg="#E6F7F0",
+    grid="#E5EBF0",
+    lav="#7468CC",
+    danger="#B93E43",
 )
 
 DARK_TOKENS = ThemeTokens(
-    accent="#5A8DEE",
-    accent_hover="#6E9CF2",
-    accent_text="#101418",
+    accent="#56DFCA",
+    accent_hover="#82E9D9",
+    accent_text="#0B282B",
     surface="rgba(255, 255, 255, 14)",
     surface_border="rgba(255, 255, 255, 42)",
     border_strong="rgba(255, 255, 255, 60)",
     muted_text="rgba(255, 255, 255, 150)",
     faint_text="rgba(255, 255, 255, 115)",
-    ok="#7BC67E",
-    info="#8AB4F8",
-    warn="#E3B341",
-    error="#F28B82",
-    selection_bg="rgba(90, 141, 238, 70)",
+    ok="#4EDBA7",
+    info="#72AEFF",
+    warn="#FFBD71",
+    error="#FF9D98",
+    selection_bg="rgba(86, 223, 202, 44)",
+    base="#162330",
+    bg="#0A131D",
+    soft="#1C2C3C",
+    stroke="#2D4050",
+    edge="#395067",
+    ink="#EDF5FF",
+    body="#D1DFEC",
+    mute="#A9BDCD",
+    subtle="#93A9BD",
+    icongray="#ACC2D2",
+    tint="#163F40",
+    primary="#0B282B",
+    blue="#72AEFF",
+    orange="#FFAC6B",
+    green="#4EDBA7",
+    green_bg="#123F36",
+    grid="#293A4C",
+    lav="#ADA5F7",
+    danger="#FF9D98",
 )
 
 # The 4px grid the module docstring refers to.  Layouts import these instead of
@@ -97,7 +154,9 @@ STATUS_DOT_RADIUS_PX = STATUS_DOT_PX // 2
 # "missing font family" warning, which is how a monospaced label can look
 # monospaced in review and not be.  So the stack names the families each platform
 # actually installs, and keeps the generic last as a documented intent.
-MONO_FONT_STACK = '"SF Mono", "Cascadia Code", "Menlo", "Consolas", "DejaVu Sans Mono", monospace'
+MONO_FONT_STACK = '"Menlo", "Cascadia Code", "Consolas", "DejaVu Sans Mono", monospace'
+UI_FONT_STACK = '"Helvetica Neue", "Arial", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"'
+BRAND_FONT_STACK = '"Avenir Next", "Helvetica Neue", "Arial", "PingFang SC", "Microsoft YaHei"'
 
 # Point sizes for Matplotlib artists only. A figure renders at its own dpi, so a
 # point there is the same size on every desktop.
@@ -149,14 +208,27 @@ LARGE_BUTTON_RADIUS_PX = 8
 # general button padding: a square cell a little larger than the glyph keeps the
 # bar short enough to share the plot's tab row instead of doubling its height.
 GLYPH_CELL_PX = 24
+COMPACT_SHELL_MAX_WIDTH = 1276
+COMPACT_SHELL_MAX_HEIGHT = 720
+
+
+def is_compact_shell(widget: QWidget | None) -> bool:
+    """Return True when `widget` lives inside a MainWindow at the minimum compact viewport."""
+    if widget is None:
+        return False
+    win = widget if widget.isWindow() else widget.window()
+    if win is None or win.objectName() != "mainWindow":
+        return False
+    return win.width() <= COMPACT_SHELL_MAX_WIDTH and win.height() <= COMPACT_SHELL_MAX_HEIGHT
+
 
 # Unlike the tokens above, these do not follow the appearance.  A series that
 # changed hue when the desktop switched to dark would invalidate the reference a
 # user has already built ("the blue curve is my data"), so each hue is instead
 # chosen to survive both canvas backgrounds.  Okabe-Ito throughout, which keeps
 # the set separable under the common colour vision deficiencies.
-DATA_OBSERVED = "#0072B2"
-DATA_CANDIDATE = "#D55E00"
+DATA_OBSERVED = "#316ACE"
+DATA_CANDIDATE = "#D95C19"
 DATA_PREVIEW = "#009E73"
 DATA_RANGE = "#E69F00"
 
@@ -285,7 +357,7 @@ def band_label_colour(fill: str) -> str:
 
 # 拟合窗口那行说明画在只有 16% 不透明度的范围色带上，所以它读的底其实是画布本身。
 # 设计稿给的是亮底那支暗琥珀（#8A6D00 对白 4.91:1）；同一支挪到深色画布只剩 3.38:1，
-# 正文字号读不下来，于是暗底改用范围色本身（对 #1E1F22 是 7.36:1）。两端各有出处，
+# 正文字号读不下来，于是暗底改用范围色本身（对 #162330 是 7.36:1）。两端各有出处，
 # 不是同一支颜色调亮调暗。
 RANGE_LABEL_ON_LIGHT = "#8A6D00"
 RANGE_LABEL_ON_DARK = DATA_RANGE
@@ -449,22 +521,22 @@ SELECTED_LAYER_LOCK_RADIUS_PX = 3
 
 LIGHT_PLOT_PALETTE = PlotPalette(
     background=_rgba("#FFFFFF"),
-    foreground=_rgba("#202020"),
-    muted=_rgba("#6B6B70"),
-    grid=_rgba("#202020", 0.16),
-    diverging_neg=_rgba("#0072B2"),
-    diverging_pos=_rgba("#D55E00"),
-    diverging_mid=_rgba("#F2F2F4"),
+    foreground=_rgba("#132C3C"),
+    muted=_rgba("#597080"),
+    grid=_rgba("#E5EBF0", 1.0),
+    diverging_neg=_rgba("#316ACE"),
+    diverging_pos=_rgba(DATA_CANDIDATE),
+    diverging_mid=_rgba("#F5F8FA"),
 )
 
 DARK_PLOT_PALETTE = PlotPalette(
-    background=_rgba("#1E1F22"),
-    foreground=_rgba("#E8E8EA"),
-    muted=_rgba("#A0A0A6"),
-    grid=_rgba("#E8E8EA", 0.20),
-    diverging_neg=_rgba("#0072B2"),
-    diverging_pos=_rgba("#D55E00"),
-    diverging_mid=_rgba("#2A2B2E"),
+    background=_rgba("#162330"),
+    foreground=_rgba("#EDF5FF"),
+    muted=_rgba("#A9BDCD"),
+    grid=_rgba("#293A4C", 1.0),
+    diverging_neg=_rgba("#316ACE"),
+    diverging_pos=_rgba(DATA_CANDIDATE),
+    diverging_mid=_rgba("#242C34"),
 )
 
 
@@ -490,6 +562,11 @@ def palette_tokens(palette: QPalette) -> ThemeTokens:
         ink = palette.color(QPalette.ColorRole.WindowText)
         return DARK_TOKENS if ink.lightness() >= MID_LIGHTNESS else LIGHT_TOKENS
     return DARK_TOKENS if window.lightness() < MID_LIGHTNESS else LIGHT_TOKENS
+
+
+def is_dark_palette(palette: QPalette) -> bool:
+    """Return True when `palette` resolves to the dark XRR Studio token set."""
+    return palette_tokens(palette) is DARK_TOKENS
 
 
 def current_plot_palette() -> PlotPalette:
@@ -664,6 +741,22 @@ QWidget[segmented="true"] {{
     border: 1px solid {tokens.border_strong};
     border-radius: 6px;
     background: {tokens.surface};
+}}
+QWidget#workspaceModeSegment[collapsedSegment="true"] {{
+    border: none;
+    padding: 0px;
+    margin: 0px;
+    background: transparent;
+}}
+QWidget#workspaceModeSegment[collapsedSegment="true"] QToolButton {{
+    border: none;
+    padding: 0px;
+    margin: 0px;
+    min-width: 0px;
+    min-height: 0px;
+    font-size: 1px;
+    color: transparent;
+    background: transparent;
 }}
 QWidget[segmented="true"] QToolButton {{
     border: none;
@@ -862,6 +955,10 @@ QLabel[codeBlock="true"] {{
    粗细留给各自的字体对象：``.pstep`` 的标题恒 600，梯子与向导的当前项是 700，一条规则给不
    出两个值。 */
 QLabel[stepState="current"] {{ color: {tokens.accent}; }}
+QLabel[studioStepLabel="true"] {{ background: transparent; }}
+QLabel[studioStepLabel="true"][stepState="current"] {{ color: {tokens.accent}; }}
+QLabel[studioStepLabel="true"][stepState="done"] {{ color: {tokens.body}; }}
+QLabel[studioStepLabel="true"][stepState="pending"] {{ color: {tokens.subtle}; }}
 /* 拟合梯子（``.stg``）是三张地图里唯一整行降调的（``.stg.pending{{opacity:.5}}``），它的
    标记也还没做成 ``.stg .ic`` 那样的实心圈，所以这两档颜色只留给梯子自己。 */
 QLabel[ladderStep="true"][stepState="done"] {{ color: {tokens.ok}; }}
@@ -1220,6 +1317,10 @@ QLabel#datasetSummary {{
 QSplitter#workspaceSplitter::handle {{
     background: {tokens.surface_border};
 }}
+QSplitter#canvasSplitter::handle, QSplitter#plotSplitter::handle, QSplitter#leftSplitter::handle {{
+    background: transparent;
+    border: none;
+}}
 /* 机架色只有在上面那几层不铺底色时才看得见。QScrollArea 给视口和被滚动的那只控件都开了
    autoFillBackground，两层默认铺的是内容色，一整条机架会被涂成白的——设计稿里露在数据集行
    和管线步骤之间的是 --panel-2。三只滚动区连带各自的视口一起放平，栏色才透上来。 */
@@ -1287,6 +1388,7 @@ def build_stylesheet(palette: QPalette) -> str:
             _container_styles(tokens),
             _chrome_styles(tokens),
             _shell_styles(tokens, canvas_wash, rail_wash),
+            _studio_styles(tokens),
         )
     )
 
@@ -1300,21 +1402,21 @@ APPEARANCE_LIGHT_GLYPH = "☀"
 # 深色外观的三块底色，由深到浅：画布（内容面）最深，窗口壳居中，机架浮在最上面。这是深色
 # 界面通行的那套明暗语序，也是「内容往里凹、机架往外浮」在 Qt 里唯一还剩的表达手段——QSS
 # 没有 ``box-shadow``，层次只能靠明暗差说。
-DARK_BASE = "#14181D"
-DARK_WINDOW = "#1B1F24"
-DARK_ALTERNATE = "#232830"
-DARK_TEXT = "#E6E9EE"
+DARK_BASE = "#162330"
+DARK_WINDOW = "#0A131D"
+DARK_ALTERNATE = "#1C2C3C"
+DARK_TEXT = "#EDF5FF"
 
 # 设计稿亮色的三层底色：``--app-bg`` 是窗口壳那层灰、``--panel`` 是内容面板的白、
 # ``--panel-2`` 是机架上那层介于两者之间的洗色。三层必须分别落在 Window / Base /
 # AlternateBase 上，``shell_washes`` 才能把「画布该白、机架该灰」从调色板里读出来：平台
 # 默认的亮色板这三个角色全是白的，读出来机架色与画布色相等，屏幕上也就没有机架。
-LIGHT_WINDOW = "#EDEFF3"
+LIGHT_WINDOW = "#F0F4F7"
 LIGHT_BASE = "#FFFFFF"
-LIGHT_ALTERNATE = "#F7F8FA"
+LIGHT_ALTERNATE = "#F5F8FA"
 # 设计稿的 ``--ink``。它不只是「一种深灰」：浅色外观下每一个字的颜色都从这里来（次要与更淡
 # 的两档是叠在它上面的 alpha 灰），所以这一位照设计稿写，而不是取个差不多的深灰。
-LIGHT_TEXT = "#1B1F27"
+LIGHT_TEXT = "#132C3C"
 
 
 def _appearance_palette(
@@ -1346,6 +1448,7 @@ def _appearance_palette(
     for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, role, muted)
     palette.setColor(QPalette.ColorRole.ToolTipBase, window_color)
+    palette.setColor(QPalette.ColorRole.PlaceholderText, token_colour(tokens.muted_text))
     palette.setColor(QPalette.ColorRole.Highlight, QColor(tokens.accent))
     palette.setColor(QPalette.ColorRole.HighlightedText, QColor(tokens.accent_text))
     return palette
@@ -1358,7 +1461,7 @@ def dark_palette() -> QPalette:
         base=DARK_BASE,
         # 机架自带一层，不再与面板同色让 ``shell_washes`` 回退到窗口色：回退那一路机架、窗口
         # 壳与状态栏共用一个值，深色下于是根本没有「机架」这一层，而唯一剩下的那道分界
-        # （``#1B1F24`` 对 ``#14181D``）对比只有 1.08，两栏几乎贴在一起。亮色有三层，深色也要有。
+        # （``#0A131D`` 对 ``#162330``）对比只有 1.08，两栏几乎贴在一起。亮色有三层，深色也要有。
         alternate=DARK_ALTERNATE,
         text=DARK_TEXT,
         tokens=DARK_TOKENS,
@@ -1401,6 +1504,13 @@ def _resolved_copy(source: QPalette) -> QPalette:
 LIGHT_PALETTE: QPalette | None = None
 
 
+def _propagate_widget_palettes(application: QApplication, target: QPalette) -> None:
+    """Push `target` onto widgets whose `WA_SetPalette` blocked app-palette inheritance."""
+    for widget in application.allWidgets():
+        widget.setPalette(target)
+        widget.update()
+
+
 def set_dark_appearance(application: QApplication, dark: bool) -> str:
     """Switch the whole application between the light and dark appearances.
 
@@ -1414,9 +1524,12 @@ def set_dark_appearance(application: QApplication, dark: bool) -> str:
         # standardPalette 会跟着当前应用调色板走，换过去就再也换不回来了。
         if LIGHT_PALETTE is None:
             LIGHT_PALETTE = _resolved_copy(application.palette())
-        application.setPalette(dark_palette())
+        target = dark_palette()
+        application.setPalette(target)
+        _propagate_widget_palettes(application, target)
     elif LIGHT_PALETTE is not None:
         application.setPalette(LIGHT_PALETTE)
+        _propagate_widget_palettes(application, LIGHT_PALETTE)
     return apply_theme(application)
 
 
@@ -1438,6 +1551,7 @@ def apply_theme(application: QApplication) -> str:
     """Install the palette-matched stylesheet and return the applied sheet."""
     sheet = build_stylesheet(application.palette())
     if application.styleSheet() != sheet:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         application.setStyleSheet(sheet)
     _refresh_plot_palettes(application)
     return sheet
@@ -1770,3 +1884,604 @@ def build_legend(parent: QWidget, name: str, entries: tuple[tuple[str, str, str]
         row.addWidget(text)
     row.addStretch(1)
     return legend
+
+
+def _studio_styles(t: ThemeTokens) -> str:
+    drop_bg = "rgba(22, 63, 64, 0.38)" if t.base == DARK_TOKENS.base else "rgba(227, 245, 241, 0.35)"
+    drop_border = "rgba(86, 223, 202, 0.45)" if t.base == DARK_TOKENS.base else "rgba(0, 123, 115, 0.49)"
+    return f"""
+QWidget#studioStart {{ background: transparent; }}
+QFrame#studioWelcomeCard {{ background: {t.base}; border: 1px solid {t.stroke}; border-radius: 20px; }}
+QFrame#studioDropTarget {{ background: {drop_bg}; border: 1.5px dashed {drop_border}; border-radius: 13px; }}
+QFrame#studioDropTarget[dragging=true] {{ background: {t.tint}; border: 2px dashed {t.accent}; }}
+QLabel#studioWelcomeTitle {{ font-size: 30px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioDropTitle {{ font-size: 19px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioUpload {{ background: {t.tint}; color: {t.accent}; border-radius: 13px; }}
+QLabel#studioIntro {{ font-size: 16px; color: {t.mute}; }}
+QLabel#studioExamples {{ color: {t.mute}; font-size: 14px; font-weight: 600; }}
+QLabel#studioCaption, QLabel#studioFormats {{ color: {t.mute}; font-size: 14px; }}
+QWidget#studioStart QPushButton {{
+    border-radius: 8px; padding: 0px 18px; font-size: 15px; font-weight: 500;
+    background: {t.base}; color: {t.body}; border: 1px solid {t.edge}; min-height: 40px;
+}}
+QWidget#studioStart QPushButton:hover:enabled {{ background: {t.tint}; border-color: {t.accent}; color: {t.accent}; }}
+QWidget#studioStart QPushButton#chooseMeasurement {{
+    background: {t.accent}; color: {t.primary}; border: 1px solid {t.accent}; font-weight: 600; min-width: 165px;
+}}
+QWidget#studioStart QPushButton#chooseMeasurement:hover:enabled {{ background: {t.accent_hover}; border-color: {t.accent_hover}; color: {t.primary}; }}
+QWidget#studioStart QPushButton#chooseFolder {{ min-width: 171px; }}
+QWidget#studioStart QPushButton#studioOpenProject {{
+    background: transparent; border: none; border-bottom: 1px solid {t.stroke};
+    border-radius: 0px; text-align: left; padding: 0px; min-height: 54px; color: {t.ink};
+}}
+QWidget#studioStart QPushButton#studioOpenProject QLabel {{ font-size: 16px; font-weight: 500; color: {t.ink}; }}
+QWidget#studioStart QPushButton#studioOpenProject:hover:enabled {{ background: {t.soft}; border-radius: 8px; }}
+QWidget#studioStart QPushButton[exampleCard=true] {{
+    background: {t.soft}; border: 1px solid transparent; border-radius: 9px; min-height: 55px; padding: 0px;
+}}
+QWidget#studioStart QPushButton[exampleCard=true] QLabel {{ font-size: 15px; font-weight: 500; color: {t.body}; }}
+QWidget#studioStart QPushButton[exampleCard=true]:hover:enabled {{ background: {t.tint}; border-color: {t.accent}; }}
+QWidget#studioStart QPushButton#enterWorkspace {{
+    min-height: 24px; background: transparent; border: none; color: {t.subtle}; font-size: 12px; padding: 0px 4px;
+}}
+QWidget#studioStart QPushButton#enterWorkspace:hover:enabled {{ color: {t.accent}; background: transparent; }}
+QWidget#studioStart QPushButton:focus {{ border: 1.5px solid {t.accent}; }}
+QToolButton#studioGuideButton {{
+    border: none; background: transparent; color: {t.body}; font-size: 15px; font-weight: 500;
+    padding: 4px 10px; border-radius: 7px;
+}}
+QToolButton#studioGuideButton:hover:enabled {{ background: {t.soft}; color: {t.accent}; }}
+QToolButton#appearanceToggleButton {{
+    border: none; background: transparent; padding: 6px; border-radius: 7px; min-width: 32px; min-height: 32px;
+}}
+QToolButton#appearanceToggleButton:hover:enabled {{ background: {t.soft}; }}
+QLabel#studioBrand {{
+    font-family: {BRAND_FONT_STACK}; font-size: 21px; font-weight: 700; color: {t.ink}; padding: 0px 6px 0px 8px;
+}}
+QWidget#navigationColumn, QWidget#inspectorColumn, QStatusBar#mainStatusBar,
+QMenuBar, QToolBar#mainToolbar {{ background-color: {t.base}; }}
+QToolBar#mainToolbar {{ padding: 0px 16px; spacing: 8px; min-height: 67px; border-bottom: 1px solid {t.stroke}; }}
+QToolBar#mainToolbar[compactBar=true] {{ min-height: 54px; padding: 0px 12px; spacing: 6px; }}
+QStatusBar#mainStatusBar {{ min-height: 31px; border-top: 1px solid {t.stroke}; color: {t.mute}; font-size: 12px; }}
+QWidget#canvasColumn, QWidget#studioStart {{ background-color: {t.bg}; }}
+QWidget#structurePaneContents, QScrollArea#structurePanelScroll, QWidget#plotContent {{ background: {t.bg}; }}
+QFrame[sectionCard="true"], QWidget[studioPlotCard="true"] {{ background-color: {t.base}; border: 1px solid {t.stroke}; border-radius: 12px; }}
+QFrame[studioInnerPlotPage="true"] {{ background: transparent; border: none; }}
+QLabel#studioReflectivityTitle, QLabel#structureStackCardTitle {{ font-size: 19px; font-weight: 600; color: {t.ink}; }}
+QLabel#sldCardTitle {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
+QLabel#structureStackCardSubtitle {{ font-size: 14px; font-weight: 400; color: {t.mute}; }}
+QLabel#studioReflectivityDataset {{ font-size: 15px; font-weight: 500; color: {t.mute}; }}
+QFrame#studioReflectivitySep, QFrame#studioReflectivityDivider, QFrame#plotToolbarSep,
+QFrame#parameterHeaderSep, QFrame#studioStructureHeaderSep {{
+    background: {t.stroke}; border: none;
+}}
+QFrame#studioSldLegendBar {{ background: {t.accent}; border-radius: 1px; border: none; }}
+QPushButton#addPeriodicBlockButton {{
+    background: {t.base}; color: {t.body}; border: 1px solid {t.edge}; border-radius: 8px;
+    font-size: 14px; font-weight: 500; min-height: 34px; max-height: 34px; padding: 0px 14px;
+}}
+QPushButton#addPeriodicBlockButton:hover:enabled {{
+    background: {t.tint}; color: {t.accent}; border-color: {t.accent};
+}}
+QPushButton#addLayerButton {{
+    background: {t.tint}; color: {t.accent}; border: 1px solid transparent; border-radius: 8px;
+    font-size: 14px; font-weight: 600; min-height: 34px; max-height: 34px; padding: 0px 16px;
+}}
+QPushButton#addLayerButton:hover:enabled {{ border: 1px solid {t.accent}; }}
+QLabel[structureColHeader="true"] {{ font-size: 13px; font-weight: 500; color: {t.mute}; }}
+QLabel[structureColValue="true"] {{ font-size: 14px; color: {t.body}; }}
+QLabel#structureLayerName {{ font-size: 15px; font-weight: 600; color: {t.ink}; }}
+QLabel#structureLayerDetail {{ font-size: 13px; color: {t.icongray}; }}
+QTreeWidget#structureTree {{ border: none; background: transparent; outline: none; }}
+QTreeWidget#structureTree::item {{ border: none; padding: 0px; background: transparent; }}
+QLabel#studioLayerInspectorHeading {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
+QToolButton#studioLayerMoreButton {{ border: none; background: transparent; border-radius: 6px; }}
+QToolButton#studioLayerMoreButton:hover {{ background: {t.soft}; }}
+QToolButton#studioLayerMoreButton::menu-indicator {{ image: none; width: 0px; }}
+QLabel#studioLayerBadge {{
+    background: {t.accent}; color: {t.primary}; border-radius: 10px; font-size: 21px; font-weight: 600;
+}}
+QLabel#studioLayerBadge[badgeRole="blue"] {{ background: {t.blue}; color: #FFFFFF; }}
+QLabel#studioLayerBadge[badgeRole="mute"] {{ background: {t.soft}; color: {t.mute}; }}
+QLabel#studioLayerHeroTitle {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioLayerHeroSubtitle {{ font-size: 13px; color: {t.mute}; }}
+QLabel[studioLayerFieldLabel="true"], QLabel[studioLayerSwitchLabel="true"] {{
+    font-size: 14px; font-weight: 500; color: {t.body};
+}}
+QFrame#selectedLayerMaterialField, QFrame[studioMetricInputBox="true"] {{
+    background: {t.base}; border: 1px solid {t.edge}; border-radius: 7px;
+}}
+QFrame[studioMetricInputBox="true"] QDoubleSpinBox {{
+    border: none; background: transparent; padding: 0px; font-size: 14px; font-weight: 500; color: {t.ink};
+}}
+QLabel[studioMetricUnit="true"] {{ font-size: 13px; color: {t.mute}; }}
+QLabel#studioInterfaceSectionTitle {{ font-size: 16px; font-weight: 600; color: {t.ink}; }}
+QFrame#studioLayerCallout {{ background: {t.soft}; border: none; border-radius: 8px; }}
+QLabel#studioLayerCalloutText {{ font-size: 13px; color: {t.mute}; }}
+QPushButton#studioViewParametersButton {{
+    background: {t.tint}; color: {t.accent}; border: 1px solid transparent; border-radius: 8px;
+    font-size: 14px; font-weight: 600; min-height: 38px;
+}}
+QPushButton#studioViewParametersButton:hover:enabled {{ border: 1px solid {t.accent}; }}
+QFrame#fitProgressCard[studioCard="true"] {{
+    background: {t.base}; border: 1px solid {t.stroke}; border-radius: 12px;
+}}
+QScrollArea#fitProgressScroll {{ background: transparent; border: none; }}
+QScrollArea#fitProgressScroll > QWidget > QWidget {{ background: transparent; }}
+QLabel#studioProgressCardTitle {{ font-size: 19px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioProgressStatusPill {{
+    border-radius: 11px; padding: 0px 14px; font-size: 12px; font-weight: 600;
+    background: {t.tint}; color: {t.accent};
+}}
+QLabel#studioProgressStatusPill[pillState="warn"] {{ background: {_tinted(t.orange, 30)}; color: {t.orange}; }}
+QLabel#studioProgressStatusPill[pillState="done"] {{ background: {t.green_bg}; color: {t.green}; }}
+QLabel#studioProgressStatusPill[pillState="idle"] {{ background: {t.soft}; color: {t.mute}; }}
+QLabel#studioProgressDatasetMeta {{ font-size: 14px; font-weight: 500; color: {t.mute}; }}
+QLabel[studioKpiCaption="true"] {{ font-size: 14px; font-weight: 450; color: {t.mute}; }}
+QLabel[studioKpiValue="accent"] {{ color: {t.accent}; }}
+QLabel[studioKpiValue="ink"] {{ color: {t.ink}; }}
+QProgressBar#fitProgressBar[studioBar="true"] {{
+    border: none; border-radius: 4px; background: {t.stroke}; min-height: 8px; max-height: 8px;
+}}
+QProgressBar#fitProgressBar[studioBar="true"]::chunk {{
+    border-radius: 4px; background: {t.accent};
+}}
+QLabel#studioProgressStageTitle {{ font-size: 17px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioProgressStageSubtitle {{ font-size: 14px; font-weight: 450; color: {t.mute}; }}
+QPushButton#studioSkipStageButton {{
+    background: {t.base}; color: {t.body}; border: 1px solid {t.edge}; border-radius: 8px;
+    font-size: 14px; font-weight: 550; padding: 0px 14px;
+}}
+QPushButton#studioSkipStageButton:hover:enabled {{
+    background: {t.tint}; color: {t.accent}; border-color: {t.accent};
+}}
+QPushButton#studioSkipStageButton:disabled {{
+    background: {t.soft}; color: {t.subtle}; border-color: {t.stroke};
+}}
+QLabel#studioTimelineHeading {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioTimelineNote {{ font-size: 13px; color: {t.mute}; }}
+QPushButton#studioStopKeepButton {{
+    background: transparent; color: {t.danger}; border: 1px solid {t.danger}; border-radius: 8px;
+    font-size: 15px; font-weight: 550; min-height: 41px;
+}}
+QPushButton#studioStopKeepButton:hover:enabled {{ background: {_tinted(t.danger, 22)}; }}
+QPushButton#studioStopKeepButton:disabled {{
+    background: transparent; color: {t.subtle}; border-color: {t.stroke};
+}}
+QWidget[studioPlotCard="true"][stackedAboveResidual="true"] {{
+    border-bottom: none; border-bottom-left-radius: 0px; border-bottom-right-radius: 0px;
+}}
+QFrame[unifiedBelowReflectivity="true"] {{
+    background-color: {t.base}; border-top: none; border-left: 1px solid {t.stroke};
+    border-right: 1px solid {t.stroke}; border-bottom: 1px solid {t.stroke};
+    border-top-left-radius: 0px; border-top-right-radius: 0px;
+    border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
+}}
+QSplitter#plotSplitter[unifiedResultCard="true"]::handle {{
+    background: {t.base}; border-left: 1px solid {t.stroke}; border-right: 1px solid {t.stroke};
+}}
+QLabel#studioSoftPill {{
+    background: {t.soft}; color: {t.mute}; border-radius: 11px; padding: 0px 12px;
+    font-size: 12px; font-weight: 550;
+}}
+QFrame#studioVerdictCallout {{
+    background: {t.soft}; border: none; border-radius: 10px;
+}}
+QFrame#studioVerdictCallout[verdictTone="green"] {{ background: {t.green_bg}; }}
+QFrame#studioVerdictCallout[verdictTone="blue"] {{ background: {_tinted(t.blue, 24)}; }}
+QFrame#studioVerdictCallout[verdictTone="orange"] {{ background: {_tinted(t.orange, 26)}; }}
+QFrame#studioVerdictCallout[verdictTone="danger"] {{ background: {_tinted(t.danger, 24)}; }}
+QLabel#studioVerdictHeading {{ font-size: 21px; font-weight: 650; color: {t.mute}; background: transparent; }}
+QLabel#studioVerdictHeading[verdictTone="green"] {{ color: {t.green}; }}
+QLabel#studioVerdictHeading[verdictTone="blue"] {{ color: {t.blue}; }}
+QLabel#studioVerdictHeading[verdictTone="orange"] {{ color: {t.orange}; }}
+QLabel#studioVerdictHeading[verdictTone="danger"] {{ color: {t.danger}; }}
+QLabel#studioVerdictReason {{ font-size: 13px; color: {t.body}; background: transparent; }}
+QLabel#studioVerdictMetricValue {{ color: {t.ink}; }}
+QLabel#studioResultsTableTitle {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
+QPushButton#studioViewAllParamsButton {{
+    border: none; background: transparent; color: {t.accent}; font-size: 14px; font-weight: 550;
+    padding: 4px 6px; min-height: 24px;
+}}
+QPushButton#studioViewAllParamsButton:hover:enabled {{ text-decoration: underline; }}
+QTableWidget#studioLayerResultTable {{
+    border: none; background: {t.base}; color: {t.ink}; outline: none;
+}}
+QTableWidget#studioLayerResultTable QHeaderView::section {{
+    background-color: {t.soft}; color: {t.mute}; padding: 6px 24px; font-size: 13px; font-weight: 500;
+    border: none;
+}}
+QListWidget#candidateList {{ background: transparent; color: {t.ink}; border: none; outline: none; }}
+QWidget#plotInteractionToolbar {{ border: none; background: transparent; }}
+QToolButton[studioPlotTool="true"] {{
+    border: none; background: transparent; border-radius: 6px; padding: 0px; min-height: 30px; max-height: 30px;
+}}
+QToolButton[studioPlotTool="true"]:hover:enabled {{ background: {t.soft}; }}
+QToolButton[studioPlotTool="true"]:checked {{ background: {t.tint}; border: none; }}
+QLabel#studioLegendObsDot {{ background: {t.blue}; border-radius: 4px; }}
+QLabel#studioOnboardingDot {{ background: {t.accent}; border-radius: 4px; }}
+QFrame#studioLegendObsBar {{ background: {t.blue}; border-radius: 1px; border: none; }}
+QFrame#studioLegendModBar {{ background: {t.orange}; border-radius: 1px; border: none; }}
+QLabel[studioLegendLabel="true"] {{ font-size: 13px; font-weight: 500; color: {t.body}; }}
+QComboBox#parameterFilterCombo {{
+    border: none; background: transparent; color: {t.mute}; font-size: 13px; font-weight: 500;
+    padding: 3px 18px 3px 4px; min-height: 26px;
+}}
+QComboBox#parameterFilterCombo:hover {{ color: {t.ink}; }}
+QLabel#canvasParameterOverviewTitle {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
+QFrame#studioSample {{ background: {t.base}; border-bottom: 1px solid {t.stroke}; }}
+QFrame#studioSample[compactSample="true"] {{ border-bottom: none; }}
+QFrame#studioInspectorDivider, QFrame#studioMetricSep {{ background: {t.stroke}; border: none; }}
+QFrame#studioRangeDash {{ background: {t.subtle}; border: none; }}
+QFrame#studioConditions {{ border-top: 1px solid {t.stroke}; background: {t.base}; }}
+QLabel#studioConditionTitle {{ font-size: 14px; color: {t.mute}; font-weight: 600; }}
+QLabel#studioConditionKey {{ font-size: 14px; color: {t.mute}; font-weight: 400; }}
+QLabel[conditionValue=true] {{ font-size: 14px; color: {t.body}; font-weight: 500; }}
+QFrame#studioSample QLabel[metric=true] {{ color: {t.ink}; font-size: 13px; padding: 2px 0px; }}
+QLabel#studioSampleTitle {{ font-size: 18px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioInspectorSectionTitle {{ font-size: 17px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioStatusSectionTitle {{ font-size: 16px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioSampleName {{ font-size: 15px; color: {t.body}; font-weight: 500; }}
+QLabel#studioRepeatPill {{
+    background: {t.tint}; color: {t.accent}; border-radius: 11px; padding: 0px 12px; font-size: 12px; font-weight: 600;
+}}
+QLabel#studioFieldLabel, QLabel#studioStatusKey {{ font-size: 14px; color: {t.body}; font-weight: 500; }}
+QLabel#studioExpertLabel {{ font-size: 14px; color: {t.body}; font-weight: 600; }}
+QLabel#studioExpertHint {{ font-size: 13px; color: {t.mute}; }}
+QLabel#studioFreeCount {{ font-family: {MONO_FONT_STACK}; font-size: 15px; font-weight: 600; color: {t.ink}; }}
+QLabel#studioSharedStatus {{ font-size: 14px; color: {t.mute}; }}
+QLabel#studioCompactSummary {{ font-size: 13px; color: {t.body}; padding-bottom: 4px; }}
+QComboBox#studioNoiseSelector, QDoubleSpinBox#studioRangeLow, QDoubleSpinBox#studioRangeHigh {{
+    background: {t.base}; border: 1px solid {t.edge}; border-radius: 7px; padding: 4px 10px;
+    font-size: 14px; font-weight: 500; color: {t.ink};
+}}
+QComboBox#studioNoiseSelector:focus, QDoubleSpinBox#studioRangeLow:focus, QDoubleSpinBox#studioRangeHigh:focus {{
+    border: 1px solid {t.accent};
+}}
+QToolButton#studioModelMoreButton {{ border: none; background: transparent; border-radius: 6px; }}
+QToolButton#studioModelMoreButton:hover {{ background: {t.soft}; }}
+QToolButton#studioModelMoreButton::menu-indicator {{ image: none; width: 0px; }}
+QPushButton#studioEvidence {{
+    background: {t.tint}; color: {t.accent}; border: 1px solid transparent; border-radius: 8px; font-weight: 600; min-height: 38px;
+}}
+QPushButton#studioEvidence:hover:enabled {{ border: 1px solid {t.accent}; }}
+QPushButton#editStudioStructure {{
+    background: {t.base}; color: {t.body}; border: 1px solid {t.edge}; border-radius: 8px; font-weight: 500; min-height: 38px;
+}}
+QPushButton#editStudioStructure:hover:enabled {{ background: {t.tint}; color: {t.accent}; border-color: {t.accent}; }}
+QWidget[studioSegment="true"] {{
+    background: {t.soft}; border: 1px solid {t.stroke}; border-radius: 7px; padding: 2px;
+}}
+QWidget[studioSegment="true"] QToolButton {{
+    border: 1px solid transparent; border-radius: 5px; padding: 3px 6px; min-height: 24px;
+    font-size: 13px; font-weight: 500; color: {t.mute}; background: transparent;
+}}
+QWidget[studioSegment="true"] QToolButton:hover:enabled {{ color: {t.ink}; background: transparent; }}
+QWidget[studioSegment="true"] QToolButton:checked {{
+    background: {t.base}; border: 1px solid {t.stroke}; color: {t.accent}; font-weight: 600;
+}}
+QMenu {{
+    background: {t.base}; color: {t.ink}; padding: 6px; border: 1px solid {t.stroke}; border-radius: 10px;
+}}
+QMenu::item {{ padding: 7px 18px; border-radius: 6px; font-size: 13px; }}
+QMenu::item:selected, QMenuBar::item:selected {{ background-color: {t.tint}; color: {t.accent}; }}
+QMenu::item:disabled {{ color: {t.subtle}; }}
+QMenu::separator {{ height: 1px; margin: 5px 4px; background: {t.stroke}; }}
+QToolTip {{
+    background: {t.base}; color: {t.ink}; border: 1px solid {t.edge}; border-radius: 7px; padding: 6px 10px; font-size: 12px;
+}}
+QHeaderView::section {{
+    background-color: {t.soft}; color: {t.mute}; padding: 6px 8px; font-size: 12px; font-weight: 600;
+    border: none; border-bottom: 1px solid {t.stroke};
+}}
+QTableView {{ gridline-color: {t.stroke}; selection-color: {t.ink}; selection-background-color: {t.tint}; }}
+QTreeWidget#datasetTree::item:selected {{ background-color: {t.tint}; border-radius: 8px; }}
+QTreeWidget#datasetTree::item:hover {{ background-color: {t.soft}; border-radius: 8px; }}
+QTableWidget, QTableView {{ background: {t.base}; alternate-background-color: {t.soft}; }}
+QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px 1px; }}
+QScrollBar::handle:vertical {{ border-radius: 3px; min-height: 26px; margin: 1px; background: {t.edge}; }}
+QScrollBar::handle:vertical:hover {{ background: {t.mute}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 1px 2px; }}
+QScrollBar::handle:horizontal {{ border-radius: 3px; min-width: 26px; margin: 1px; background: {t.edge}; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
+QDialog {{ background: {t.base}; }}
+QDialog QLineEdit, QDialog QDoubleSpinBox, QDialog QSpinBox, QDialog QComboBox {{
+    background: {t.base}; border-radius: 7px; border: 1px solid {t.edge}; padding: 4px 10px; color: {t.ink};
+}}
+QDialog QAbstractSpinBox::up-button, QDialog QAbstractSpinBox::down-button {{
+    width: 0px; height: 0px; border: none; background: transparent;
+}}
+QDialog QLineEdit:focus, QDialog QSpinBox:focus, QDialog QDoubleSpinBox:focus,
+QDialog QComboBox:focus {{ border: 1px solid {t.accent}; }}
+QDialog QLineEdit:disabled, QDialog QDoubleSpinBox:disabled, QDialog QSpinBox:disabled {{
+    background: {t.soft}; color: {t.mute};
+}}
+QDialog QPushButton {{ border-radius: 8px; }}
+QDialog QPushButton:default {{ background-color: {t.accent}; color: {t.primary}; border-color: {t.accent}; font-weight: 600; }}
+QDialog QPushButton:default:disabled {{ color: {t.mute}; background-color: {t.soft}; border-color: {t.stroke}; }}
+QLabel#studioProjectCaption {{ color: {t.mute}; padding: 0px 2px; font-size: 13px; font-weight: 500; }}
+QToolButton#studioProjectButton {{
+    border: none; background: transparent; color: {t.ink}; font-size: 15px; font-weight: 600;
+    padding: 5px 8px; border-radius: 7px;
+}}
+QToolButton#studioProjectButton::menu-indicator {{ image: none; width: 0px; }}
+QToolButton#studioProjectButton:hover:enabled {{ background: {t.soft}; }}
+QToolButton[studioIconButton=true], QPushButton[studioIconButton=true] {{
+    border: none; background: transparent; border-radius: 7px; padding: 5px; min-height: 22px;
+}}
+QToolButton[studioIconButton=true]:hover:enabled, QPushButton[studioIconButton=true]:hover:enabled {{
+    background: {t.soft};
+}}
+QPushButton[menuHostedButton=true] {{
+    border: none; background: transparent; color: {t.ink}; font-size: 13px; font-weight: 500;
+    text-align: left; padding: 7px 18px; border-radius: 6px; min-height: 20px;
+}}
+QPushButton[menuHostedButton=true]:hover:enabled {{ background: {t.tint}; color: {t.accent}; }}
+QToolBar#mainToolbar QPushButton[commandBar=true] {{ border: none; padding: 5px 7px; background: transparent; border-radius: 6px; }}
+QToolBar#mainToolbar[compactBar="true"] {{
+    min-height: 55px; max-height: 55px; padding: 0px 14px;
+}}
+QToolBar#mainToolbar[compactBar="true"] QLabel#studioBrand {{ font-size: 18px; font-weight: 650; }}
+QToolBar#mainToolbar[compactBar="true"] QToolButton#studioProjectButton {{
+    font-size: 14px; font-weight: 570; color: {t.body}; padding: 0px 8px;
+}}
+QTableWidget#parameterTable[compactTable="true"] {{
+    border: 1px solid {t.stroke}; border-radius: 8px; background: {t.base};
+}}
+QToolBar#mainToolbar QPushButton[commandBar=true]:hover:enabled {{ background: {t.tint}; color: {t.accent}; }}
+QToolButton#startFitToolButton, QToolButton#runMcmcToolButton, QToolButton#toolbarPauseButton {{
+    min-width: 146px; min-height: 36px; max-height: 36px; border-radius: 8px; font-size: 15px; font-weight: 600; padding: 0px 14px;
+}}
+QToolButton#toolbarStopButton, QToolButton[silentToolbarAlias="true"], QToolButton[silentToolbarAlias=true] {{
+    min-width: 0px; max-width: 2px; min-height: 0px; max-height: 2px; border: none; background: transparent; color: transparent; padding: 0px; margin: 0px;
+}}
+QPushButton#exportResultsButton, QPushButton#runningExportButton {{
+    min-width: 80px; min-height: 36px; max-height: 36px; background: {t.base}; color: {t.body};
+    border: 1px solid {t.edge}; border-radius: 8px; font-size: 14px; font-weight: 500; padding: 0px 14px;
+}}
+QPushButton#runningExportButton:disabled {{
+    background: {t.soft}; color: {t.subtle}; border: 1px solid {t.edge};
+}}
+QPushButton#exportResultsButton:hover:enabled {{ border-color: {t.accent}; color: {t.accent}; background: {t.tint}; }}
+QWidget[studioStep="current"] {{ background: {t.tint}; border-left: 3px solid {t.accent}; border-radius: 8px; }}
+QWidget[studioStep="done"]:hover {{ background: {t.soft}; border-radius: 8px; }}
+QWidget#pipelineNav, QWidget#dataPanel {{ background-color: {t.base}; }}
+QLabel#dataPanelHeader {{ font-size: 16px; font-weight: 600; color: {t.ink}; }}
+QLabel#datasetCountBadge {{
+    background: {t.soft}; color: {t.mute}; border-radius: 10px; font-size: 12px; font-weight: 600;
+}}
+QToolButton#datasetAddButton {{
+    border: none; background: {t.tint}; border-radius: 7px; padding: 0px; min-height: 28px; max-height: 28px;
+}}
+QToolButton#datasetAddButton[compactAdd="true"] {{ background: transparent; }}
+QToolButton#datasetAddButton::menu-indicator {{ image: none; width: 0px; }}
+QToolButton#datasetAddButton:hover:enabled {{ background: {t.tint}; border: 1px solid {t.accent}; }}
+QToolButton#importFolderQuickButton {{
+    border: none; background: transparent; border-radius: 7px; padding: 0px; min-height: 28px; max-height: 28px;
+}}
+QToolButton#importFolderQuickButton:hover:enabled {{ background: {t.soft}; }}
+QFrame#pipelineSectionDivider {{ background: {t.stroke}; border: none; }}
+QLabel#pipelineNavHeader {{ font-size: 14px; font-weight: 600; color: {t.mute}; }}
+QPushButton#studioRailGuideButton {{
+    background: {t.soft}; border: 1px solid transparent; border-radius: 8px; padding: 0px; min-height: 43px;
+}}
+QPushButton#studioRailGuideButton:hover:enabled {{ background: {t.tint}; border-color: {t.accent}; }}
+QLabel#studioRailGuideLabel {{ font-size: 14px; font-weight: 500; color: {t.body}; background: transparent; }}
+QWidget#inspectorColumn QLabel[sectionHeader=true], QFrame[sectionCard=true] QLabel[sectionHeader=true] {{
+    font-size: 16px; font-weight: 600; color: {t.ink};
+}}
+QTabWidget#parameterTabs::pane, QDialog QTabWidget::pane {{ border: 0; background: {t.base}; }}
+QTabWidget#parameterTabs QCheckBox {{ padding-right: 12px; }}
+QDialog QTabBar::tab {{ background: {t.soft}; color: {t.mute}; border: none; padding: 7px 16px; border-radius: 6px; margin-right: 2px; }}
+QDialog QTabBar::tab:selected {{ background: {t.tint}; color: {t.accent}; font-weight: 600; }}
+QCheckBox::indicator, QTableView::indicator {{ width: 16px; height: 16px; border-radius: 4px; }}
+QCheckBox::indicator:unchecked, QTableView::indicator:unchecked {{ background: {t.base}; border: 1px solid {t.edge}; }}
+QCheckBox::indicator:unchecked:hover, QTableView::indicator:unchecked:hover {{ border: 1px solid {t.accent}; }}
+QCheckBox::indicator:checked, QTableView::indicator:checked {{ background: {t.accent}; border: 1px solid {t.accent}; }}
+QTabWidget#parameterTabs QTabBar::tab {{
+    background: {t.soft}; color: {t.mute}; border: 1px solid {t.stroke};
+    padding: 5px 16px; margin: 0px 4px 8px 0px; border-radius: 6px; font-size: 13px;
+}}
+QTabWidget#parameterTabs QTabBar::tab:selected {{
+    background: {t.base}; color: {t.accent}; border-color: {t.accent}; font-weight: 600;
+}}
+QTableView#measurementPoints, QTableWidget#parameterTable, QTreeWidget#sharingTree, QTreeWidget#constraintTree {{
+    border: none; font-size: 13px; outline: none; background: {t.base}; color: {t.ink};
+}}
+QFrame#measurementTableWrap, QFrame#sharingTableWrap, QFrame#constraintTableWrap {{
+    background: {t.base}; border: 1px solid {t.stroke}; border-radius: 8px;
+}}
+QFrame#parameterHeaderDivider {{ background: {t.stroke}; border: none; }}
+QPushButton#studioRelationAddButton {{
+    background: {t.tint}; color: {t.accent}; border: none; border-radius: 8px;
+    padding: 0px 16px; font-size: 14px; font-weight: 600; min-height: 36px;
+}}
+QPushButton#studioRelationAddButton:hover:enabled {{ border: 1px solid {t.accent}; }}
+QPushButton#studioRelationAddButton:disabled {{ background: {t.soft}; color: {t.subtle}; }}
+QPushButton#studioChangePresetButton {{
+    background: {t.base}; color: {t.body}; border: 1px solid {t.edge}; border-radius: 8px;
+    font-size: 14px; font-weight: 500; padding: 0px 14px;
+}}
+QPushButton#studioChangePresetButton:hover:enabled {{ background: {t.tint}; color: {t.accent}; border-color: {t.accent}; }}
+QComboBox#studioDataPresetCombo, QDoubleSpinBox#studioDataRangeLow, QDoubleSpinBox#studioDataRangeHigh {{
+    background: {t.base}; color: {t.ink}; border: 1px solid {t.edge}; border-radius: 7px; padding: 4px 10px; font-size: 14px;
+}}
+QDoubleSpinBox#studioDataRangeLow::up-button, QDoubleSpinBox#studioDataRangeLow::down-button,
+QDoubleSpinBox#studioDataRangeHigh::up-button, QDoubleSpinBox#studioDataRangeHigh::down-button {{
+    width: 0px; height: 0px; border: none;
+}}
+QLabel#studioConstraintActiveFormula {{
+    color: {t.accent}; font-size: 15px; font-weight: 600; background: transparent;
+}}
+QTableView#measurementPoints::item, QTableWidget#parameterTable::item, QDialog QTableWidget::item {{
+    border-bottom: 1px solid {t.stroke}; padding: 4px 8px;
+}}
+QTableView#measurementPoints::item:selected, QTableWidget#parameterTable::item:selected {{
+    background: {t.tint}; color: {t.ink};
+}}
+QLineEdit#parameterSearch {{
+    padding: 4px 10px; border: 1px solid {t.edge}; border-radius: 7px; color: {t.ink}; background: {t.base}; min-height: 28px;
+}}
+QLineEdit#parameterSearch:focus {{ border: 1px solid {t.accent}; }}
+QTabBar#hiddenStudioTabBar {{
+    max-height: 2px; min-height: 2px; background: transparent; border: none;
+}}
+QTabBar#hiddenStudioTabBar::tab {{
+    background: transparent; color: transparent; border: none;
+    height: 2px; min-height: 2px; max-height: 2px; padding: 0px 14px; margin: 0px;
+}}
+QTabBar[silentCanvasTab="true"] {{
+    max-height: 2px; min-height: 2px; background: transparent; border: none;
+}}
+QTabBar[silentCanvasTab="true"]::tab {{
+    background: transparent; color: transparent; border: none;
+}}
+QWidget#reflectivityCanvasTop, QWidget#analysisCanvasTop, QWidget#structureCanvasTop {{
+    background: transparent; border: none;
+}}
+QWidget#studioUncertaintyWorkspace {{
+    background: {t.base}; border-bottom-left-radius: 11px; border-bottom-right-radius: 11px;
+}}
+QFrame#studioRestoreToast {{
+    background: {t.base}; border: 1px solid {t.stroke}; border-radius: 11px;
+}}
+QPushButton#studioLinkButton {{
+    background: transparent; border: none; color: {t.accent}; font-size: 14px; font-weight: 600; padding: 2px 0px;
+}}
+QPushButton#studioLinkButton:hover {{ color: {t.ink}; }}
+QPushButton[silentToolbarAlias="true"], QPushButton[silentToolbarAlias=true] {{
+    background: transparent; border: none; color: transparent; padding: 0px; margin: 0px; min-height: 0px; min-width: 0px;
+}}
+QFrame[sectionCard="true"][studioInnerPlotPage="true"] {{
+    background: transparent; border: none; border-radius: 0px;
+}}
+QLabel#studioAccentPill {{
+    background: {t.tint}; color: {t.accent}; border-radius: 12px;
+    padding: 0px 12px; font-size: 12px; font-weight: 600;
+}}
+QLabel#studioCorrelationPairHeading {{
+    color: {t.warn}; font-size: 14px; font-weight: 600; background: transparent;
+}}
+QLabel#studioCorrelationPairValue {{
+    color: {t.warn}; background: transparent;
+}}
+QLabel#dialogHeader, QLabel#importDialogHeading, QLabel#exportDialogHeading {{
+    font-size: 20px; font-weight: 600; color: {t.ink}; padding: 0px;
+}}
+QLabel#dialogDescription {{ color: {t.mute}; font-size: 13px; padding: 0px; }}
+QLabel#studioDialogBadge {{ background: {t.tint}; border-radius: 11px; }}
+QFrame#studioDialogHeaderDivider {{ background: {t.stroke}; border: none; }}
+QLabel[studioDialogFieldLabel="true"] {{ font-size: 13px; font-weight: 600; color: {t.body}; }}
+QFrame[studioBanner="info"] {{
+    background: {t.tint}; border: 1px solid {_tinted(t.accent, 0.18)}; border-radius: 8px;
+}}
+QFrame[studioBanner="ok"] {{
+    background: {_tinted(t.green, 0.09)}; border: 1px solid {_tinted(t.green, 0.24)}; border-radius: 8px;
+}}
+QFrame[studioBanner="warning"] {{
+    background: {_tinted(t.orange, 0.11)}; border: 1px solid {_tinted(t.orange, 0.28)}; border-radius: 8px;
+}}
+QFrame[studioBanner="error"] {{
+    background: {_tinted(t.danger, 0.10)}; border: 1px solid {_tinted(t.danger, 0.28)}; border-radius: 8px;
+}}
+QLabel[studioBannerText="info"], QLabel[studioBannerText="ok"] {{ color: {t.body}; font-size: 13px; font-weight: 500; background: transparent; }}
+QLabel[studioBannerText="warning"] {{ color: {t.warn}; font-size: 13px; font-weight: 500; background: transparent; }}
+QLabel[studioBannerText="error"] {{ color: {t.danger}; font-size: 13px; font-weight: 500; background: transparent; }}
+QFrame#exportManifestCard {{ background: #102638; border: 1px solid #1E3A52; border-radius: 10px; }}
+QLabel#exportManifestLineNumbers {{
+    background: transparent; color: #94ADBF; border: none; padding: 14px 4px 14px 14px;
+    font-family: "Menlo", "Consolas", monospace; font-size: 13px;
+}}
+QLabel#exportManifestPreview {{
+    background: transparent; color: #A8DDFF; border: none; padding: 14px 16px 14px 10px;
+    font-family: "Menlo", "Consolas", monospace; font-size: 13px;
+}}
+QFrame[substrateStackCard="true"] {{
+    background: {t.soft}; border: 1px solid {t.stroke}; border-radius: 8px;
+}}
+QFrame[substrateStackCard="active"] {{
+    background: {t.tint}; border: 1px solid {t.accent}; border-radius: 8px;
+}}
+QFrame[substrateFlowRole="mute"] {{
+    background: {_tinted(t.mute, 0.09)}; border: 1px solid {_tinted(t.mute, 0.30)}; border-radius: 9px;
+}}
+QFrame[substrateFlowRole="blue"] {{
+    background: {_tinted(t.blue, 0.09)}; border: 1px solid {_tinted(t.blue, 0.30)}; border-radius: 9px;
+}}
+QFrame[substrateFlowRole="accent"] {{
+    background: {_tinted(t.accent, 0.09)}; border: 1px solid {_tinted(t.accent, 0.30)}; border-radius: 9px;
+}}
+QFrame[substrateFlowBar="mute"] {{ background: {t.mute}; border-radius: 3px; border: none; }}
+QFrame[substrateFlowBar="blue"] {{ background: {t.blue}; border-radius: 3px; border: none; }}
+QFrame[substrateFlowBar="accent"] {{ background: {t.accent}; border-radius: 3px; border: none; }}
+QLabel[substrateFlowText="mute"] {{ color: {t.mute}; font-size: 15px; font-weight: 600; background: transparent; }}
+QLabel[substrateFlowText="blue"] {{ color: {t.blue}; font-size: 15px; font-weight: 600; background: transparent; }}
+QLabel[substrateFlowText="accent"] {{ color: {t.accent}; font-size: 15px; font-weight: 600; background: transparent; }}
+QDialogButtonBox {{ dialogbuttonbox-buttons-have-icons: 0; button-layout: 1; }}
+QDialog[studioDialog=true] QDialogButtonBox {{ border-top: 1px solid {t.stroke}; padding-top: 14px; }}
+QDialog[studioDialog=true] QDialogButtonBox[studioFooterHosted="true"],
+QDialog[studioDialog=true] QDialogButtonBox[studioFooterHosted=true] {{ border-top: none; padding-top: 0px; }}
+QLabel#studioDialogFooterNote {{ color: {t.mute}; font-size: 13px; font-weight: 500; background: transparent; }}
+QFrame#studioModalSurface, QScrollArea#studioReceiptScroll, QScrollArea#studioReceiptScroll > QWidget > QWidget {{ background: {t.base}; border: none; }}
+QFrame#studioEvidenceTableWrap, QFrame#studioRawPreviewWrap, QFrame#importPreviewWrap {{
+    background: {t.base}; border: 1px solid {t.stroke}; border-radius: 8px;
+}}
+QTableWidget#studioEvidenceSummaryTable, QTableWidget#studioMappingSampleTable, QTableWidget#importPreviewTable {{
+    border: none; background: {t.base}; outline: none; font-size: 13px;
+}}
+QTreeWidget#sharingDatasetList, QTreeWidget#constraintExpressionTree {{
+    border: none; background: {t.base}; outline: none; font-size: 14px;
+}}
+QTreeWidget#sharingDatasetList::item {{
+    min-height: 46px; padding: 0px 8px; border-bottom: 1px solid {t.grid};
+}}
+QTreeWidget#constraintExpressionTree::item {{
+    min-height: 30px; padding: 2px 6px;
+}}
+QLabel#studioMutedCountPill {{
+    background: {_tinted(t.mute, 0.11)}; color: {t.mute}; border-radius: 12px;
+    padding: 0px 12px; font-size: 12px; font-weight: 600;
+}}
+QLabel#studioReceiptFolderText {{ color: {t.accent}; background: transparent; font-size: 16px; font-weight: 600; }}
+QLabel#studioReceiptFileName {{
+    color: {t.body}; background: transparent;
+    font-family: "Menlo", "Consolas", monospace; font-size: 14px;
+}}
+QLabel#aboutBrandHeading {{ color: {t.ink}; background: transparent; font-size: 28px; font-weight: 700; }}
+QLabel#aboutBodyParagraph {{ color: {t.body}; background: transparent; font-size: 15px; }}
+QPushButton[studioTintButton="true"], QPushButton[studioTintButton=true] {{
+    background: {t.tint}; color: {t.accent}; border: none; border-radius: 8px;
+    padding: 0px 16px; min-height: 38px; font-size: 14px; font-weight: 600;
+}}
+QPushButton[studioTintButton="true"]:hover, QPushButton[studioTintButton=true]:hover {{ background: {_tinted(t.accent, 0.16)}; }}
+QPushButton[studioInlineLink="true"], QPushButton[studioInlineLink=true] {{
+    background: transparent; border: none; color: {t.accent};
+    font-size: 13px; font-weight: 600; padding: 2px 4px; min-height: 0px; min-width: 0px;
+}}
+QPushButton[studioInlineLink="true"]:disabled, QPushButton[studioInlineLink=true]:disabled {{ color: {t.subtle}; }}
+QPushButton[studioInlineLink="true"]:hover:!disabled, QPushButton[studioInlineLink=true]:hover:!disabled {{ color: {t.ink}; }}
+QLabel#constraintFormulaPreview {{ color: {t.ink}; background: transparent; font-size: 17px; font-weight: 600; }}
+QLabel#studioStatusOkPill {{
+    background: {_tinted(t.green, 0.10)}; color: {t.green}; border-radius: 12px;
+    padding: 0px 12px; font-size: 12px; font-weight: 600;
+}}
+QLabel#studioStatusErrorPill {{
+    background: {_tinted(t.danger, 0.11)}; color: {t.danger}; border-radius: 12px;
+    padding: 0px 12px; font-size: 12px; font-weight: 600;
+}}
+QComboBox[silentComboAlias="true"], QComboBox[silentComboAlias=true] {{ background: transparent; border: none; color: transparent; padding: 0px; min-height: 0px; }}
+QDialog[studioDialog=true] QDialogButtonBox QPushButton {{
+    min-width: 88px; min-height: 36px; padding: 0px 16px; border-radius: 8px; font-size: 14px; font-weight: 500;
+}}
+QDialog[studioDialog=true] QGroupBox {{ border: 1px solid {t.stroke}; border-radius: 10px; margin-top: 10px; padding: 8px; }}
+QDialog[studioDialog=true] QGroupBox[flatExportGroup="true"] {{ border: none; margin-top: 6px; padding: 14px 0px 0px 0px; background: transparent; }}
+QDialog[studioDialog=true] QGroupBox::title {{ color: {t.ink}; subcontrol-origin: margin; left: 12px; padding: 0 5px; font-weight: 600; }}
+QDialog[studioDialog=true] QGroupBox[flatExportGroup="true"]::title {{ left: 0px; padding: 0px; }}
+QLabel#periodSize {{ background: {t.soft}; padding: 8px 12px; color: {t.ink}; font-weight: 600; border-radius: 7px; border: 1px solid {t.edge}; min-height: 20px; }}
+QMessageBox {{ background: {t.base}; }}
+QMessageBox QLabel {{ color: {t.ink}; font-size: 14px; }}
+QMessageBox QPushButton {{ min-width: 88px; min-height: 34px; padding: 0px 14px; border-radius: 8px; }}
+"""

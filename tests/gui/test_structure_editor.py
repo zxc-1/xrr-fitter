@@ -262,7 +262,7 @@ def test_structure_editor_tree_keeps_fixed_roots_and_periodic_children_contained
     tree = panel.findChild(QTreeWidget, "structureTree")
 
     assert tree.topLevelItemCount() == 4
-    assert tree.topLevelItem(0).text(0) == "空气"
+    assert tree.topLevelItem(0).text(0) == "Air"
     # 基底那一行报的是它的材料名（设计稿写的是「c-Si · 晶体硅基底」），不是「基底」这个
     # 占位词——半无限介质也该说清自己是什么。
     assert tree.topLevelItem(3).text(0) == "Si"
@@ -444,7 +444,7 @@ def test_the_layer_stack_is_the_design_s_row_list_not_a_six_column_table(qtbot, 
 
     rows = _rows(tree)
     assert [row.name_text() for row in rows] == [
-        "空气",
+        "Air",
         "SiO₂ · 表面氧化层",
         "a-Si · 非晶硅薄膜",
         "c-Si · 晶体硅基底",

@@ -394,6 +394,32 @@ def compiled_parameter_definitions(
     )
 
 
+def nominal_reflectivity_for(
+    data,
+    structure,
+    instrument,
+    config,
+    settings=(),
+    constraint_rules=(),
+):
+    """Evaluate normalized nominal reflectivity using declared settings when valid."""
+    try:
+        problem = compile_fit_problem(
+            data,
+            structure,
+            instrument,
+            config,
+            tuple(settings),
+            tuple(constraint_rules),
+        )
+        evaluated = evaluate_declared_initial(problem)
+        if evaluated.valid:
+            return evaluated.model_normalized
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
 def validate_parameter_setting_declarations(definitions, settings) -> None:
     """Apply fit-owned setting validation without returning a fit value."""
     _base.validate_parameter_setting_declarations(

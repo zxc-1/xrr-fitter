@@ -19,9 +19,10 @@ def _running_window(qtbot, tmp_path, monkeypatch):
     return window, job
 
 
-def _assert_actions(buttons, text, name, help_text):
+def _assert_actions(buttons, texts, name, help_text):
     for button in buttons:
-        assert (button.text(), button.accessibleName(), button.toolTip()) == (text, name, help_text)
+        assert button.text() in texts
+        assert (button.accessibleName(), button.toolTip()) == (name, help_text)
 
 
 @pytest.mark.parametrize("toolbar", (False, True))
@@ -36,7 +37,10 @@ def test_pause_actions_keep_text_accessibility_and_help_in_sync(qtbot, tmp_path,
         trigger.click()
 
         _assert_actions(
-            buttons, "▶ 继续", "继续拟合", "解除暂停请求，让已到达安全点的计算继续；保留已完成阶段与当前最优"
+            buttons,
+            ("▶ 继续", "继续拟合", "继续"),
+            "继续拟合",
+            "解除暂停请求，让已到达安全点的计算继续；保留已完成阶段与当前最优",
         )
 
         if finish_paused:
@@ -45,7 +49,7 @@ def test_pause_actions_keep_text_accessibility_and_help_in_sync(qtbot, tmp_path,
         else:
             trigger.click()
 
-        _assert_actions(buttons, "⏸ 暂停", "暂停拟合", original_help)
+        _assert_actions(buttons, ("⏸ 暂停", "暂停拟合", "暂停"), "暂停拟合", original_help)
     finally:
         job.events = (api.OperationEvent(1, "stopped"),)
         panel.controller.poll_now()

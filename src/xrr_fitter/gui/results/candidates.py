@@ -174,7 +174,24 @@ class CandidateList(QListWidget):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         # 分段自绘。散文行留在 DisplayRole 上供读屏，画面按设计稿分段对齐。
         self.setItemDelegate(CandidateRowDelegate(self))
+        self._studio_mode = False
         self.currentItemChanged.connect(self._current_item_changed)
+
+    def set_studio_mode(self, enabled: bool, delegate=None) -> None:
+        """Switch between the standalone row delegate and an injected Studio delegate."""
+        self._studio_mode = bool(enabled)
+        self.setItemDelegate(delegate if (self._studio_mode and delegate is not None) else CandidateRowDelegate(self))
+        self.updateGeometry()
+
+    def candidate_ordinal(self, candidate_id: str | None) -> int:
+        """Return 1-based display ordinal of `candidate_id`, or `1` when empty."""
+        if candidate_id is None:
+            return 1
+        for row in range(self.count()):
+            item = self.item(row)
+            if item is not None and str(item.data(Qt.ItemDataRole.UserRole)) == candidate_id:
+                return row + 1
+        return 1
 
     def sizeHint(self) -> QSize:
         """列表高就是它装的那几行，一像素不多。
@@ -300,12 +317,21 @@ class CandidateList(QListWidget):
         self.clear()
         selected_row = -1
         ordered = _display_order(tuple(candidates), recommended_id)
+        best_obj = min(
+            (float(c.objective) for c in ordered if candidate_is_selectable(c)),
+            default=0.0,
+        )
         twins = twin_rows(ordered)
         for row, candidate in enumerate(ordered):
             twin = None if twins[row] is None else ordered[twins[row]]
-            self.addItem(
-                self._item(candidate, row, selected_id, recommended_id, adopted_id, confidence, twin, twins[row])
+            item = self._item(candidate, row, selected_id, recommended_id, adopted_id, confidence, twin, twins[row])
+            delta = (
+                f"ΔJ  {max(0.0, float(candidate.objective) - best_obj):.4f}"
+                if candidate_is_selectable(candidate)
+                else "未收敛"
             )
+            item.setData(Qt.ItemDataRole.UserRole + 20, delta)
+            self.addItem(item)
             if candidate.candidate_id == selected_id:
                 selected_row = row
         self.setCurrentRow(selected_row)
