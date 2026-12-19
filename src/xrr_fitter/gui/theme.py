@@ -9,12 +9,12 @@ hand-written inline stylesheets.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -156,50 +156,55 @@ STATUS_DOT_RADIUS_PX = STATUS_DOT_PX // 2
 # "missing font family" warning, which is how a monospaced label can look
 # monospaced in review and not be.  So the stack names the families each platform
 # actually installs, and keeps the generic last as a documented intent.
-def _platform_families(
-    darwin_first: tuple[str, ...],
-    win32_first: tuple[str, ...],
-    linux_first: tuple[str, ...],
-    shared: tuple[str, ...],
-) -> tuple[str, ...]:
-    lead = win32_first if sys.platform == "win32" else darwin_first if sys.platform == "darwin" else linux_first
-    return tuple(dict.fromkeys((*lead, *shared)))
+FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+BUNDLED_FONT_FILES = (
+    "Inter-VF.ttf",
+    "NotoSansSC-VF.ttf",
+    "PlusJakartaSans-VF.ttf",
+    "MesloLGS-Regular.ttf",
+    "MesloLGS-Bold.ttf",
+)
+BUNDLED_FONT_FAMILIES = (
+    "Inter",
+    "Noto Sans SC",
+    "Plus Jakarta Sans",
+    "Meslo LG S",
+)
+REGISTERED_FONT_FAMILIES: dict[int, tuple[str, ...]] = {}
 
 
-UI_FONT_FAMILIES = _platform_families(
-    ("Helvetica Neue", "PingFang SC"),
-    ("Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"),
-    ("Noto Sans CJK SC", "DejaVu Sans"),
-    (
-        "Helvetica Neue",
-        "Segoe UI",
-        "Arial",
-        "PingFang SC",
-        "Microsoft YaHei UI",
-        "Microsoft YaHei",
-        "Noto Sans CJK SC",
-    ),
+def ensure_bundled_fonts() -> tuple[str, ...]:
+    """Register the bundled open-source TTF suite once per active Qt application."""
+    app = QGuiApplication.instance()
+    if app is None:
+        return ()
+    app_id = id(app)
+    cached = REGISTERED_FONT_FAMILIES.get(app_id)
+    if cached is not None:
+        return cached
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    for filename in BUNDLED_FONT_FILES:
+        path = FONTS_DIR / filename
+        if path.is_file():
+            QFontDatabase.addApplicationFont(str(path))
+    installed = set(QFontDatabase.families())
+    resolved = tuple(family for family in BUNDLED_FONT_FAMILIES if family in installed)
+    REGISTERED_FONT_FAMILIES[app_id] = resolved
+    return resolved
+
+
+UI_FONT_FAMILIES = (
+    "Inter",
+    "Noto Sans SC",
 )
-BRAND_FONT_FAMILIES = _platform_families(
-    ("Avenir Next", "Helvetica Neue", "PingFang SC"),
-    ("Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"),
-    ("Noto Sans CJK SC", "DejaVu Sans"),
-    (
-        "Avenir Next",
-        "Helvetica Neue",
-        "Segoe UI",
-        "Arial",
-        "PingFang SC",
-        "Microsoft YaHei UI",
-        "Microsoft YaHei",
-        "Noto Sans CJK SC",
-    ),
+BRAND_FONT_FAMILIES = (
+    "Plus Jakarta Sans",
+    "Inter",
+    "Noto Sans SC",
 )
-MONO_FONT_FAMILIES = _platform_families(
-    ("Menlo",),
-    ("Cascadia Mono", "Consolas"),
-    ("DejaVu Sans Mono",),
-    ("Menlo", "Cascadia Mono", "Cascadia Code", "Consolas", "DejaVu Sans Mono"),
+MONO_FONT_FAMILIES = (
+    "Meslo LG S",
+    "Noto Sans SC",
 )
 MONO_FONT_STACK = ", ".join(f'"{family}"' for family in MONO_FONT_FAMILIES) + ", monospace"
 UI_FONT_STACK = ", ".join(f'"{family}"' for family in UI_FONT_FAMILIES)
@@ -213,6 +218,7 @@ def ui_font(
     base: QFont | None = None,
 ) -> QFont:
     """Build a pixel-sized cross-platform UI font."""
+    ensure_bundled_fonts()
     font = QFont(base) if base is not None else QFont()
     font.setFamilies(list(UI_FONT_FAMILIES))
     font.setPixelSize(px)
@@ -225,6 +231,7 @@ def brand_font(
     weight: QFont.Weight = QFont.Weight.Bold,
 ) -> QFont:
     """Build a pixel-sized cross-platform brand display font."""
+    ensure_bundled_fonts()
     font = QFont()
     font.setFamilies(list(BRAND_FONT_FAMILIES))
     font.setPixelSize(px)
@@ -237,6 +244,7 @@ def mono_font(
     weight: QFont.Weight = QFont.Weight.Normal,
 ) -> QFont:
     """Build a pixel-sized cross-platform tabular monospace font."""
+    ensure_bundled_fonts()
     font = QFont()
     font.setFamilies(list(MONO_FONT_FAMILIES))
     font.setStyleHint(QFont.StyleHint.Monospace)
@@ -1636,7 +1644,8 @@ def _refresh_plot_palettes(application: QApplication) -> None:
 
 
 def apply_theme(application: QApplication) -> str:
-    """Install the palette-matched stylesheet and return the applied sheet."""
+    """Install bundled fonts and the palette-matched stylesheet, returning the applied sheet."""
+    ensure_bundled_fonts()
     sheet = build_stylesheet(application.palette())
     if application.styleSheet() != sheet:
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -1983,7 +1992,7 @@ QCheckBox, QRadioButton, QListWidget, QTreeWidget, QTableWidget, QTableView {{
     font-family: {UI_FONT_STACK};
     font-size: 14px;
 }}
-QGroupBox::title, QTabBar::tab, QStatusBar, QToolTip {{
+QLabel, QGroupBox::title, QTabBar::tab, QStatusBar, QToolTip {{
     font-family: {UI_FONT_STACK};
 }}
 QDialog#importDialog QComboBox, QDialog#importDialog QSpinBox,

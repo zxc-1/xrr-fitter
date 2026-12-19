@@ -18,7 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QSplashScreen
 
-from xrr_fitter.gui.theme import FONT_PX_MD, apply_theme, light_palette, ui_font
+from xrr_fitter.gui.theme import FONT_PX_MD, apply_theme, ensure_bundled_fonts, light_palette, ui_font
 
 LOG = logging.getLogger(__name__)
 
@@ -157,12 +157,14 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
     existing = QCoreApplication.instance()
     if isinstance(existing, QApplication):
         _name_settings_scope(existing)
+        ensure_bundled_fonts()
         apply_theme(existing)
         return existing
     if existing is not None:
         raise RuntimeError("existing QCoreApplication is not a QApplication")
     application = QApplication(list(argv or ()))
     _name_settings_scope(application)
+    ensure_bundled_fonts()
     install_qt_translations(application)
     # 壳、面板、机架三层洗色得先装进调色板，样式表才有得可读：``build_stylesheet`` 是从
     # Window / Base / AlternateBase 三个角色里取这三层的，而平台默认的亮色板把它们给成同一

@@ -158,14 +158,25 @@ DIAGNOSTIC_LABELS = {
 }
 
 CJK_FONT_FAMILIES = (
-    "PingFang SC",
+    "Noto Sans SC",
     "Hiragino Sans GB",
     "Heiti SC",
     "Noto Sans CJK SC",
     "Source Han Sans SC",
     "Microsoft YaHei",
     "Arial Unicode MS",
+    "PingFang SC",
 )
+MPL_BUNDLED_FONTS_REGISTERED: set[str] = set()
+
+
+def _ensure_mpl_bundled_fonts() -> None:
+    for filename in ("Inter-VF.ttf", "NotoSansSC-VF.ttf"):
+        path = theme.FONTS_DIR / filename
+        key = str(path)
+        if key not in MPL_BUNDLED_FONTS_REGISTERED and path.is_file():
+            font_manager.fontManager.addfont(key)
+            MPL_BUNDLED_FONTS_REGISTERED.add(key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,13 +257,14 @@ SCRATCH_VIEWS: dict[str, DiagnosticView] | None = None
 
 
 def _cjk_font() -> font_manager.FontProperties:
+    _ensure_mpl_bundled_fonts()
     for family in CJK_FONT_FAMILIES:
         properties = font_manager.FontProperties(family=family)
         try:
             font_manager.findfont(properties, fallback_to_default=False)
         except ValueError:
             continue
-        return font_manager.FontProperties(family=(family, "DejaVu Sans"))
+        return font_manager.FontProperties(family=(family, "Inter", "DejaVu Sans"))
     return font_manager.FontProperties(family="sans-serif")
 
 

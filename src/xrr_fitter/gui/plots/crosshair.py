@@ -279,7 +279,7 @@ def crosshair_card_html(
     mod_val: float | None,
 ) -> str:
     """Render the inner table HTML for `CrosshairCardItem`."""
-    mono_css = "Menlo,'Cascadia Mono',Consolas,'DejaVu Sans Mono',monospace"
+    mono_css = "'Meslo LG S','Noto Sans SC',Menlo,'Cascadia Mono',Consolas,'DejaVu Sans Mono',monospace"
     obs_row = (
         f'<tr><td style="padding:3px 16px 2px 0; color:{tokens.mute};">'
         f'<span style="color:{tokens.blue};">●</span> 观测</td>'

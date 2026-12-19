@@ -44,6 +44,9 @@ where = ["src"]
 include = ["xrr_fitter*"]
 namespaces = false
 
+[tool.setuptools.package-data]
+"xrr_fitter.gui" = ["fonts/*.ttf", "fonts/*.txt"]
+
 [tool.setuptools.dynamic]
 version = {attr = "xrr_fitter.version.__version__"}
 

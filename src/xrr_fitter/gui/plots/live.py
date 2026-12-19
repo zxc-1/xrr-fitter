@@ -122,6 +122,7 @@ class ObjectiveTracePlot(pg.PlotWidget):
     X_LABEL = "总完成比例"
 
     def __init__(self, parent: object | None = None) -> None:
+        theme.ensure_bundled_fonts()
         super().__init__(parent)
         _release_menus_on_destroy(self)
         self.setObjectName("fitObjectiveTrace")
@@ -176,6 +177,7 @@ class LiveReflectivityPlot(LiveAnnotationMixin, pg.PlotWidget):
     cursor_left = Signal()
 
     def __init__(self, parent: object | None = None) -> None:
+        theme.ensure_bundled_fonts()
         super().__init__(parent)
         _release_menus_on_destroy(self)
         self.plot_item = self.getPlotItem()
@@ -387,9 +389,13 @@ class LiveReflectivityPlot(LiveAnnotationMixin, pg.PlotWidget):
         tokens = theme.DARK_TOKENS if self._palette is theme.DARK_PLOT_PALETTE else theme.LIGHT_TOKENS
         style = {"color": tokens.body, "font-size": "14px", "font-weight": "500"}
         self.plot_item.setLabel("bottom", xlabel, **style)
+        self.plot_item.getAxis("bottom").label.setFont(theme.ui_font(14, QFont.Weight.Medium))
         visual_y = self._compact_y_display(ylabel)
-        y_px = "12px" if len(visual_y) > 12 or getattr(self, "_compact_residual_mode", False) else "14px"
-        self.plot_item.setLabel("left", visual_y, color=tokens.body, **{"font-size": y_px, "font-weight": "500"})
+        y_num = 12 if len(visual_y) > 12 or getattr(self, "_compact_residual_mode", False) else 14
+        self.plot_item.setLabel(
+            "left", visual_y, color=tokens.body, **{"font-size": f"{y_num}px", "font-weight": "500"}
+        )
+        self.plot_item.getAxis("left").label.setFont(theme.ui_font(y_num, QFont.Weight.Medium))
         if getattr(self, "_compact_bottom_axis", False):
             self.set_bottom_axis_compact(True)
         self._refresh_fit_range_caption()
@@ -437,8 +443,7 @@ class LiveReflectivityPlot(LiveAnnotationMixin, pg.PlotWidget):
         foreground = QColor(tokens.ink)
         muted = QColor(tokens.mute)
         edge = QColor(tokens.edge)
-        tick_font = QFont(self.font())
-        tick_font.setPixelSize(13)
+        tick_font = theme.ui_font(13, QFont.Weight.Medium, base=self.font())
         for side in ("left", "bottom"):
             axis = self.plot_item.getAxis(side)
             axis.setTextPen(muted)

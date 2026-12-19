@@ -196,6 +196,7 @@ def _appearance_snapshot():
 
     from xrr_fitter.gui import theme
 
+    theme.ensure_bundled_fonts()
     return application.styleSheet(), QPalette(application.palette()), theme.LIGHT_PALETTE
 
 

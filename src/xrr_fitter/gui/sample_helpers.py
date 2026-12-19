@@ -95,7 +95,7 @@ def compact_stack_summary(
 
 def metric_html(caption: str, value_nm: float, mute_color: str) -> str:
     """Format one 2-line inspector thickness metric block."""
-    mono_css = "Menlo,Cascadia Mono,Consolas,DejaVu Sans Mono,monospace"
+    mono_css = "'Meslo LG S','Noto Sans SC',Menlo,Cascadia Mono,Consolas,DejaVu Sans Mono,monospace"
     return (
         f"<span style='font-size:13px; color:{mute_color};'>{caption}</span>"
         f"<br><span style='font-family:{mono_css}; font-size:18px; font-weight:600;'>{value_nm:.2f} nm</span>"

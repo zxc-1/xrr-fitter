@@ -1,4 +1,4 @@
-"""Cross-platform Studio icon, typography, and theme regression contracts."""
+"""Cross-platform bundled Studio fonts, icon lifetime, and theme regression contracts."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, qInstallMessageHandler
-from PySide6.QtGui import QFontInfo, QIcon, QPixmap
+from PySide6.QtGui import QFont, QFontDatabase, QFontInfo, QIcon, QPixmap
 from PySide6.QtWidgets import QLabel, QPushButton, QTableView, QTableWidget, QWidget
 
 from xrr_fitter.gui import theme
@@ -78,7 +78,7 @@ def test_stylesheet_has_valid_rgba_channels(qapp) -> None:
     assert 0.0 < dark_max <= 255.0
 
 
-def test_theme_switches_emit_no_qt_rgb_warnings(qapp) -> None:
+def test_theme_switches_emit_no_qt_rgb_or_missing_font_warnings(qapp) -> None:
     messages: list[str] = []
 
     def _capture(_mode, _context, message: str) -> None:
@@ -92,29 +92,45 @@ def test_theme_switches_emit_no_qt_rgb_warnings(qapp) -> None:
     finally:
         qInstallMessageHandler(previous_handler)
 
-    assert [msg for msg in messages if "QColor::fromRgb" in msg] == []
+    bad = [msg for msg in messages if "QColor::fromRgb" in msg or "missing font family" in msg]
+    assert bad == []
 
 
-def test_cross_platform_font_helpers_and_zero_macos_only_qfont_constructors() -> None:
+def test_bundled_font_files_and_licenses_are_present_and_registered(qapp) -> None:
+    del qapp
+    for filename in (*theme.BUNDLED_FONT_FILES, "THIRD_PARTY_FONT_LICENSES.txt"):
+        assert (theme.FONTS_DIR / filename).is_file(), filename
+
+    registered = theme.ensure_bundled_fonts()
+    assert registered == theme.BUNDLED_FONT_FAMILIES
+    assert {"Regular", "Medium", "SemiBold", "Bold"}.issubset(QFontDatabase.styles("Noto Sans SC"))
+    assert {"Regular", "Medium", "SemiBold", "Bold"}.issubset(QFontDatabase.styles("Inter"))
+    assert {"Regular", "Bold"}.issubset(QFontDatabase.styles("Meslo LG S"))
+
+
+def test_cross_platform_font_helpers_resolve_to_bundled_families(qapp) -> None:
+    del qapp
     assert _single_family_qfont_calls() == []
 
-    ui = theme.ui_font(14)
-    brand = theme.brand_font(21)
-    mono = theme.mono_font(14)
+    ui = theme.ui_font(14, QFont.Weight.Medium)
+    brand = theme.brand_font(21, QFont.Weight.Bold)
+    mono = theme.mono_font(14, QFont.Weight.Normal)
 
-    assert (ui.pixelSize(), brand.pixelSize(), mono.pixelSize(), mono.fixedPitch()) == (14, 21, 14, True)
-    assert {"Helvetica Neue", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"}.issubset(ui.families())
-    assert {"Avenir Next", "Segoe UI", "Microsoft YaHei"}.issubset(brand.families())
-    assert {"Menlo", "Consolas", "Cascadia Mono", "DejaVu Sans Mono"}.issubset(mono.families())
+    assert (QFontInfo(ui).family(), ui.pixelSize(), QFontInfo(ui).weight()) == ("Inter", 14, 500)
+    assert (QFontInfo(brand).family(), brand.pixelSize(), QFontInfo(brand).weight()) == ("Plus Jakarta Sans", 21, 700)
+    assert (QFontInfo(mono).family(), mono.pixelSize(), mono.fixedPitch()) == ("Meslo LG S", 14, True)
+    assert "Noto Sans SC" in ui.families()
 
 
-def test_create_application_installs_14px_cross_platform_default_font() -> None:
+def test_create_application_installs_14px_bundled_default_font() -> None:
     probe = (
         "import json\n"
+        "from PySide6.QtGui import QFontInfo\n"
         "from xrr_fitter.gui.application import create_application\n"
         "app = create_application([])\n"
         "f = app.font()\n"
-        "print(json.dumps({'pixel': f.pixelSize(), 'families': list(f.families())}))\n"
+        "fi = QFontInfo(f)\n"
+        "print(json.dumps({'pixel': f.pixelSize(), 'resolved': fi.family(), 'families': list(f.families())}))\n"
     )
     env = {
         **os.environ,
@@ -125,17 +141,23 @@ def test_create_application_installs_14px_cross_platform_default_font() -> None:
     proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, check=True)
     payload = json.loads(proc.stdout.strip().splitlines()[-1])
     assert payload["pixel"] == 14
-    assert {"Segoe UI", "Microsoft YaHei"}.issubset(payload["families"])
+    assert payload["resolved"] == "Inter"
+    assert {"Inter", "Noto Sans SC"}.issubset(payload["families"])
+    assert "missing font family" not in proc.stderr
 
 
-def test_main_window_controls_match_design_pixel_sizes(qtbot, qapp) -> None:
+def test_main_window_controls_match_design_pixel_sizes_and_bundled_font(qtbot, qapp) -> None:
     theme.apply_theme(qapp)
     window = MainWindow(ProjectDocument())
     qtbot.addWidget(window)
     window.ensurePolished()
 
+    edit_btn = window.findChild(QPushButton, "editStudioStructure")
+    edit_btn.ensurePolished()
+    assert QFontInfo(edit_btn.font()).family() == "Inter"
+
     sizes = {
-        "edit": _pixel_size(window.findChild(QPushButton, "editStudioStructure")),
+        "edit": _pixel_size(edit_btn),
         "evidence": _pixel_size(window.findChild(QPushButton, "studioEvidence")),
         "export": _pixel_size(window.findChild(QPushButton, "exportResultsButton")),
         "params": _pixel_size(window.findChild(QTableWidget, "parameterTable")),
