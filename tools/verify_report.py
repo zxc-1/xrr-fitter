@@ -2,14 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
-import shutil
 import stat
-import subprocess
 import sys
-import sysconfig
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -306,51 +301,6 @@ def _make_report_guard(
     return guard
 
 
-def _compiled_kernel_cache(kernel_src: Path) -> Path:
-    suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
-    digest = hashlib.sha256(kernel_src.read_bytes() + sys.version.encode("utf-8")).hexdigest()[:20]
-    cached = Path(tempfile.gettempdir()) / f"xrr-kernel-{digest}{suffix}"
-    if cached.is_file():
-        return cached
-    with tempfile.TemporaryDirectory(prefix="xrr-kernel-build-") as work:
-        work_root = Path(work)
-        pkg_dir = work_root / "src" / "xrr_fitter" / "physics"
-        pkg_dir.mkdir(parents=True)
-        (work_root / "src" / "xrr_fitter" / "__init__.py").write_bytes(b"")
-        (pkg_dir / "__init__.py").write_bytes(b"")
-        shutil.copyfile(kernel_src, pkg_dir / "_kernel.c")
-        (work_root / "pyproject.toml").write_text(
-            '[build-system]\nrequires = ["setuptools", "wheel"]\nbuild-backend = "setuptools.build_meta"\n'
-            '[project]\nname = "xrr-kernel-stage"\nversion = "0.0.0"\n'
-            '[tool.setuptools.packages.find]\nwhere = ["src"]\n'
-            '[[tool.setuptools.ext-modules]]\nname = "xrr_fitter.physics._kernel"\n'
-            'sources = ["src/xrr_fitter/physics/_kernel.c"]\nextra-compile-args = ["-g0"]\n',
-            encoding="utf-8",
-        )
-        build_lib = work_root / "lib"
-        subprocess.run(
-            (
-                sys.executable,
-                "-c",
-                "import sys; from setuptools.build_meta import build_wheel; build_wheel(sys.argv[1])",
-                str(build_lib),
-            ),
-            cwd=work_root,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        import zipfile
-
-        wheel = next(build_lib.glob("*.whl"))
-        member = f"xrr_fitter/physics/_kernel{suffix}"
-        tmp_target = cached.with_suffix(cached.suffix + f".{os.getpid()}.tmp")
-        with zipfile.ZipFile(wheel) as archive:
-            tmp_target.write_bytes(archive.read(member))
-        os.replace(tmp_target, cached)
-    return cached
-
-
 def _stage_kernel_extension(
     root: Path,
     report: Path,
@@ -359,14 +309,11 @@ def _stage_kernel_extension(
     kernel_src = root / "src" / "xrr_fitter" / "physics" / "_kernel.c"
     if not kernel_src.is_file():
         return None
-    suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+    from c_extension_build import stage_kernel_tree
+
     _ensure_cache_directory(report, report_identity, "ext")
     ext_root = report / "ext"
-    target_dir = ext_root / "xrr_fitter" / "physics"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    (ext_root / "xrr_fitter" / "__init__.py").write_bytes(b"")
-    (target_dir / "__init__.py").write_bytes(b"")
-    shutil.copyfile(_compiled_kernel_cache(kernel_src), target_dir / f"_kernel{suffix}")
+    stage_kernel_tree(root, ext_root)
     return str(ext_root)
 
 

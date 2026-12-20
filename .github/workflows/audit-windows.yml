@@ -84,13 +84,17 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
+          $kernelBinary = (& $env:PYTHON tools/c_extension_build.py --repo-root "$env:GITHUB_WORKSPACE" --output-dir "$env:AUDIT_ROOT/ext").Trim()
+          if (-not $kernelBinary -or -not (Test-Path -LiteralPath $kernelBinary)) { throw "compiled C kernel binary is missing: $kernelBinary" }
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE/src;$env:AUDIT_ROOT/ext"
+          @("KERNEL_BINARY=$kernelBinary", "PYTHONPATH=$env:PYTHONPATH") | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
           & $env:PYTHON -m pytest --import-mode=importlib -p tests.outcome_gate -p no:cacheprovider --basetemp "$env:AUDIT_ROOT/pytest" --junitxml "$env:AUDIT_ROOT/reports/pytest.xml" tests/unit/cli tests/integration/test_cli_workflow.py tests/unit/io/test_export_run.py -q 2>&1 | Tee-Object -FilePath "$env:AUDIT_ROOT/reports/pytest.log"
       - name: Build and verify a headless executable
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          & $env:PYTHON -m PyInstaller --noconfirm --clean --onefile --console --name xrr-fitter-cli --paths src --exclude-module PySide6 --collect-data periodictable --collect-data orsopy --hidden-import xlsxwriter --distpath "$env:AUDIT_ROOT/executable" --workpath "$env:AUDIT_ROOT/build" --specpath "$env:AUDIT_ROOT" src/xrr_fitter/cli/main.py
+          & $env:PYTHON -m PyInstaller --noconfirm --clean --onefile --console --name xrr-fitter-cli --paths src --add-binary "$env:KERNEL_BINARY;xrr_fitter/physics" --hidden-import xrr_fitter.physics._kernel --exclude-module PySide6 --collect-data periodictable --collect-data orsopy --hidden-import xlsxwriter --distpath "$env:AUDIT_ROOT/executable" --workpath "$env:AUDIT_ROOT/build" --specpath "$env:AUDIT_ROOT" src/xrr_fitter/cli/main.py
           $executable = "$env:AUDIT_ROOT/executable/xrr-fitter-cli.exe"
           & $env:PYTHON -c "from pathlib import Path; import sys; p=Path(sys.argv[1]); assert p.stat().st_size > 1048576; assert p.open('rb').read(2) == b'MZ'" $executable
           & $executable --help | Tee-Object -FilePath "$env:AUDIT_ROOT/reports/executable-help.txt"

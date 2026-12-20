@@ -15,7 +15,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_MSC_VER)
+#pragma float_control(precise, on)
+#else
 #pragma STDC FP_CONTRACT OFF
+#endif
 
 #ifdef __APPLE__
 extern void __sincos(double, double *, double *);
@@ -2012,7 +2016,11 @@ static struct PyModuleDef kernel_module = {
     "_kernel",
     "Compiled C11 nogil Parratt, Jacobian, and Gauss-Hermite quadrature kernel.",
     -1,
-    kernel_methods
+    kernel_methods,
+    NULL,
+    NULL,
+    NULL,
+    NULL
 };
 
 PyMODINIT_FUNC PyInit__kernel(void) {

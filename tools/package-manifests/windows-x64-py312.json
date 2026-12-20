@@ -1,7 +1,7 @@
 {
   "lock_sha256": "17a0331a29ed39790c21d605d2b9258546734edcbcdbab08c595dc20e2cf1de0",
   "pip_version": "26.2.2",
-  "pyproject_sha256": "bfb3e8a9040983d84cbefc11fac25d22083242b65fc39b763b4c8e83a5f2ad65",
+  "pyproject_sha256": "1f00d2fd624e84f84f8b7aeb33598dfe85790153beb2db88c85dac0b82804560",
   "python_version": "3.12",
   "schema": "xrr-package-manifest-v1",
   "target": "windows-x64-py312",

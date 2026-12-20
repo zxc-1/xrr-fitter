@@ -40,3 +40,30 @@ sources = ["src/xrr_fitter/physics/_kernel.c"]
         PurePosixPath("src/xrr_fitter/physics/_kernel.c"),
     )
     module._verify_wheel_members(tmp_path, wheel, inputs, {"wheel_content_policy": {"forbidden_roots": []}})
+
+
+def test_c_extension_compiler_flags_separate_msvc_and_unix(load_tool_module) -> None:
+    """MSVC receives /std:c11 /O2 /fp:precise /Brepro + /BREPRO without GCC -g0 flags."""
+    module = load_tool_module("c_extension_build")
+
+    assert module.compiler_flags("msvc") == (["/std:c11", "/O2", "/fp:precise", "/Brepro"], ["/BREPRO"])
+    assert module.compiler_flags("unix") == (["-std=c11", "-O3", "-g0"], [])
+
+
+def test_deterministic_build_ext_attaches_msvc_flags(load_tool_module, monkeypatch) -> None:
+    """DeterministicBuildExt appends toolchain flags before delegating to setuptools."""
+    from types import SimpleNamespace
+
+    module = load_tool_module("c_extension_build")
+    fake_ext = SimpleNamespace(extra_compile_args=[], extra_link_args=[])
+    cmd = module.DeterministicBuildExt.__new__(module.DeterministicBuildExt)
+    cmd.compiler = SimpleNamespace(compiler_type="msvc")
+    cmd.extensions = [fake_ext]
+    called: list[bool] = []
+    monkeypatch.setattr(module.build_ext, "build_extensions", lambda _self: called.append(True))
+    cmd.build_extensions()
+    assert (called, fake_ext.extra_compile_args, fake_ext.extra_link_args) == (
+        [True],
+        ["/std:c11", "/O2", "/fp:precise", "/Brepro"],
+        ["/BREPRO"],
+    )

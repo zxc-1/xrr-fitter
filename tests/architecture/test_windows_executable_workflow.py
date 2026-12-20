@@ -41,6 +41,19 @@ def test_windows_spec_collects_orsopy_schema_files() -> None:
     assert 'collect_data_files("orsopy", subdir="fileio/schema")' in spec_text
     assert 'collect_data_files("xrr_fitter", subdir="gui/fonts")' in spec_text
     assert 'excludes=["orsopy.slddb"]' in spec_text
+    assert 'binaries=[(str(kernel_binaries[0]), "xrr_fitter/physics")]' in spec_text
+    assert '"xrr_fitter.physics._kernel"' in spec_text
+
+
+def test_audit_windows_stages_compiled_kernel_for_cli_and_pyinstaller() -> None:
+    audit_text = (ROOT / ".github" / "workflows" / "audit-windows.yml").read_text(encoding="utf-8")
+
+    assert (
+        'tools/c_extension_build.py --repo-root "$env:GITHUB_WORKSPACE" --output-dir "$env:AUDIT_ROOT/ext"'
+        in audit_text
+    )
+    assert '--add-binary "$env:KERNEL_BINARY;xrr_fitter/physics"' in audit_text
+    assert "--hidden-import xrr_fitter.physics._kernel" in audit_text
 
 
 def test_windows_workflow_supports_release_calls_and_manual_retries() -> None:
