@@ -8,7 +8,8 @@ import numpy as np
 
 from xrr_fitter.evaluation import region_weights
 from xrr_fitter.fit.candidates import best_candidate_index, candidate_from_evaluation
-from xrr_fitter.fit.local_budget import optimizer_evidence
+from xrr_fitter.fit.direct_refinement import multistart_summary
+from xrr_fitter.fit.local_budget import local_stage_seed, optimizer_evidence
 from xrr_fitter.fit.local_search import SearchCancelled, solve_local
 from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.stages import _summary
@@ -124,7 +125,8 @@ def _unused(candidate):
     return sum(
         item.max_nfev - item.nfev
         for item in dict.fromkeys(_allocations(candidate))
-        if item.lineage_id == origin and item.candidate_id.startswith(prefixes)
+        if item.lineage_id == origin
+        and (item.candidate_id.startswith(prefixes) or (origin.startswith("local-") and item.candidate_id == origin))
     )
 
 
@@ -298,12 +300,41 @@ def _rescore(problem, candidate):
     return replace(updated, search_evidence=candidate.search_evidence)
 
 
-def _eligible_final(problem, search):
-    if search.terminated_early or not search.stage_summaries or search.stage_summaries[-1].stage != "E":
+def _direct_lineage(problem, row, index):
+    if row.candidate_id != f"local-{index}" or row.seed_index != index or len(row.search_evidence) != 1:
+        return False
+    evidence = row.search_evidence[0]
+    if evidence.seed != local_stage_seed(problem, "L", index) or len(evidence.budget_allocations) != 1:
+        return False
+    allocation = evidence.budget_allocations[0]
+    return (
+        allocation.lineage_id == allocation.candidate_id == row.candidate_id
+        and allocation.round_index == 0
+        and allocation.nfev == row.nfev
+    )
+
+
+def _final_stage_ids(problem, search):
+    if search.terminated_early or not search.stage_summaries:
         return ()
-    ids = search.stage_summaries[-1].candidate_ids
+    last = search.stage_summaries[-1]
+    if problem.config.final_seed_count != 4 or len(set(last.candidate_ids)) != 4:
+        return ()
+    if last.stage == "E":
+        return last.candidate_ids
+    rows = search.candidates
+    if len(rows) != 4 or not all(_direct_lineage(problem, row, i) for i, row in enumerate(rows)):
+        return ()
+    expected = (_summary("local", rows[:1]), multistart_summary(rows))
+    return last.candidate_ids if search.stage_summaries == expected else ()
+
+
+def _eligible_final(problem, search):
+    ids = _final_stage_ids(problem, search)
+    if not ids:
+        return ()
     final = tuple(item for item in search.candidates if item.candidate_id in ids)
-    if not len(final) == len(ids) == problem.config.final_seed_count:
+    if len(final) != 4:
         return ()
     if any(not row.valid or _unused(row) < 1 for row in final):
         return ()
@@ -312,10 +343,14 @@ def _eligible_final(problem, search):
 
 def _rebuild_search(revised, search, candidates, ids):
     by_id = {item.candidate_id: item for item in candidates}
-    summaries = tuple(
-        stage if stage.stage == "A" else _summary(stage.stage, tuple(by_id[key] for key in stage.candidate_ids))
-        for stage in search.stage_summaries
-    )
+
+    def rebuild(stage):
+        if stage.stage == "A":
+            return stage
+        rows = tuple(by_id[key] for key in stage.candidate_ids)
+        return multistart_summary(rows) if stage.stage == "multistart" else _summary(stage.stage, rows)
+
+    summaries = tuple(rebuild(stage) for stage in search.stage_summaries)
     result = replace(
         search,
         candidates=tuple(candidates),

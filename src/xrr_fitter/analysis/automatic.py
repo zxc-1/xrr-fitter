@@ -25,7 +25,7 @@ from xrr_fitter.analysis.roughness_quality import (
     roughness_profile_names,
 )
 from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
-from xrr_fitter.model.fitting import FitEvaluationContext, candidate_selection_objective
+from xrr_fitter.model.fitting import FitEvaluationContext, candidate_selection_objective, final_summary
 from xrr_fitter.model.search import evaluation_budget_exhausted
 
 SEARCH_UPGRADE_EVIDENCE = frozenset(
@@ -385,7 +385,8 @@ def _unstable_budget_limit(result):
 
 
 def _final_candidates(result):
-    final_ids = next((item.candidate_ids for item in reversed(result.stage_summaries) if item.stage == "E"), ())
+    summary = final_summary(result.stage_summaries)
+    final_ids = summary.candidate_ids if summary else ()
     return tuple(item for item in result.candidates if item.candidate_id in final_ids)
 
 

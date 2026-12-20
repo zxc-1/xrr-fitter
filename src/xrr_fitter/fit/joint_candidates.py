@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from xrr_fitter.evaluation import EvaluationConstraintError, encode_physical_vector
+from xrr_fitter.fit.candidates import candidate_from_evaluation
 from xrr_fitter.fit.joint_constraints import apply_joint_constraints
 from xrr_fitter.fit.joint_evaluation import _joint_objective
 from xrr_fitter.fit.joint_roughness import (
@@ -13,6 +16,46 @@ from xrr_fitter.fit.joint_roughness import (
     rebuild_candidate_roughness,
 )
 from xrr_fitter.fit.joint_sharing import _raw_scatter, scatter_joint_vector
+from xrr_fitter.model.fitting import FitStageSummary
+
+
+def project_candidate(problem, solved, candidate_id, seed_index):
+    """Project a single solver record without recomputing its member objectives."""
+    projected = []
+    ranking = None if solved.objective_increased else solved.evaluation.objective
+    for local_problem, unit, evaluation in zip(
+        problem.problems, solved.evaluation.local_unit_vectors, solved.evaluation.local_evaluations, strict=True
+    ):
+        candidate = candidate_from_evaluation(
+            local_problem, unit, evaluation, candidate_id, seed_index, solved.stop_reason, solved.nfev
+        )
+        projected.append(
+            replace(
+                candidate,
+                valid=candidate.valid and not solved.objective_increased,
+                ranking_objective=ranking,
+                search_evidence=solved.search_evidence,
+            )
+        )
+    return tuple(projected)
+
+
+def _best_joint_objective(candidates):
+    selectable = (item.ranking_objective for item in candidates if item.valid and item.ranking_objective is not None)
+    return float(min(selectable, default=float("inf")))
+
+
+def joint_summary(stage, projected):
+    """Count each joint solve only once, independently of the number of members."""
+    first_dataset = tuple(aligned[0] for aligned in projected)
+    return FitStageSummary(
+        stage,
+        tuple(candidate.candidate_id for candidate in first_dataset),
+        _best_joint_objective(first_dataset),
+        sum(candidate.nfev for candidate in first_dataset),
+        tuple(candidate.stop_reason for candidate in first_dataset),
+        tuple(evidence for candidate in first_dataset for evidence in candidate.search_evidence),
+    )
 
 
 def _candidate_for_dataset(

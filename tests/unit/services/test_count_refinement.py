@@ -6,11 +6,17 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from tests.unit.fit.test_count_refinement import _problem, _search
+from tests.unit.services.test_fitting import (
+    _automatic_prepared,
+    _RecordingTaskRunner,
+    final_fit_result,
+)
 
 from xrr_fitter.fit.count_refinement import COUNT_REFINEMENT, refine_count_search
-from xrr_fitter.fit.pipeline import completed_search_checkpoint
+from xrr_fitter.fit.pipeline import FitSearchRequest, completed_search_checkpoint, extend_refinement, run_fit_search
 from xrr_fitter.model.automation import AutomaticRole
 from xrr_fitter.services import fitting
+from xrr_fitter.services.fitting_phases.automatic_dataset import fit_automatic_prepared_dataset
 
 
 def _prepared(problem, role=AutomaticRole.SINGLE, checkpoint=None):
@@ -36,6 +42,44 @@ def test_count_recovery_scope_and_blocking_evidence(role):
         np.testing.assert_array_equal(resumed.weights, revised.weights)
     for other in ("systematic residual", "distinct_equivalent_clusters", "analysis_failed:covariance"):
         assert fitting._count_recovery(prepared, search, result, (*reasons, other), cancelled=None) is None
+
+
+@pytest.mark.parametrize("stage", ("E", "multistart"))
+def test_automatic_count_recovery_only_publishes_a_real_e_checkpoint(stage):
+    prepared = _automatic_prepared(_problem())
+    request = FitSearchRequest("curve", prepared.problem, strategy="local")
+    search = _search(prepared.problem) if stage == "E" else extend_refinement(request, run_fit_search(request))
+    analyzed = final_fit_result()
+    decision = SimpleNamespace(passed=True, search_upgrade=False, profile_names=(), reasons=())
+    revised_problem, revised_search = refine_count_search(prepared.problem, search)
+    requests = []
+
+    def analyze(request, **_kwargs):
+        requests.append(request)
+        return analyzed
+
+    _RecordingTaskRunner.reset()
+    result = fit_automatic_prepared_dataset(
+        prepared,
+        local_workers=1,
+        fit_search_request=lambda *args, **kwargs: (args, kwargs),
+        run_fit_search=lambda *_args, **_kwargs: search,
+        analysis_request=lambda *args, **kwargs: (args, kwargs),
+        run_analysis=analyze,
+        assess_automatic_quality=lambda *_args, **_kwargs: decision,
+        automatic_profile_recovery=lambda *_args, **_kwargs: pytest.fail("unexpected profile recovery"),
+        completed_search_checkpoint=completed_search_checkpoint,
+        count_recovery=lambda *_args, **_kwargs: (revised_problem, revised_search),
+        task_runner_factory=_RecordingTaskRunner,
+    )
+
+    assert result.fit_result is analyzed
+    assert result.prepared.problem is revised_problem
+    checkpoint = result.prepared.updated_dataset.checkpoint
+    assert (checkpoint is not None) == (stage == "E")
+    if checkpoint is not None:
+        assert COUNT_REFINEMENT in checkpoint.runtime_warnings
+    assert len(requests) == 2
 
 
 def test_checkpoint_recompiles_identical_weights_without_reapplying_the_refinement():

@@ -13,6 +13,7 @@ from xrr_fitter.evaluation import (
 )
 from xrr_fitter.fit.candidates import CandidateStart, best_candidate_index
 from xrr_fitter.fit.checkpoint import build_checkpoint
+from xrr_fitter.fit.direct_refinement import cross_check, run_direct_refinement
 from xrr_fitter.fit.local_search import StageSkipped
 from xrr_fitter.fit.profile_rescue import reconverge_profile_basin
 from xrr_fitter.fit.resume import ResumePlan, validate_resume_checkpoint
@@ -35,6 +36,7 @@ from xrr_fitter.model.fitting import (
     FitProgress,
     FitSearchResult,
     FitStageSummary,
+    final_summary,
 )
 from xrr_fitter.model.provenance import fit_search_provenance_sha256
 
@@ -44,10 +46,15 @@ class FitSearchRequest:
     dataset_id: str | None
     problem: FitEvaluationContext
     resume_checkpoint: FitCheckpoint | None = None
+    strategy: str = "global"
 
     def __post_init__(self) -> None:
         if not isinstance(self.problem, FitEvaluationContext):
             raise TypeError("problem must be a FitEvaluationContext")
+        if self.strategy not in ("local", "global", "smart"):
+            raise ValueError("unsupported search stage")
+        if self.strategy == "local" and self.resume_checkpoint is not None:
+            raise ValueError("local refinement cannot resume a global checkpoint")
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,10 +171,8 @@ def _publish_checkpoint(
 
 
 def _result(request: FitSearchRequest, state: _SearchState, seeds: tuple[int, ...]) -> FitSearchResult:
-    eligible_ids = next(
-        (summary.candidate_ids for summary in reversed(state.summaries) if summary.stage == "E"),
-        None,
-    )
+    final = final_summary(state.summaries)
+    eligible_ids = final.candidate_ids if final else None
     result = FitSearchResult(
         parameter_definitions=request.problem.parameter_definitions,
         candidates=state.candidates,
@@ -197,6 +202,7 @@ def _advance_stage_a(
     *,
     progress: Callable[[FitProgress], None] | None,
     cancelled: Callable[[], bool] | None,
+    task_runner: TaskRunner | None = None,
 ) -> tuple[_SearchState, tuple[CandidateStart, ...]]:
     """阶段 A 独立于其余四段：它交出的是起点，不是候选，所以不走 ``state.append``。"""
     starts, summary, warnings = run_stage_a(
@@ -205,6 +211,7 @@ def _advance_stage_a(
         coarse_problem=coarse_problem,
         progress=progress,
         cancelled=cancelled,
+        task_runner=task_runner,
     )
     state = _SearchState(
         state.candidates,
@@ -239,6 +246,7 @@ def _stage_outcome(
             seeds[: len(starts)],
             progress=progress,
             cancelled=cancelled,
+            task_runner=task_runner,
         )
     if stage in LOCAL_STAGE_PARENTS:
         parents, counts = _stage_continuation(state, LOCAL_STAGE_PARENTS[stage], perturbation_counts)
@@ -265,6 +273,24 @@ def _stage_outcome(
     )
 
 
+def extend_refinement(request, search, *, cancelled=None, progress=None, task_runner=None):
+    _require_owned_result(request.problem, search)
+    if len(search.candidates) != 1 or search.stage_summaries[-1].stage != "local":
+        raise ValueError("multistart requires one completed local refinement")
+    if not request.problem.variables:
+        return search
+    outcome = cross_check(
+        request.problem,
+        request.dataset_id,
+        search.candidates[0],
+        cancelled=cancelled,
+        progress=progress,
+        task_runner=task_runner,
+    )
+    initial = _SearchState(search.candidates, search.warnings, summaries=search.stage_summaries)
+    return _result(request, initial.append(outcome), tuple(e.seed for e in outcome.summary.search_evidence))
+
+
 def run_fit_search(
     request: FitSearchRequest,
     *,
@@ -272,10 +298,22 @@ def run_fit_search(
     progress: Callable[[FitProgress], None] | None = None,
     checkpoint: Callable[[FitCheckpoint], None] | None = None,
     task_runner: TaskRunner | None = None,
+    initials: tuple[tuple[str, float], ...] = (),
 ) -> FitSearchResult:
     """Run a fresh search or the exact suffix after a validated checkpoint."""
     if not isinstance(request, FitSearchRequest):
         raise TypeError("request must be a FitSearchRequest")
+    if request.strategy == "smart":
+        raise ValueError("smart search requires the quality-driven service")
+    if request.strategy == "local":
+        problem = request.problem
+        outcome = run_direct_refinement(
+            problem, request.dataset_id, progress=progress, cancelled=cancelled, initials=initials
+        )
+        direct = _SearchState(base_warnings=_dedupe_warnings(problem.data.warnings, problem.warnings))
+        return _result(request, direct.append(outcome), ())
+    if initials:
+        raise ValueError("global search cannot use history overrides")
     coarse_problem = compile_coarse_problem(request.problem)
     base_warnings = _base_warnings(request.problem, coarse_problem)
     seeds = _seed_ledger(request)
@@ -302,6 +340,7 @@ def run_fit_search(
                     coarse_problem,
                     progress=progress,
                     cancelled=cancelled,
+                    task_runner=task_runner,
                 )
                 continue
             outcome = _stage_outcome(
