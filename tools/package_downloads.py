@@ -94,7 +94,12 @@ def prepare_report(root: Path, report: Path) -> tuple[Path, object, dict[str, st
         **_resolver_environment(),
         **{
             name: value
-            for name, value in build_environment(root, report, expected_identity=identity).items()
+            for name, value in build_environment(
+                root,
+                report,
+                expected_identity=identity,
+                stage_extensions=False,
+            ).items()
             if name in {"XDG_CACHE_HOME", "MPLCONFIGDIR"}
         },
     }

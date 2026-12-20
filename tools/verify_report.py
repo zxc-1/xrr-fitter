@@ -322,6 +322,7 @@ def build_environment(
     report_dir: str | Path,
     *,
     expected_identity: DirectoryIdentity | None = None,
+    stage_extensions: bool = True,
 ) -> dict[str, str]:
     root = Path(repo_root).resolve()
     report = _resolve_output_path(report_dir, "report directory")
@@ -333,7 +334,7 @@ def build_environment(
     xdg = report / "xdg-cache"
     _ensure_cache_directory(report, report_identity, "mpl-cache")
     _ensure_cache_directory(report, report_identity, "xdg-cache")
-    ext_path = _stage_kernel_extension(root, report, report_identity)
+    ext_path = _stage_kernel_extension(root, report, report_identity) if stage_extensions else None
     environment = os.environ.copy()
     for name in tuple(environment):
         if name.startswith("PYTEST_") or name == "PYTHONOPTIMIZE":

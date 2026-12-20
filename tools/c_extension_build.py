@@ -66,18 +66,24 @@ def compile_kernel_cached(kernel_src: Path) -> Path:
             encoding="utf-8",
         )
         build_lib = work_root / "lib"
-        subprocess.run(
-            (
-                sys.executable,
-                "-c",
-                "import sys; from setuptools.build_meta import build_wheel; build_wheel(sys.argv[1])",
-                str(build_lib),
-            ),
-            cwd=work_root,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        build_env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+        build_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        try:
+            subprocess.run(
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; from setuptools.build_meta import build_wheel; build_wheel(sys.argv[1])",
+                    str(build_lib),
+                ),
+                cwd=work_root,
+                env=build_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"failed to compile _kernel.c:\n{error.stdout}\n{error.stderr}") from error
         wheel = next(build_lib.glob("*.whl"))
         member = f"xrr_fitter/physics/_kernel{suffix}"
         tmp_target = cached.with_suffix(cached.suffix + f".{os.getpid()}.tmp")

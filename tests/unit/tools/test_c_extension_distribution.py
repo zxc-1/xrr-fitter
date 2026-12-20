@@ -67,3 +67,23 @@ def test_deterministic_build_ext_attaches_msvc_flags(load_tool_module, monkeypat
         ["/std:c11", "/O2", "/fp:precise", "/Brepro"],
         ["/BREPRO"],
     )
+
+
+def test_package_downloads_prepare_report_succeeds_without_setuptools(
+    tmp_path: Path,
+    load_tool_module,
+    monkeypatch,
+) -> None:
+    """Bootstrap package steps run before setuptools exists and must not stage _kernel."""
+    root = Path(__file__).resolve().parents[3]
+    downloads = load_tool_module("package_downloads")
+    monkeypatch.setitem(sys.modules, "setuptools", None)
+    monkeypatch.setitem(sys.modules, "setuptools.command", None)
+    monkeypatch.setitem(sys.modules, "setuptools.command.build_ext", None)
+    monkeypatch.delitem(sys.modules, "c_extension_build", raising=False)
+
+    report, guard, environment = downloads.prepare_report(root, tmp_path / "bootstrap-report")
+    guard()
+
+    assert set(environment) >= {"XDG_CACHE_HOME", "MPLCONFIGDIR"}
+    assert not (report / "ext").exists()
