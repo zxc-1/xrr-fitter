@@ -45,6 +45,18 @@ def test_c_kernel_smear_parratt_matches_expanded_q_and_theta_domains() -> None:
         np.testing.assert_allclose(per_val, exp_val, rtol=5e-12, atol=1e-14)
 
 
+def test_periodic_20_matches_full_stack() -> None:
+    periodic, expanded = _periodic_pair(repeats=20)
+    q = np.linspace(0.005, 0.5, 1800)
+
+    np.testing.assert_allclose(
+        parratt_reflectivity(q, periodic),
+        parratt_reflectivity(q, expanded),
+        rtol=5e-12,
+        atol=1e-14,
+    )
+
+
 def test_c_kernel_smear_parratt_handles_mixed_zero_widths_and_unconverged_indices() -> None:
     periodic, _ = _periodic_pair(repeats=80)
     samples = np.array([0.05, 0.09, 0.25], dtype=float)
