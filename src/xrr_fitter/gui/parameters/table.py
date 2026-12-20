@@ -19,6 +19,7 @@ from xrr_fitter.gui import theme
 from xrr_fitter.gui.parameters.delegates import (
     CONSTRAINED_ROLE,
     FREEDOM_STATE_ROLE,
+    INITIAL_REENTERED_ROLE,
     MATERIAL_COLOR_ROLES,
     OWNER_COLOR_ROLE,
     OWNER_LABEL_ROLE,
@@ -328,8 +329,11 @@ class ParameterTable(QTableWidget):
         high = self.entered_value(high_item)
         if not (isfinite(low) and isfinite(high) and high > low):
             return
-        val = low + ratio * (high - low)
-        init_item.setText(_number(val))
+        text = _number(low + ratio * (high - low))
+        if text == init_item.text():
+            init_item.setData(INITIAL_REENTERED_ROLE, True)
+        else:
+            init_item.setText(text)
 
     def _toggle_row_participation(self, row: int) -> None:
         """Toggle FREE <-> FIXED participation via column 0's canonical check state."""

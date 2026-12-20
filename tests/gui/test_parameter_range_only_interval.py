@@ -59,19 +59,19 @@ def test_range_only_row_shows_and_keeps_its_own_interval_through_every_gear(qtbo
 
     table.item(row, 0).setCheckState(Qt.CheckState.PartiallyChecked)
 
-    assert _setting(panel) == api.ParameterSetting(NAME, 40.0, 35.0, 45.0, api.ParameterFreedom.RANGE_ONLY)
+    assert _setting(panel) == api.ParameterSetting(NAME, 40.0, 35.0, 45.0, api.ParameterFreedom.RANGE_ONLY, "user")
     assert _shown_bounds(panel) == pytest.approx((3.5, 4.5))
 
     table.setCurrentCell(table.row_names.index(NAME), 0)
     panel.disposition.fixed_button.click()
-    assert _setting(panel) == api.ParameterSetting(NAME, 40.0, 35.0, 45.0, api.ParameterFreedom.FIXED)
+    assert _setting(panel) == api.ParameterSetting(NAME, 40.0, 35.0, 45.0, api.ParameterFreedom.FIXED, "user")
 
     panel.disposition.range_button.click()
     assert _setting(panel).freedom is api.ParameterFreedom.RANGE_ONLY
     assert _shown_bounds(panel) == pytest.approx((3.5, 4.5))
 
     panel.disposition.free_button.click()
-    assert _setting(panel) == api.ParameterSetting(NAME, 40.0, 35.0, 45.0, api.ParameterFreedom.FREE)
+    assert _setting(panel) == api.ParameterSetting(NAME, 40.0, 35.0, 45.0, api.ParameterFreedom.FREE, "user")
 
 
 def test_range_only_interval_edit_commits_the_typed_interval(qtbot, tmp_path) -> None:
@@ -83,5 +83,5 @@ def test_range_only_interval_edit_commits_the_typed_interval(qtbot, tmp_path) ->
 
     table.item(row, 2).setText("3")
 
-    assert _setting(panel) == api.ParameterSetting(NAME, 40.0, 30.0, 45.0, api.ParameterFreedom.RANGE_ONLY)
+    assert _setting(panel) == api.ParameterSetting(NAME, 40.0, 30.0, 45.0, api.ParameterFreedom.RANGE_ONLY, "user")
     assert panel.display_values(NAME) == pytest.approx((4.0, 3.0, 4.5))

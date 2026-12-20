@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import QHeaderView, QLineEdit, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.studio_icons import paint_studio_icon
@@ -14,6 +14,7 @@ OWNER_COLOR_ROLE = Qt.ItemDataRole.UserRole + 5
 QUANTITY_LABEL_ROLE = Qt.ItemDataRole.UserRole + 6
 FREEDOM_STATE_ROLE = Qt.ItemDataRole.UserRole + 7
 CONSTRAINED_ROLE = Qt.ItemDataRole.UserRole + 8
+INITIAL_REENTERED_ROLE = Qt.ItemDataRole.UserRole + 9
 
 OWNER_COL_SPLIT_PX = 132
 MATERIAL_COLOR_ROLES = ("accent", "blue", "lav", "orange", "subtle")
@@ -154,6 +155,14 @@ class MonoNumberDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self._primary = primary
 
+    def setModelData(self, editor, model, index) -> None:  # noqa: N802 - Qt override
+        # Qt skips itemChanged for identical text. Only a committed edit, not
+        # visiting the editor or pressing Escape, confirms the displayed start.
+        if self._primary and isinstance(editor, QLineEdit) and editor.isModified() and editor.text() == index.data():
+            model.setData(index, True, INITIAL_REENTERED_ROLE)
+            return
+        super().setModelData(editor, model, index)
+
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:  # noqa: N802 - Qt override
         painter.save()
         tokens = theme.palette_tokens(option.palette)
@@ -239,7 +248,7 @@ class RelativePositionDelegate(QStyledItemDelegate):
         if index.data(CONSTRAINED_ROLE) or index.data(self._value_role) is None:
             return False
         if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove):
-            if event.type() == QEvent.Type.MouseMove and not (event.buttons() & Qt.MouseButton.LeftButton):
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
                 return False
             track = self._track_rect(option.rect)
             pos_x = event.position().x() if hasattr(event, "position") else float(event.pos().x())

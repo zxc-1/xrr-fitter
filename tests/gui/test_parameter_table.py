@@ -92,7 +92,7 @@ def test_length_parameters_display_nm_but_emit_angstrom_settings(
     setting = panel.document.project.datasets[0].parameter_settings[0]
     assert displayed[0] == pytest.approx(4.0)
     assert panel.display_unit(name) == "nm"
-    assert setting == api.ParameterSetting(name, 45.0, 20.0, 100.0)
+    assert setting == api.ParameterSetting(name, 45.0, 20.0, 100.0, initial_source="user")
 
 
 def test_user_edit_in_parameter_table_commits_display_value_and_lock(
@@ -158,6 +158,7 @@ def test_parameter_commit_routes_only_through_set_parameter_settings(
         1.5,
         definition.lower,
         definition.upper,
+        initial_source="user",
     )
     updated = api.set_parameter_settings(original, "sample", (setting,))
     calls: list[tuple[object, ...]] = []
