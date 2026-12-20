@@ -25,6 +25,7 @@ from xrr_fitter.gui.app_guards import install_app_guards, remove_app_guards
 from xrr_fitter.gui.chrome import install_chrome, refresh_run_summary, refresh_sampling_summary, set_command_bar_guided
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.export.dialog import ExportWorkflow, export_unavailable_reason, show_export_unavailable_reason
+from xrr_fitter.gui.fit_intent import visible_batch_mode
 from xrr_fitter.gui.operation_state import (
     has_exportable_results,
     operation_controllers,
@@ -601,6 +602,12 @@ class MainWindow(QMainWindow):
         if self._uses_automatic_fit():
             return "automatic"
         return "joint" if self.document.project.batch_mode == "joint" else "manual"
+
+    def fit_batch_choice(self) -> str:
+        project = self.document.project
+        return visible_batch_mode(
+            project.fit_config, automatic=self._uses_automatic_fit(), batch_mode=project.batch_mode
+        )
 
     def fit_route_hint(self) -> str:
         """Say how to reach the automatic route when only the advanced switch blocks it."""

@@ -80,7 +80,10 @@ class IntentControls:
         with QSignalBlocker(self.batch_fit_mode_selector), QSignalBlocker(self.strategy_selector):
             self.batch_fit_mode_selector.setCurrentIndex(self.batch_fit_mode_selector.findData(intent.batch_fit_mode))
             self.strategy_selector.setCurrentIndex(self.strategy_selector.findData(intent.strategy))
-        self.intent_label.setText(f"{intent.batch_fit_mode} · {intent.strategy}")
+        prefix = "原设置：" if project.fit_config.batch_fit_mode is None else ""
+        text = f"{prefix}{self.batch_fit_mode_selector.currentText()} · {self.strategy_selector.currentText()}"
+        self.intent_label.setText(text)
+        self.intent_label.setToolTip(text)
 
     def _batch_mode_changed(self, *_args: object) -> None:
         if not hasattr(self.panel, "batch_fit_mode_selector"):

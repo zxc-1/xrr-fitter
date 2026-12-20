@@ -500,7 +500,7 @@ def _sync_mode_segment(window: QWidget, *, guided: bool) -> None:
 
 
 def _should_show_batch_mode(window: QWidget, *, welcome: bool, guided: bool) -> bool:
-    if welcome or guided or window.document.project.fit_config.batch_fit_mode == "auto-joint":
+    if welcome or guided or window.fit_batch_choice() == "auto-joint":
         return False
     return _canvas_shows_reflectivity(window) or len(window.document.project.datasets) >= 2
 
@@ -1406,7 +1406,7 @@ def _write_context(window: QWidget) -> None:
     if batch_label is not None:
         project = window.document.project
         text = BATCH_MODE_TEXTS.get(project.batch_mode, "")
-        batch_label.setText("自动联合" if project.fit_config.batch_fit_mode == "auto-joint" else text)
+        batch_label.setText("自动联合" if window.fit_batch_choice() == "auto-joint" else text)
 
 
 def refresh_status(window: QWidget, readiness: object, running: str | None = None) -> None:

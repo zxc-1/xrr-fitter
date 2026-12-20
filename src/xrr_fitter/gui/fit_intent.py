@@ -20,6 +20,16 @@ class GuiFitIntent:
     batch_fit_mode: str
 
 
+def visible_batch_mode(config: object, *, automatic: bool, batch_mode: str) -> str:
+    """Project the legacy route without turning its display into a saved override."""
+    explicit = getattr(config, "batch_fit_mode", None)
+    if explicit is not None:
+        return explicit
+    if batch_mode == "joint":
+        return "custom-joint"
+    return "auto-joint" if automatic else "independent"
+
+
 def effective_gui_intent(config: object, *, automatic: bool, batch_mode: str = "independent") -> GuiFitIntent:
     """Resolve visible GUI choices while preserving legacy project behavior."""
     strategy = getattr(config, "automatic_strategy" if automatic else "manual_strategy")
@@ -28,9 +38,7 @@ def effective_gui_intent(config: object, *, automatic: bool, batch_mode: str = "
             strategy = "smart" if automatic else "local"
         else:
             strategy = "global"
-    batch_fit_mode = getattr(config, "batch_fit_mode", None)
-    if batch_fit_mode is None:
-        batch_fit_mode = "custom-joint" if batch_mode == "joint" else "independent"
+    batch_fit_mode = visible_batch_mode(config, automatic=automatic, batch_mode=batch_mode)
     return GuiFitIntent(strategy, batch_fit_mode)
 
 
