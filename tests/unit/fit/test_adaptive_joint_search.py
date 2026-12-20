@@ -105,8 +105,10 @@ def _observe_solvers(monkeypatch):
     global_solver, local_solver = pipeline._solve_joint_global, pipeline._solve_joint
     calls = []
 
-    def global_call(problem, start, population, *, seed, maxiter, cancelled):
-        solved = global_solver(problem, start, population, seed=seed, maxiter=maxiter, cancelled=cancelled)
+    def global_call(problem, start, population, *, seed, maxiter, cancelled, task_runner=None):
+        solved = global_solver(
+            problem, start, population, seed=seed, maxiter=maxiter, cancelled=cancelled, task_runner=task_runner
+        )
         calls.append(
             {
                 "kind": "DE",

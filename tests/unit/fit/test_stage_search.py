@@ -302,9 +302,11 @@ def test_fit_search_request_handler_and_result_are_pickle_safe() -> None:
         "dataset_id",
         "problem",
         "resume_checkpoint",
+        "strategy",
     ]
     restored_request = pickle.loads(pickle.dumps(request))
     assert restored_request.dataset_id == "curve"
+    assert restored_request.strategy == "global"
     np.testing.assert_array_equal(
         restored_request.problem.data.qz_a_inv,
         request.problem.data.qz_a_inv,
