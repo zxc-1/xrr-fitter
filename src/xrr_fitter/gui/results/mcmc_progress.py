@@ -11,11 +11,13 @@ from PySide6.QtWidgets import QLabel, QProgressBar, QVBoxLayout, QWidget
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 
+CLOCK_EPSILON = 1e-6
+
 
 def _duration(seconds: float) -> str:
-    minutes, seconds = divmod(max(0, int(seconds)), 60)
+    minutes, secs = divmod(max(0, int(max(0.0, seconds) + CLOCK_EPSILON)), 60)
     hours, minutes = divmod(minutes, 60)
-    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
 
 
 class McmcProgressView(QWidget):
@@ -106,9 +108,10 @@ class McmcProgressView(QWidget):
         if self._finish_time is None:
             return "--:--"
         # A stalled/long step makes an old estimate expire, not a finished job.
-        if self._finish_time <= now:
+        remaining = self._finish_time - now
+        if remaining < 1.0 - CLOCK_EPSILON:
             return "估算中"
-        return _duration(self._finish_time - now)
+        return _duration(remaining)
 
     def _render_time(self, now: float) -> None:
         if self._started is not None:

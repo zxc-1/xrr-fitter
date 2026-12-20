@@ -156,17 +156,25 @@ def test_real_progress_signal_updates_visible_steps_and_acceptance(qtbot, sampli
     assert "--:--" in text
 
 
-def test_eta_needs_two_advancing_frames_and_expires_without_false_zero(qtbot, sampling):
+@pytest.mark.parametrize("start_offset", (None, 500.961042859, 502.471253066))
+def test_eta_needs_two_advancing_frames_and_expires_without_false_zero(qtbot, sampling, start_offset):
     panel, dialog, job, _starts = sampling
     _click(qtbot, panel.mcmc_button)
     view = _view(dialog)
-    now = [view._clock()]
+    base = view._clock() if start_offset is None else start_offset
+    view._started = base
+    now = [base]
     view._clock = lambda: now[0]
     _deliver(panel, job, _progress(20))
     now[0] += 10
     _deliver(panel, job, _progress(40))
+    assert "已用 00:10" in _text(view)
     assert "预计剩余 00:30" in _text(view)
-    now[0] += 60
+    now[0] += 29.6
+    _heartbeat(view).timeout.emit()
+    assert "预计剩余 00:00" not in _text(view)
+    assert "估算中" in _text(view)
+    now[0] += 30.4
     _heartbeat(view).timeout.emit()
     assert "预计剩余 00:00" not in _text(view)
     assert "估算中" in _text(view)
