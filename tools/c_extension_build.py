@@ -36,12 +36,19 @@ class DeterministicBuildExt(build_ext):
         super().build_extensions()
 
 
-def compile_kernel_cached(kernel_src: Path) -> Path:
-    """Compile `_kernel.c` into a content-addressed temp binary without polluting the repo."""
-    suffix = sysconfig.get_config_var("EXT_SUFFIX") or (".pyd" if os.name == "nt" else ".so")
-    payload = kernel_src.read_bytes() + Path(__file__).read_bytes() + sys.version.encode("utf-8")
+def kernel_stage_cache_dir(kernel_src: Path) -> Path:
+    """Return the content-addressed temp package overlay directory for `_kernel.c`."""
+    payload = kernel_src.read_bytes() + sys.version.encode("utf-8") + sys.executable.encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()[:20]
-    cached = Path(tempfile.gettempdir()) / f"xrr-kernel-{digest}{suffix}"
+    return Path(tempfile.gettempdir()) / f"xrr-kernel-stage-{digest}"
+
+
+def compile_kernel_cached(kernel_src: Path) -> Path:
+    """Compile `_kernel.c` into a content-addressed temp overlay without polluting the repo."""
+    suffix = sysconfig.get_config_var("EXT_SUFFIX") or (".pyd" if os.name == "nt" else ".so")
+    stage_dir = kernel_stage_cache_dir(kernel_src)
+    pkg_target = stage_dir / "xrr_fitter" / "physics"
+    cached = pkg_target / f"_kernel{suffix}"
     if cached.is_file():
         return cached
     with tempfile.TemporaryDirectory(prefix="xrr-kernel-build-") as work:
@@ -86,6 +93,9 @@ def compile_kernel_cached(kernel_src: Path) -> Path:
             raise RuntimeError(f"failed to compile _kernel.c:\n{error.stdout}\n{error.stderr}") from error
         wheel = next(build_lib.glob("*.whl"))
         member = f"xrr_fitter/physics/_kernel{suffix}"
+        pkg_target.mkdir(parents=True, exist_ok=True)
+        (stage_dir / "xrr_fitter" / "__init__.py").write_bytes(b"")
+        (pkg_target / "__init__.py").write_bytes(b"")
         tmp_target = cached.with_suffix(cached.suffix + f".{os.getpid()}.tmp")
         with zipfile.ZipFile(wheel) as archive:
             tmp_target.write_bytes(archive.read(member))

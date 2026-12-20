@@ -264,7 +264,20 @@ def _platform_identity() -> str:
     return f"{system}-{platform_module.machine()}"
 
 
+def _warm_kernel_cache(repo_root: Path) -> None:
+    kernel_src = repo_root / "src" / "xrr_fitter" / "physics" / "_kernel.c"
+    if not kernel_src.is_file():
+        return
+    tool_dir = str(Path(__file__).resolve().parent)
+    if tool_dir not in sys.path:
+        sys.path.insert(0, tool_dir)
+    from c_extension_build import compile_kernel_cached
+
+    compile_kernel_cached(kernel_src)
+
+
 def collect_records(repo_root: Path, suite: str, python_path: Path) -> tuple[dict[str, object], ...]:
+    _warm_kernel_cache(repo_root)
     recorder = CollectionRecorder()
     arguments = [
         "-o",

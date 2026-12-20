@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import pkgutil
 import sys
+import sysconfig
+import tempfile
+from pathlib import Path
 
 import numpy as np
 
@@ -11,11 +16,42 @@ import xrr_fitter.physics as _physics_pkg
 from xrr_fitter.model.slab_stack import SlabStack
 
 
+def _kernel_filename() -> str:
+    suffix = sysconfig.get_config_var("EXT_SUFFIX") or (".pyd" if os.name == "nt" else ".so")
+    return f"_kernel{suffix}"
+
+
+def _staged_physics_dirs() -> tuple[Path, ...]:
+    dirs: list[Path] = []
+    env_stage = os.environ.get("XRR_KERNEL_STAGE")
+    if env_stage:
+        dirs.append(Path(env_stage) / "xrr_fitter" / "physics")
+    kernel_src = Path(__file__).with_name("_kernel.c")
+    if kernel_src.is_file():
+        payload = kernel_src.read_bytes() + sys.version.encode("utf-8") + sys.executable.encode("utf-8")
+        digest = hashlib.sha256(payload).hexdigest()[:20]
+        dirs.append(Path(tempfile.gettempdir()) / f"xrr-kernel-stage-{digest}" / "xrr_fitter" / "physics")
+    return tuple(dirs)
+
+
 def _extend_physics_path() -> None:
     root_pkg = sys.modules.get("xrr_fitter")
     if root_pkg is not None and hasattr(root_pkg, "__path__"):
         root_pkg.__path__ = pkgutil.extend_path(root_pkg.__path__, root_pkg.__name__)
     _physics_pkg.__path__ = pkgutil.extend_path(_physics_pkg.__path__, _physics_pkg.__name__)
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        frozen_dir = str(Path(meipass) / "xrr_fitter" / "physics")
+        if frozen_dir not in _physics_pkg.__path__:
+            _physics_pkg.__path__.append(frozen_dir)
+        return
+    filename = _kernel_filename()
+    if any((Path(entry) / filename).is_file() for entry in _physics_pkg.__path__):
+        return
+    for candidate in _staged_physics_dirs():
+        if (candidate / filename).is_file() and str(candidate) not in _physics_pkg.__path__:
+            _physics_pkg.__path__.append(str(candidate))
+            return
 
 
 _extend_physics_path()

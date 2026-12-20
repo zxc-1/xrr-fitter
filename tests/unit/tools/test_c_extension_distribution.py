@@ -87,3 +87,43 @@ def test_package_downloads_prepare_report_succeeds_without_setuptools(
 
     assert set(environment) >= {"XDG_CACHE_HOME", "MPLCONFIGDIR"}
     assert not (report / "ext").exists()
+
+
+def test_source_only_pythonpath_subprocess_resolves_staged_kernel(
+    tmp_path: Path,
+    load_tool_module,
+) -> None:
+    """Child processes that reset PYTHONPATH=src without site-packages xrr_fitter still resolve _kernel."""
+    import os
+    import subprocess
+
+    root = Path(__file__).resolve().parents[3]
+    builder = load_tool_module("c_extension_build")
+    stage_dir = tmp_path / "ext"
+    builder.stage_kernel_tree(root, stage_dir)
+
+    script = (
+        "import pkgutil\n"
+        "_orig = pkgutil.extend_path\n"
+        "pkgutil.extend_path = lambda path, name: [p for p in _orig(path, name) if 'site-packages' not in p]\n"
+        "import xrr_fitter.api\n"
+        "from xrr_fitter.physics.parratt import _kernel\n"
+        "assert callable(_kernel.parratt_reflectivity)\n"
+    )
+    for use_env in (True, False):
+        env = os.environ.copy()
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONPATH"] = str(root / "src")
+        if use_env:
+            env["XRR_KERNEL_STAGE"] = str(stage_dir)
+        else:
+            env.pop("XRR_KERNEL_STAGE", None)
+        proc = subprocess.run(
+            (sys.executable, "-c", script),
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"use_env={use_env}: {proc.stdout}\n{proc.stderr}"

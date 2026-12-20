@@ -337,8 +337,10 @@ def build_environment(
     ext_path = _stage_kernel_extension(root, report, report_identity) if stage_extensions else None
     environment = os.environ.copy()
     for name in tuple(environment):
-        if name.startswith("PYTEST_") or name == "PYTHONOPTIMIZE":
+        if name.startswith("PYTEST_") or name in {"PYTHONOPTIMIZE", "XRR_KERNEL_STAGE"}:
             environment.pop(name)
+    if ext_path is not None:
+        environment["XRR_KERNEL_STAGE"] = ext_path
     python_paths = (str(root / "src"),) if ext_path is None else (str(root / "src"), ext_path)
     environment["PYTHONPATH"] = os.pathsep.join(python_paths)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"

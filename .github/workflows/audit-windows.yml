@@ -86,8 +86,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $kernelBinary = (& $env:PYTHON tools/c_extension_build.py --repo-root "$env:GITHUB_WORKSPACE" --output-dir "$env:AUDIT_ROOT/ext").Trim()
           if (-not $kernelBinary -or -not (Test-Path -LiteralPath $kernelBinary)) { throw "compiled C kernel binary is missing: $kernelBinary" }
+          $env:XRR_KERNEL_STAGE = "$env:AUDIT_ROOT/ext"
           $env:PYTHONPATH = "$env:GITHUB_WORKSPACE/src;$env:AUDIT_ROOT/ext"
-          @("KERNEL_BINARY=$kernelBinary", "PYTHONPATH=$env:PYTHONPATH") | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+          @("KERNEL_BINARY=$kernelBinary", "XRR_KERNEL_STAGE=$env:XRR_KERNEL_STAGE", "PYTHONPATH=$env:PYTHONPATH") | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
           & $env:PYTHON -m pytest --import-mode=importlib -p tests.outcome_gate -p no:cacheprovider --basetemp "$env:AUDIT_ROOT/pytest" --junitxml "$env:AUDIT_ROOT/reports/pytest.xml" tests/unit/cli tests/integration/test_cli_workflow.py tests/unit/io/test_export_run.py -q 2>&1 | Tee-Object -FilePath "$env:AUDIT_ROOT/reports/pytest.log"
       - name: Build and verify a headless executable
         shell: pwsh

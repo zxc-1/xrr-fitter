@@ -22,6 +22,11 @@ for directory in (TOOL_DIRECTORY, str(ROOT)):
     if directory not in sys.path:
         sys.path.insert(0, directory)
 
+if (ROOT / "src" / "xrr_fitter" / "physics" / "_kernel.c").is_file():
+    from c_extension_build import compile_kernel_cached  # noqa: E402
+
+    compile_kernel_cached(ROOT / "src" / "xrr_fitter" / "physics" / "_kernel.c")
+
 from tests.support.synthetic_recovery import build_corpus  # noqa: E402
 from tests.support.synthetic_recovery_runs import (  # noqa: E402
     _case_work_estimate,
