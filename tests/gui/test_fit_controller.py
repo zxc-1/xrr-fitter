@@ -75,6 +75,27 @@ def test_fit_controller_runs_job_through_qtimer_and_public_start_api(
     assert controller.timer.isActive() is True
 
 
+def test_fit_controller_omits_unselected_intent_for_legacy_start_api(qtbot, monkeypatch) -> None:
+    from xrr_fitter.gui.fitting.controller import FitController
+
+    controller = FitController()
+    job = _FakeJob()
+    calls: list[tuple[object, object]] = []
+
+    def legacy_start(project, checkpoint_path=None):
+        calls.append((project, checkpoint_path))
+        return job
+
+    monkeypatch.setattr(api, "start_fit_job", legacy_start)
+    project = api.new_project()
+
+    started = controller.start_fit(project, checkpoint_path="checkpoint.json")
+
+    assert started is True
+    assert calls == [(project, "checkpoint.json")]
+    controller._finish()
+
+
 def test_fit_controller_coalesces_progress_without_reordering_durable_records(
     qtbot,
     monkeypatch,

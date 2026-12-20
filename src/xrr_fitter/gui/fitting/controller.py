@@ -57,9 +57,17 @@ class FitController(QObject):
         self,
         project: api.XrrProject,
         checkpoint_path=None,
+        *,
+        strategy: str | None = None,
+        batch_fit_mode: str | None = None,
     ) -> bool:
+        intent = {
+            key: value
+            for key, value in {"strategy": strategy, "batch_fit_mode": batch_fit_mode}.items()
+            if value is not None
+        }
         return self._begin(
-            lambda: api.start_fit_job(project, checkpoint_path),
+            lambda: api.start_fit_job(project, checkpoint_path, **intent),
         )
 
     def start_automatic_fit(
@@ -67,12 +75,21 @@ class FitController(QObject):
         project: api.XrrProject,
         import_batch_id: str | None = None,
         checkpoint_path=None,
+        *,
+        strategy: str | None = None,
+        batch_fit_mode: str | None = None,
     ) -> bool:
+        intent = {
+            key: value
+            for key, value in {"strategy": strategy, "batch_fit_mode": batch_fit_mode}.items()
+            if value is not None
+        }
         return self._begin(
             lambda: api.start_automatic_fit_job(
                 project,
                 import_batch_id,
                 checkpoint_path,
+                **intent,
             ),
         )
 
@@ -184,6 +201,9 @@ class FitController(QObject):
             self.failed.emit(event.error)
         elif event.kind == "stopped":
             self._finish()
+
+    def accept_fit_result(self, result: api.ProjectFitResult) -> api.ProjectFitResult:
+        return self._job.accept_fit_result(result)
 
     def _finish(self) -> None:
         job = self._job

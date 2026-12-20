@@ -9,6 +9,8 @@ the GUI event loop.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QWidget
@@ -56,6 +58,13 @@ DROPPED_RESULTS_TEMPLATE = "{count} 个数据集的拟合结果已随这次修�
 DROPPED_RESULTS_MESSAGE_MS = 10000
 
 
+def _new_gui_project() -> api.XrrProject:
+    """Create the GUI's current intent defaults without changing API defaults."""
+    project = api.new_project()
+    config = replace(project.fit_config, strategy_defaults="v1", batch_fit_mode="independent")
+    return api.set_fit_config(project, config)
+
+
 class MainWindow(QMainWindow):
     """Own a document and the stable three-column desktop workspace."""
 
@@ -67,7 +76,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setObjectName("mainWindow")
-        self.document = ProjectDocument() if document is None else document
+        self.document = ProjectDocument(_new_gui_project()) if document is None else document
         self._operation_controller: object | None = None
         self._close_pending = False
         self._resume_user_close = False
@@ -567,13 +576,19 @@ class MainWindow(QMainWindow):
         """The project qualifies for the automatic route, whatever the advanced switch says."""
         project = self.document.project
         return (
-            project.batch_mode == "independent"
+            project.fit_config.batch_fit_mode in {None, "independent", "auto-joint"}
+            and project.batch_mode == "independent"
             and bool(project.datasets)
             and all(dataset.automation.role is not api.AutomaticRole.MANUAL for dataset in project.datasets)
         )
 
     def _uses_automatic_fit(self) -> bool:
-        return self._could_fit_automatically() and not self.document.project.ui_state.expert_mode
+        project = self.document.project
+        if not self._could_fit_automatically():
+            return False
+        if project.fit_config.batch_fit_mode == "auto-joint":
+            return True
+        return not project.ui_state.expert_mode
 
     def fit_route(self) -> tuple[str, str]:
         """Name the route 一键拟合 takes right now, with one line on what it does.

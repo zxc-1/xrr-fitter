@@ -20,7 +20,12 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import messages, theme
 from xrr_fitter.gui.document import ProjectDocument, dropped_fit_work
+from xrr_fitter.gui.fit_intent import (
+    api_intent_kwargs,
+    effective_gui_intent,
+)
 from xrr_fitter.gui.fitting.controller import FitController
+from xrr_fitter.gui.fitting.intent_controls import IntentControls
 from xrr_fitter.gui.fitting.metrics import LiveMetricsView
 from xrr_fitter.gui.fitting.outcome import fit_result_feedback
 from xrr_fitter.gui.fitting.progress import ProgressView
@@ -129,6 +134,7 @@ class FitPanel(QWidget):
 
     def _build_controls(self) -> None:
         self._build_noise_controls()
+        self._build_fit_intent_controls()
         # 批量模式（独立/联合）不在这张卡上：它决定整屏参数表读作共享还是独立，
         # 是项目级状态，设计稿把它画在命令栏 引导·专家 段的右边。这里只保留
         # ``set_batch_mode``，命令栏的段调它。
@@ -157,6 +163,10 @@ class FitPanel(QWidget):
         self.cancel_button.setAccessibleName("停止拟合并保留已完成的进度")
         self.force_button = QPushButton("强制停止")
         self.force_button.setObjectName("forceStopFitButton")
+        self.review_actions = self.intent_controls.review_actions
+        self.review_adjust_button = self.intent_controls.review_adjust_button
+        self.review_multistart_button = self.intent_controls.review_multistart_button
+        self.review_global_button = self.intent_controls.review_global_button
         self.automatic_button.clicked.connect(self.start_automatic_fit)
         self.start_button.clicked.connect(self.start_fit)
         self.pause_button.clicked.connect(self._toggle_pause)
@@ -206,12 +216,21 @@ class FitPanel(QWidget):
         layout.addLayout(noise_row)
         layout.addWidget(self.noise_requirements)
         layout.addWidget(self.skip_profiles_check)
+        layout.addLayout(self._fit_intent_row)
         layout.addWidget(self.route_label)
         layout.addWidget(self.command_bar)
         layout.addWidget(self.stop_help)
         layout.addWidget(self.progress_view)
         layout.addWidget(self.status_label)
+        layout.addWidget(self.review_actions)
         self._project_running_state(False)
+
+    def _build_fit_intent_controls(self) -> None:
+        self.intent_controls = IntentControls(self, self)
+        self._fit_intent_row = self.intent_controls.row
+        self.batch_fit_mode_selector = self.intent_controls.batch_fit_mode_selector
+        self.strategy_selector = self.intent_controls.strategy_selector
+        self._fit_intent_label = self.intent_controls.intent_label
 
     def _build_noise_controls(self) -> None:
         self.noise_selector = QComboBox()
@@ -246,6 +265,18 @@ class FitPanel(QWidget):
     def _may_drop_fit_work(self, change: str, current: api.XrrProject, updated: api.XrrProject) -> bool:
         lost = dropped_fit_work(current, updated)
         return not lost or dialogs.confirm_dropping_results(self, change, len(lost))
+
+    def _confirm_intent_change(self, change: str, current: api.XrrProject, updated: api.XrrProject) -> bool:
+        return self._may_drop_fit_work(change, current, updated)
+
+    def _sync_fit_intent_controls(self) -> None:
+        self.intent_controls.sync()
+
+    def _intent_selector_changed(self, *_args: object) -> None:
+        self.intent_controls._selector_changed(*_args)
+
+    def set_fit_intent(self, *, strategy: str | None = None, batch_fit_mode: str | None = None) -> bool:
+        return self.intent_controls.set_fit_intent(strategy=strategy, batch_fit_mode=batch_fit_mode)
 
     def _sync_noise_selector(self) -> None:
         fit_config = self.document.project.fit_config
@@ -345,7 +376,12 @@ class FitPanel(QWidget):
         return self.status_label.text()
 
     def start_fit(self, _checked: bool = False, checkpoint_path=None) -> bool:
-        readiness = api.preflight_fit(self.document.project)
+        kwargs = api_intent_kwargs(
+            self.document.project.fit_config,
+            automatic=False,
+            batch_mode=self.document.project.batch_mode,
+        )
+        readiness = api.preflight_fit(self.document.project, **kwargs)
         self._readiness = readiness
         self._show_readiness()
         if not readiness.ready:
@@ -354,7 +390,7 @@ class FitPanel(QWidget):
         layout = self._joint_layout()
         members = tuple(dataset.dataset_id for dataset in self.document.project.datasets)
         self._prepare_run(members, layout, "manual" if layout is None else "joint")
-        return self.controller.start_fit(self.document.project, checkpoint_path)
+        return self.controller.start_fit(self.document.project, checkpoint_path, **kwargs)
 
     def _toggle_pause(self) -> None:
         """Report the request, not an unobserved acknowledgement from all workers."""
@@ -420,21 +456,19 @@ class FitPanel(QWidget):
     ) -> bool:
         if isinstance(import_batch_id, bool):
             import_batch_id = None
-        readiness = api.preflight_automatic_fit(
-            self.document.project,
-            import_batch_id,
+        kwargs = api_intent_kwargs(
+            self.document.project.fit_config,
+            automatic=True,
+            batch_mode=self.document.project.batch_mode,
         )
+        readiness = api.preflight_automatic_fit(self.document.project, import_batch_id, **kwargs)
         self._automatic_readiness = readiness
         self._show_readiness(readiness)
         if not readiness.ready:
             self._refresh_controls()
             return False
         self._prepare_run(self._automatic_members(import_batch_id), None, "automatic")
-        return self.controller.start_automatic_fit(
-            self.document.project,
-            import_batch_id,
-            checkpoint_path,
-        )
+        return self.controller.start_automatic_fit(self.document.project, import_batch_id, checkpoint_path, **kwargs)
 
     def _prepare_run(self, members: tuple[str, ...], layout: object | None, route: str) -> None:
         self._preview_last_emit = None
@@ -443,6 +477,12 @@ class FitPanel(QWidget):
         self._run_written_back = False
         self.progress_view.reset()
         self.progress_view.set_weighting(route)
+        intent = effective_gui_intent(
+            self.document.project.fit_config,
+            automatic=route == "automatic",
+            batch_mode=self.document.project.batch_mode,
+        )
+        self.progress_view.set_intent(intent.batch_fit_mode, intent.strategy)
         self.progress_view.set_members(members)
         self.progress_view.set_joint_layout(layout)
         self._reset_metrics(layout)
@@ -489,6 +529,7 @@ class FitPanel(QWidget):
         self._route = route
         self.route_label.setText(f"本次：{title} — {detail}")
         self.route_label.show()
+        self._sync_fit_intent_controls()
         self._sync_mode_visibility()
 
     def set_batch_mode(self, mode: str) -> bool:
@@ -520,6 +561,7 @@ class FitPanel(QWidget):
 
     def _publish_fit_result(self, result: api.ProjectFitResult) -> None:
         self.document.adopt_operation_result(result.updated_project, amend=self._run_written_back)
+        result = self.controller.accept_fit_result(result)
         feedback = fit_result_feedback(result)
         self._show_status(feedback.text, kind=feedback.kind)
         if feedback.completed:
@@ -538,7 +580,11 @@ class FitPanel(QWidget):
 
     def _show_failure(self, error: api.OperationError) -> None:
         self._show_status(messages.operation_error_text(error), kind="error")
+        self.intent_controls.show_failure_actions()
         self.operation_failed.emit(error)
+
+    def _choose_review_strategy(self, strategy: str) -> None:
+        self.intent_controls.choose_review_strategy(strategy)
 
     def _show_status(self, text: str, *, kind: str) -> None:
         self.status_label.setText(text)
@@ -586,6 +632,7 @@ class FitPanel(QWidget):
             readiness = self._readiness if self.document.project.ui_state.expert_mode else self._automatic_readiness
             self._show_readiness(readiness)
         self._sync_noise_selector()
+        self._sync_fit_intent_controls()
         self._sync_studio_context()
         self._sync_mode_visibility()
         self._refresh_controls()

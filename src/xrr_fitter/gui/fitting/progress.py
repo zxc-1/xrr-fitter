@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.canvas_top import canvas_top
+from xrr_fitter.gui.fit_intent import BATCH_FIT_MODE_SPECS, STRATEGY_SPECS
 from xrr_fitter.gui.fitting.studio_timeline import StudioProgressHero
 from xrr_fitter.gui.noise import objective_text
 from xrr_fitter.gui.plots.live import LiveReflectivityPlot, ObjectiveTracePlot
@@ -605,6 +606,9 @@ class ProgressView(QWidget):
         self.joint_label.setWordWrap(True)
         self.joint_label.setMinimumHeight(2 * self.joint_label.fontMetrics().lineSpacing() + 28)
         self.joint_label.hide()
+        self.intent_label = QLabel("")
+        self.intent_label.setObjectName("fitProgressIntent")
+        self.intent_label.setProperty("mutedText", True)
         self.stage_label = QLabel("等待开始")
         self.stage_label.setObjectName("fitProgressStage")
         self.bar = QProgressBar()
@@ -674,6 +678,7 @@ class ProgressView(QWidget):
         card, card_layout = theme.titled_card(self, "fitProgressCard", "总进度", PROGRESS_SUBTITLE_IDLE)
         self._card_subtitle: QLabel | None = card.findChild(QLabel, "fitProgressCardSubtitle")
         if not self._studio_mode:
+            card_layout.addWidget(self.intent_label)
             card_layout.addWidget(self.joint_label)
             card_layout.addWidget(self.stage_label)
             card_layout.addWidget(self.bar)
@@ -697,6 +702,7 @@ class ProgressView(QWidget):
         joint_box.setContentsMargins(24, 0, 24, 12)
         joint_box.setSpacing(0)
         joint_box.addWidget(self.joint_label)
+        joint_box.addWidget(self.intent_label)
         card_layout.addWidget(joint_wrap)
         legacy = QWidget(card)
         legacy.hide()
@@ -869,6 +875,13 @@ class ProgressView(QWidget):
     def set_weighting(self, route: str) -> None:
         """Weigh the stages the way the route that is starting spends its time."""
         self._offsets = ROUTE_STAGE_OFFSETS[route]
+
+    def set_intent(self, batch_fit_mode: str, strategy: str) -> None:
+        batch_label = next(
+            (label for key, label, _detail in BATCH_FIT_MODE_SPECS if key == batch_fit_mode), batch_fit_mode
+        )
+        strategy_label = next((label for key, label, _detail in STRATEGY_SPECS if key == strategy), strategy)
+        self.intent_label.setText(f"本次：{batch_label} · {strategy_label}")
 
     def _set_meta_text(self, text: str) -> None:
         """Set all three meta labels to the same text (for cancelling state)."""
@@ -1049,6 +1062,7 @@ class ProgressView(QWidget):
         self.bar.setRange(0, PROGRESS_RESOLUTION)
         self.bar.setValue(0)
         self.detail_label.clear()
+        self.intent_label.clear()
         self._clear_meta()
         self._reset_ladder()
         if self.studio_hero is not None:

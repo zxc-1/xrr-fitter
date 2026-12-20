@@ -349,6 +349,13 @@ B/E 等 generation seeds 再由 `SeedSequence(runtime_master_seed).spawn(count)`
 confidence/uncertainty；一个 dataset 的失败不会伪装成成功，也不会覆盖另一个
 dataset 的有效结果。
 
+手动入口的最小示例可以从一个约 `100 Å` 的膜厚初值开始。先在参数表把该层的
+`thickness_a` 设为 `100`，确认上下界和锁定状态，再运行 `strategy="local"` 的
+精修。局部精修从给定初值出发，在有效边界内可能走得很远，不会自行增加其他起点；需要全局搜索
+时必须明确选择 `smart` 或 `global`。结果只有在候选有限、物理约束通过、关键 profile
+闭合且没有系统性残差等降级证据时才标为 `可信`。预览曲线、局部中间候选和恢复中的
+候选都只能用于复核，不能当作最终发布证据。
+
 ### 联合拟合
 
 `batch_mode="joint"` 的手动路径使用显式 `SharingRule`。每条规则至少包含两个
@@ -372,6 +379,23 @@ compile。joint 不合法或 resume 失败时不得静默 fallback 到 independe
 SLD；吸收项仅在每个出现位置都有显式释放证据时归组。粗糙度按相同结构路径
 可选共享，thickness 与 instrument 参数不会自动共享。因此手动与自动结果或
 耗时不能直接当作相同共享约束下的比较。
+
+批量模式有三种：
+
+- `independent`：每个 dataset 单独拟合和判定。适合不希望跨曲线共享参数的批次。
+- `auto-joint`：只在同一个 `import_batch_id` 内按物理签名分组。签名包含有序膜层、
+  已确认基底、测量预设和影响物理模型的结构状态；文件路径、dataset ID、显示名、导入
+  顺序和旧结果不会改变分组。单成员组走自动单点，多成员同签名组先做逐点预拟合，再
+  进行联合精修。
+- `custom-joint`：按显式 `SharingRule` 联合，至少需要两个 dataset 和一组可编译的
+  共享规则。规则必须通过 joint compile；缺少成员、锁定参数、参数不兼容或只提供一条
+  曲线时，前置检查拒绝启动。
+
+自动联合的统计只包括同一 `fit_group_id` 中状态为 `PASSED` 且
+`statistics_member=true` 的结果，并按相同 layer index/material 分开统计。报告显示
+每组逐点结果、厚度均值、总体标准差、CV 和相对极差；`REVIEW`、`FAILED`、预拟合中和
+被排除的点不进入统计。周期结构额外显示周期块的重复次数和适用的漂移结果；统计仍按
+同一组、同一基础层路径计数，不把周期重复次数误当作独立 dataset 数量。
 
 ### 单 dataset 与 joint objective
 
@@ -556,6 +580,21 @@ print(manifest.run_directory)
 把四个 example 文件一起复制到另一目录后，JSON 无需编辑；`load_project()` 会把
 新目录设为 runtime `base_directory`，source status 仍应为 `ok`。
 
+### 12 文件批量示例
+
+例如一次导入 `sample_01.xy` 到 `sample_12.xy` 共 12 个文件，并为它们保存同一
+`import_batch_id`。选择 `--batch-fit independent` 时会得到 12 条独立拟合记录，
+统计不跨文件共享。选择 `--batch-fit auto-joint` 时，程序先按物理签名拆成若干组：
+同签名且只有一个文件的组走自动单点，同签名有两个或更多文件的组先逐点预拟合，再做
+联合精修；不同膜层、基底或测量预设的文件不会因为同批导入而被合并。选择
+`--batch-fit custom-joint` 时，必须明确列出至少两个文件对应的共享参数规则，不能
+用“12 个文件”本身代替共享声明。
+
+每个文件仍有自己的候选、置信度和状态。只有 `PASSED` 且标为统计成员的同组结果参与
+均值、总体标准差、CV 和相对极差；预拟合、`REVIEW`、`FAILED` 和未纳入统计的文件会
+显示在结果中，但不会进入总体统计。周期膜会在结果中报告周期块、重复次数和周期漂移
+参数，周期重复次数不会被计作额外文件。
+
 ## 11. 导出文件和语义
 
 `api.export_result(result, output_dir, *, formats=api.DEFAULT_FORMATS)` 接受 fitted `XrrProject` 或
@@ -660,15 +699,42 @@ record_oxide_decision(project, dataset_id, decision)
 
 preflight_fit(project)
 preflight_automatic_fit(project, import_batch_id)
-fit_project(project, progress_callback, checkpoint_callback)
-fit_automatically(project, import_batch_id, progress_callback, checkpoint_callback)
+fit_project(project, progress_callback, checkpoint_callback, *, strategy=None,
+            batch_fit_mode=None, history_read=True, history_write=True)
+fit_automatically(project, import_batch_id, progress_callback, checkpoint_callback,
+                  *, strategy=None, batch_fit_mode=None,
+                  history_read=True, history_write=True)
 run_mcmc(project, dataset_id, candidate_id, config, progress_callback)
-start_fit_job(project, checkpoint_path)
-start_automatic_fit_job(project, import_batch_id, checkpoint_path)
+start_fit_job(project, checkpoint_path, *, strategy=None, batch_fit_mode=None,
+              history_read=True, history_write=True)
+start_automatic_fit_job(project, import_batch_id, checkpoint_path, *, strategy=None,
+                        batch_fit_mode=None, history_read=True, history_write=True)
 start_mcmc_job(project, dataset_id, candidate_id, config)
 summarize_automatic_results(project, import_batch_id)
 export_result(result, output_dir, *, formats=DEFAULT_FORMATS)
 ```
+
+`strategy` 可选 `local`、`smart`、`global`；`batch_fit_mode` 可选
+`independent`、`auto-joint`、`custom-joint`。新 GUI 工程保存
+`strategy_defaults="v1"`，手动默认 `local`、自动默认 `smart`，并默认
+`batch_fit_mode="independent"`。旧工程的 `None` 配置保持原有全局策略和启动路由，
+不会因为打开新版 GUI 而改写成新选择。预检和后台入口只有在调用方真正给出选择时才接收
+对应参数。
+
+历史初值只在调用方显式提供 `XRR_HISTORY_DIR` 时读写。应把它指向一次性临时目录，
+例如 `XRR_HISTORY_DIR="$(mktemp -d)"`；软件不会启用或创建任何本机默认历史目录。
+同步 `fit_project()` 和 `fit_automatically()` 均支持 `history_read` 与
+`history_write`，可以分别关闭读取或写入。历史可用于手动独立、自动单点和自动预拟合
+评分；只有最终、可信、非预览、非恢复的独立结果和自动单点结果可以发布历史记录。
+后台作业也接受这两个开关。调用方接收最终结果后、关闭作业前调用
+`result = job.accept_fit_result(event.fit_result)` 确认留档，可从 `result.warnings`
+查看写入错误。直接关闭、取消或异常退出均不会发布。GUI 在工程接纳最终结果后自动确认。
+目前没有 GUI 历史管理页面，联合结果也不会跨批次复用。
+
+使用新策略或批量方式的结果可在工程的 `FitResult.execution`、JSON 的
+`run_info.fit_execution`、工作簿和运行日志中核对。实际执行阶段按进度记录，
+与最终候选保留的阶段摘要分开；未执行的跳过阶段不计入。采用历史补值时只记录匿名
+来源 ID 和本次采用的初值，不导出历史库目录。旧工程没有执行记录时不会补造。
 
 `OperationJob` 提供只读 `pid`/`is_running` 以及 `poll()`、`cancel()`、
 `force_stop()`、`close()`。调用者应显式处理异常、`ProjectValidation`、`FitReadiness`、
