@@ -6,7 +6,7 @@ import json
 
 import numpy as np
 
-from xrr_fitter.io.export_evidence import inference_metadata, residual_metadata
+from xrr_fitter.io.export_evidence import execution_cells, inference_metadata, residual_metadata
 from xrr_fitter.io.export_tables import DatasetExportData, automatic_metadata
 from xrr_fitter.model.instrument import PhysicsDiagnostic
 
@@ -96,4 +96,5 @@ def run_log_bytes(context: DatasetExportData) -> bytes:
     if _rejected_surface_oxide(context, diagnostics):
         lines.append("疑似缺失自然氧化层（此前已拒绝建议）")
     lines.extend(_metadata_lines(automatic_metadata(context)))
+    lines.extend(_metadata_lines(execution_cells(context, _compact_json)))
     return ("\n".join(lines) + "\n").encode("utf-8")

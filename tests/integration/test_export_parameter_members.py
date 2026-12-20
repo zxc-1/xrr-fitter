@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from tests.integration.test_export_workflow import (
     _assert_export_matches_saved_result,
@@ -14,6 +17,43 @@ from tests.integration.test_export_workflow import (
 from tests.support.export_sigma_cases import _assert_saved_sigmas, _assert_thickness_sigma, _automatic_sigma_project
 
 import xrr_fitter.api as api
+
+
+def test_local_export_retains_declared_sources_and_selected_stages_after_reopen(tmp_path):
+    project = _mode_project(tmp_path, "gaussian", False)
+    dataset = project.datasets[0]
+    name = "component.0.thickness_a"
+    settings = tuple(replace(s, initial_source="user") if s.name == name else s for s in dataset.parameter_settings)
+    project = api.set_parameter_settings(project, dataset.dataset_id, settings)
+    fitted = api.fit_project(project, strategy="local", batch_fit_mode="independent").updated_project
+    saved = tmp_path / "local.xrrproj.json"
+    api.save_project(fitted, saved)
+    loaded = api.load_project(saved)
+    manifest = api.export_result(loaded, tmp_path / "exports")
+    paths = {Path(f.path).name: manifest.run_directory / f.path for f in manifest.datasets[0].files}
+    info = json.loads(paths["fit_result.json"].read_bytes())["run_info"]
+    evidence = info["fit_execution"]
+    _assert_local_execution(evidence, loaded.datasets[0].last_valid_result, name)
+    _assert_execution_views(evidence, paths)
+
+
+def _assert_local_execution(evidence, result, name):
+    assert result.execution.strategy == "local"
+    assert evidence["selected_candidate_id"] == result.best_candidate.candidate_id
+    assert evidence["strategy"] == "local"
+    assert evidence["batch_fit_mode"] == "independent"
+    assert evidence["declared_sources"][name] == "user"
+    assert evidence["executed_stages"] == ["local"]
+    assert evidence["retained_search_stages"] == ["local"]
+    assert evidence["statistics_member"] is False
+    assert evidence["fit_group_id"] is None
+
+
+def _assert_execution_views(evidence, paths):
+    row = pd.read_excel(paths["fit_result.xlsx"], sheet_name="RunInfo").iloc[0]
+    assert json.loads(row["fit_execution"]) == evidence
+    lines = paths["run_log.txt"].read_text(encoding="utf-8").splitlines()
+    assert json.loads(next(line.split(": ", 1)[1] for line in lines if line.startswith("fit_execution: "))) == evidence
 
 
 def _nonshared_project(tmp_path: Path, noise_model: str) -> api.XrrProject:

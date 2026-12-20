@@ -16,7 +16,7 @@ from xrr_fitter.io.codec_inference import (
     parameter_members_to_list,
     residual_to_dict,
 )
-from xrr_fitter.io.codec_results import _profile_to_dict
+from xrr_fitter.io.codec_results import _profile_to_dict, execution_to_dict
 from xrr_fitter.model.analysis import (
     BootstrapResult,
     CovarianceEvidence,
@@ -24,6 +24,7 @@ from xrr_fitter.model.analysis import (
     ResidualEvidence,
     UncertaintyReport,
 )
+from xrr_fitter.model.fit_intent import SEARCH_STAGES
 from xrr_fitter.model.fitting import FitCandidate
 from xrr_fitter.model.parameters import ParameterReference
 
@@ -36,6 +37,31 @@ PARAMETER_UNCERTAINTY_FIELDS = (
     "covariance_unavailable_reason",
 )
 RESIDUAL_METADATA_FIELDS = ("noise_model", "residual_name", "residual_unit")
+
+
+def execution_metadata(context) -> dict[str, object]:
+    execution = context.result.execution
+    if execution is None:
+        return {}
+    automation = context.dataset.automation
+    return {
+        "fit_execution": {
+            **execution_to_dict(execution),
+            "selected_candidate_id": context.selected.candidate_id,
+            "retained_search_stages": [s.stage for s in context.result.stage_summaries if s.stage in SEARCH_STAGES],
+            "statistics_member": execution.automatic and automation.statistics_member,
+            "fit_group_id": automation.fit_group_id if execution.automatic else None,
+            "role": automation.role.value if execution.automatic else "manual",
+        }
+    }
+
+
+def execution_cells(context, encode) -> dict[str, str]:
+    return {key: encode(value) for key, value in execution_metadata(context).items()}
+
+
+def execution_columns(contexts) -> tuple[str, ...]:
+    return ("fit_execution",) if any(context.result.execution is not None for context in contexts) else ()
 
 
 def residual_metadata(candidate: FitCandidate) -> dict[str, str]:

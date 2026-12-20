@@ -52,6 +52,9 @@ from xrr_fitter.io.codec_results import fit_result_to_dict
 from xrr_fitter.io.export_evidence import (
     PARAMETER_UNCERTAINTY_FIELDS,
     RESIDUAL_METADATA_FIELDS,
+    execution_cells,
+    execution_columns,
+    execution_metadata,
     inference_metadata,
     parameter_uncertainty,
     profile_metadata,
@@ -356,6 +359,7 @@ def _run_info_payload(
         **residual_metadata(context.selected),
         "inference": inference_metadata(report, context.uncertainty_absent_reason),
         **automatic_metadata(context),
+        **execution_metadata(context),
     }
 
 
@@ -692,6 +696,7 @@ def _run_info_frame(context: DatasetExportData) -> pd.DataFrame:
         **residual_metadata(context.selected),
         "inference": json_text(info["inference"]),
         **automatic_metadata(context),
+        **execution_cells(context, json_text),
     }
     return pd.DataFrame([row])
 
@@ -759,6 +764,7 @@ def _summary_frame(contexts: tuple[DatasetExportData, ...]) -> pd.DataFrame:
         *RESIDUAL_METADATA_FIELDS,
         "inference",
         *AUTOMATIC_METADATA_FIELDS,
+        *execution_columns(contexts),
     ]
     rows = [
         {
@@ -770,6 +776,7 @@ def _summary_frame(contexts: tuple[DatasetExportData, ...]) -> pd.DataFrame:
             **residual_metadata(context.selected),
             "inference": json_text(inference_metadata(context.selected_uncertainty, context.uncertainty_absent_reason)),
             **automatic_metadata(context),
+            **execution_cells(context, json_text),
         }
         for context in contexts
     ]
