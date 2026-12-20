@@ -327,6 +327,14 @@ def fit_automatic_joint_group(
     )
 
 
+def _joint_request(values, problem, joint_fit_request, custom_joint_start):
+    checkpoints = _joint_checkpoints(values)
+    initial = custom_joint_start(values, problem) if custom_joint_start is not None else None
+    if initial is None:
+        return joint_fit_request(problem, checkpoints)
+    return joint_fit_request(problem, checkpoints, initial_unit_vector=initial)
+
+
 def fit_joint_datasets(
     prepared: tuple[PreparedDatasetFit, ...],
     sharing_rules: tuple,
@@ -349,13 +357,7 @@ def fit_joint_datasets(
         tuple(sharing_rules),
         tuple(constraint_rules),
     )
-    checkpoints = _joint_checkpoints(values)
-    initial = custom_joint_start(values, problem) if custom_joint_start is not None else None
-    request = joint_fit_request(
-        problem,
-        checkpoints,
-        initial_unit_vector=initial,
-    )
+    request = _joint_request(values, problem, joint_fit_request, custom_joint_start)
     searches = run_joint_fit(
         request,
         cancelled=cancelled,
