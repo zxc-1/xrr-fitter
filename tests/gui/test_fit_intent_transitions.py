@@ -17,7 +17,7 @@ def test_new_project_command_uses_gui_defaults_without_an_undo_entry(qtbot) -> N
 
     config = window.document.project.fit_config
     assert (config.strategy_defaults, config.batch_fit_mode) == ("v1", "independent")
-    assert not window.document.is_dirty and not window.document.can_undo
+    assert (window.document.is_dirty, window.document.can_undo) == (False, False)
     assert window.fit_strategy_segment.value() == "local"
 
 
@@ -35,10 +35,9 @@ def test_custom_joint_exposes_shared_layout_and_only_the_manual_start(qtbot, tmp
     panel = window.fit_panel
 
     assert window.document.project.fit_config.batch_fit_mode == "custom-joint"
-    assert window.batch_mode_segment.value() == "joint"
-    assert window.fit_route_key() == "joint"
+    assert (window.batch_mode_segment.value(), window.fit_route_key()) == ("joint", "joint")
     assert panel._joint_layout() is not None
-    assert not panel.start_button.isHidden() and panel.automatic_button.isHidden()
+    assert (panel.start_button.isHidden(), panel.automatic_button.isHidden()) == (False, True)
 
 
 def test_each_batch_edit_restores_layout_and_intent_in_one_undo(qtbot, tmp_path) -> None:
@@ -46,14 +45,16 @@ def test_each_batch_edit_restores_layout_and_intent_in_one_undo(qtbot, tmp_path)
     panel = window.fit_panel
 
     assert panel.set_batch_mode("independent")
-    assert window.document.project.fit_config.batch_fit_mode == "independent"
-    assert window.fit_batch_mode_segment.value() == "independent"
+    config = window.document.project.fit_config
+    assert (config.batch_fit_mode, window.fit_batch_mode_segment.value()) == ("independent", "independent")
     assert window.document.undo()
-    assert window.document.project.batch_mode == "joint"
-    assert panel.batch_fit_mode_selector.currentData() == "custom-joint"
+    assert (window.document.project.batch_mode, panel.batch_fit_mode_selector.currentData()) == (
+        "joint",
+        "custom-joint",
+    )
     assert window.document.undo()
-    assert window.document.project.batch_mode == "independent"
-    assert window.document.project.fit_config.batch_fit_mode is None
+    original = window.document.project
+    assert (original.batch_mode, original.fit_config.batch_fit_mode) == ("independent", None)
 
 
 def test_single_dataset_cannot_enter_custom_joint_from_panel_or_toolbar(qtbot, tmp_path) -> None:
@@ -79,7 +80,6 @@ def test_declining_checkpoint_loss_restores_both_toolbar_selections(qtbot, tmp_p
     window.fit_batch_mode_segment.buttons()["custom-joint"].click()
 
     assert asked == [True, True]
-    assert window.fit_strategy_segment.value() == "global"
-    assert window.fit_batch_mode_segment.value() == "independent"
+    assert (window.fit_strategy_segment.value(), window.fit_batch_mode_segment.value()) == ("global", "independent")
     assert window.document.project.batch_mode == "independent"
     assert not window.document.is_dirty
