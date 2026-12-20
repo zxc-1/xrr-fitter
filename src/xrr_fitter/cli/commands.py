@@ -45,9 +45,9 @@ def _require_fresh_sources(project: api.XrrProject) -> None:
         raise CommandError(detail, exit_codes.STALE_SOURCE)
 
 
-def _progress_sink(as_json: bool) -> Callable[[api.FitProgress], None]:
+def _progress_sink(as_json: bool, **context: object) -> Callable[[api.FitProgress], None]:
     if as_json:
-        return lambda event: print(progress_module.render_json(event), flush=True)
+        return lambda event: print(progress_module.render_json(event, **context), flush=True)
     return lambda event: print(progress_module.render_text(event), file=sys.stderr, flush=True)
 
 
@@ -83,30 +83,84 @@ def run_fit(arguments) -> int:
     if getattr(arguments, "skip_profiles", False):
         project = api.set_fit_config(project, replace(project.fit_config, skip_profiles=True))
     print(_noise_mode_message(project.fit_config.noise_model), file=sys.stderr, flush=True)
-    sink = _progress_sink(arguments.json_progress)
-    result = _fit_result(project, arguments, sink)
+    context = _search_context(
+        project, arguments.auto, getattr(arguments, "strategy", None), getattr(arguments, "batch_fit", None)
+    )
+    sink = _progress_sink(arguments.json_progress, **context)
+    trace = progress_module.SearchTrace(sink) if arguments.json_progress and context else None
+    result = _fit_result(project, arguments, trace or sink)
     if arguments.output is not None:
         _save_project_or_error(result.updated_project, arguments.output)
-    for warning in result.warning_messages:
-        print(warning, file=sys.stderr)
-    _print_fit_summaries(result, as_json=arguments.json_progress)
+    _print_fit_summaries(result, as_json=arguments.json_progress, trace=trace)
     return exit_codes.fit_exit_code(result)
+
+
+def _search_context(project, automatic, strategy=None, batch=None):
+    config = project.fit_config
+    batch = batch or config.batch_fit_mode
+    automatic = automatic or batch == "auto-joint"
+    intent = strategy or (config.automatic_strategy if automatic else config.manual_strategy)
+    if not any((intent, batch, config.strategy_defaults)):
+        return {}
+    if batch is None:
+        batch = "legacy-auto" if automatic else ("custom-joint" if project.batch_mode == "joint" else "independent")
+    return {
+        "strategy": intent or config.effective_strategy(automatic),
+        "batch_fit_mode": batch,
+        "preview": config.skip_profiles,
+    }
 
 
 def _fit_summary(result, item):
     dataset = next(value for value in result.updated_project.datasets if value.dataset_id == item.dataset_id)
     candidate = item.fit_result.best_candidate
     parameters = () if candidate is None else candidate.parameters
-    return {
+    summary = {
         "type": "fit_summary",
         "dataset_id": item.dataset_id,
         "status": dataset.automation.status.value if result.mode == "automatic" else "manual",
         "confidence": item.fit_result.confidence.value,
         "thickness_a": {value.name: value.value for value in parameters if value.name.endswith(".thickness_a")},
     }
+    automatic = result.mode == "automatic"
+    context = _search_context(result.updated_project, automatic)
+    if context:
+        summary.update(context)
+        summary.update(_search_summary(item, dataset, automatic, context["preview"]))
+    return summary
 
 
-def _print_fit_summaries(result, *, as_json):
+def _search_summary(item, dataset, automatic, preview):
+    fitted = item.fit_result
+    stages = [s.stage for s in fitted.stage_summaries if s.stage != "uncertainty"]
+    reasons = [*fitted.classification_evidence, *item.residual_review_reasons]
+    if automatic and dataset.automation.reason:
+        reasons.extend(dataset.automation.reason.split("; "))
+    fields = {"stages": stages, "reasons": list(dict.fromkeys(reasons))}
+    if fitted.best_candidate is None:
+        fields["status"] = "failed"
+    elif automatic:
+        fields["statistics_member"] = dataset.automation.statistics_member
+    elif item.residual_review_reasons:
+        fields["status"] = "review"
+    elif preview:
+        fields["status"] = "preview"
+    elif exit_codes.confidence_exit_code(fitted.confidence):
+        fields["status"] = "review"
+    return fields
+
+
+def _print_text_summary(item, summary):
+    layers = ", ".join(f"{name}={value:.8g} Å" for name, value in summary["thickness_a"].items())
+    print(f"{item.dataset_id}\t{summary['status']}\t{summary['confidence']}\t{layers or '厚度不可用'}", flush=True)
+    if summary.get("reasons"):
+        print(f"{item.dataset_id}: {', '.join(summary['reasons'])}", file=sys.stderr)
+
+
+def _print_fit_summaries(result, *, as_json, trace: progress_module.SearchTrace | None = None):
+    warnings = result.warning_messages
+    for warning in warnings:
+        print(warning, file=sys.stderr)
     if result.mode == "automatic":
         for dataset in exit_codes.unpublished_automatic_issues(result):
             state = dataset.automation
@@ -117,24 +171,31 @@ def _print_fit_summaries(result, *, as_json):
             print(f"{item.dataset_id}: {message}", file=sys.stderr)
         summary = _fit_summary(result, item)
         if as_json:
+            if trace is not None:
+                summary.update(executed_stages=trace.stages_for(item.dataset_id), job_warnings=warnings)
             print(json.dumps(summary, ensure_ascii=False, allow_nan=False), flush=True)
         else:
-            layers = ", ".join(f"{name}={value:.8g} Å" for name, value in summary["thickness_a"].items())
-            print(
-                f"{item.dataset_id}\t{summary['status']}\t{summary['confidence']}\t{layers or '厚度不可用'}", flush=True
-            )
+            _print_text_summary(item, summary)
 
 
 def _fit_result(project, arguments, sink) -> api.ProjectFitResult:
+    options = {}
+    if getattr(arguments, "strategy", None) is not None:
+        options["strategy"] = arguments.strategy
+    if getattr(arguments, "batch_fit", None) is not None:
+        options["batch_fit_mode"] = arguments.batch_fit
+    history = {
+        f"history_{mode}": False for mode in ("read", "write") if getattr(arguments, f"no_history_{mode}", False)
+    }
     if arguments.auto:
         try:
-            return api.fit_automatically(project, progress_callback=sink)
+            return api.fit_automatically(project, progress_callback=sink, **options, **history)
         except (ValueError, TypeError, KeyError) as error:
             raise CommandError(f"自动拟合失败：{error}", exit_codes.INVALID_INPUT) from error
-    readiness = api.preflight_fit(project)
+    readiness = api.preflight_fit(project, **options)
     if not readiness.ready:
         raise CommandError(readiness.message, exit_codes.INVALID_INPUT)
-    return api.fit_project(project, progress_callback=sink)
+    return api.fit_project(project, progress_callback=sink, **options, **history)
 
 
 def run_mcmc(arguments) -> int:

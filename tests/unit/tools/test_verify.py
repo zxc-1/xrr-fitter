@@ -134,6 +134,7 @@ def test_registry_commands_are_exact_for_completed_suites(load_tool_module) -> N
             "tests/integration/test_export_parameter_members.py",
             "tests/integration/test_locked_fit_workflow.py",
             "tests/integration/test_cli_workflow.py",
+            "tests/integration/test_cli_fit_strategy.py",
             "tests/integration/test_documented_example_workflow.py",
             "-q",
         ),
