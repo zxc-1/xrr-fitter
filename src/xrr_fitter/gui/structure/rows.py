@@ -1,15 +1,9 @@
-"""设计稿 ``.stack .lyr`` 的一行：拖拽柄、色块、名字与副行、右端读数。
-
-层堆叠此前是一张六列表格（名称 / 材料 / 密度 / 厚度 / 粗糙度 / 重复）。六列在 264px 的
-画布列里每列摊到四十来个像素，数字全被截断成 ``2.19…``；而设计稿这张卡从来就不是表格，
-它是四行「一层一行」的列表：颜色、名字、这一层是什么、右端一个读数。这个模块只负责画那
-一行，选中与拖排仍归 ``ReorderableTree``。
-"""
+"""XRR Studio tabular layer rows and column header for the structure stack tree."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -17,21 +11,16 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
-    QVBoxLayout,
     QWidget,
 )
 
 from xrr_fitter.gui import theme
+from xrr_fitter.gui.studio_icons import studio_pixmap
 
-# 设计稿 ``.lyr{padding:9px 12px;gap:10px}``。行高由内容加这两个边距决定，不写死：
-# 副行是可选的，只有一行字的行本来就该矮一截。
 ROW_MARGIN_H = 12
 ROW_MARGIN_V = 9
 ROW_GAP = 10
-
-# 设计稿 ``.lyr .drag`` 的 ⋮⋮。它不是按钮：拖排由树的 drag-and-drop 负责，这里只是告诉
-# 读者「这一行可以拖」——所以它和整行一起对鼠标透明，点它等于点行。
-DRAG_GLYPH = "⋮⋮"
+COL_NUM_WIDTH = 104
 
 SWATCH_OBJECT = "structureLayerSwatch"
 NAME_OBJECT = "structureLayerName"
@@ -42,34 +31,23 @@ ROW_OBJECT = "structureLayerRow"
 
 
 def _transparent(widget: QWidget) -> None:
-    """让整行连同子控件都不参与命中测试。
-
-    行是 ``setItemWidget`` 放进树里的，落在它上面的点击如果被它自己吃掉，树就收不到
-    ——选中、拖动排序、右键菜单会一起失灵。命中测试关掉之后事件直接落到 viewport，
-    行只剩「画」这一个职责。
-    """
+    """Keep row widgets transparent to mouse events so `ReorderableTree` owns clicks/drags."""
     widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
     for child in widget.findChildren(QWidget):
         child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
 
 class _ElidedLabel(QLabel):
-    """设计稿 ``.nm{flex:1;min-width:0}``：名字这一栏可以被压窄。
-
-    ``QLabel`` 的最小宽度就是整句话的宽度，压不下去——面板窄到 300px 时，行里放不下的
-    那一截会把右端的读数（「3 参数」）直接顶出可视区，而读数是这一行唯一的定量信息。
-    把最小宽度放开、画的时候按当前宽度截断，让让步发生在最长也最可省的那一栏上。
-    """
+    """Horizontally flexible label eliding overflowing text on the right."""
 
     def minimumSizeHint(self) -> QSize:
         return QSize(0, super().minimumSizeHint().height())
 
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 的钩子名
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        del event
         metrics = self.fontMetrics()
         text = metrics.elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
         painter = QPainter(self)
-        # 走 ``drawItemText`` 而不是自己 ``setPen``：QSS 的 ``color:`` 是通过样式落到调色板
-        # 上的，绕开样式画就等于把副行那一档灰漏掉，两级文字会变成同一个颜色。
         self.style().drawItemText(
             painter,
             self.rect(),
@@ -82,22 +60,70 @@ class _ElidedLabel(QLabel):
         painter.end()
 
 
+class _BranchGlyph(QWidget):
+    """Tree connector drawing either a chevron (`▾`) or child L-branch (`├` / `└`)."""
+
+    def __init__(self, kind: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._kind = kind
+        width = 18 if kind == "chevron" else (30 if kind in ("child", "last_child") else 0)
+        self.setFixedSize(width, 46)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        del event
+        if not self._kind:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tokens = theme.palette_tokens(self.palette())
+        if self._kind == "chevron":
+            pix = studio_pixmap("chev", role="icongray", size=14, scale=2.0, palette=self.palette())
+            painter.drawPixmap(2, (self.height() - 14) // 2, pix)
+        else:
+            painter.setPen(QPen(QColor(tokens.edge), 1.1))
+            mid_y = self.height() / 2.0
+            end_y = mid_y if self._kind == "last_child" else float(self.height())
+            painter.drawLine(QPointF(10.0, 0.0), QPointF(10.0, end_y))
+            painter.drawLine(QPointF(10.0, mid_y), QPointF(25.0, mid_y))
+        painter.end()
+
+
+class StructureColumnsHeader(QWidget):
+    """Tabular header (`材料 | 厚度 (nm) | 密度 (g/cm³) | 粗糙度 (nm)`) aligned with `LayerRow`."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("structureColumnsHeader")
+        self.setFixedHeight(32)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(ROW_MARGIN_H, 0, ROW_MARGIN_H, 4)
+        row.setSpacing(8)
+        mat = QLabel("材料", self)
+        mat.setProperty("structureColHeader", True)
+        row.addWidget(mat, 1)
+        for caption in ("厚度 (nm)", "密度 (g/cm³)", "粗糙度 (nm)"):
+            lbl = QLabel(caption, self)
+            lbl.setProperty("structureColHeader", True)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            lbl.setFixedWidth(COL_NUM_WIDTH)
+            row.addWidget(lbl)
+
+
 class LayerRowDelegate(QStyledItemDelegate):
-    """Keep native selection/focus painting, but let LayerRow own the text."""
+    """Suppress native text/selection fill so `LayerRow` paints the exact Studio pill."""
 
     def paint(self, painter, option, index) -> None:
         style_option = QStyleOptionViewItem(option)
         self.initStyleOption(style_option, index)
-        # ForegroundRole transparency is overridden by the selected-text style.
-        # Keep DisplayRole for accessibility and remove text only from painting.
         style_option.text = ""
+        style_option.state &= ~QStyle.StateFlag.State_Selected
         widget = style_option.widget
         style = widget.style() if widget is not None else QApplication.style()
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, style_option, painter, widget)
 
 
 class LayerRow(QWidget):
-    """One ``.lyr``: drag handle, swatch, name over detail, and a reading."""
+    """Tabular XRR Studio layer row preserving `name_text`, `detail_text`, `reading_text`."""
 
     def __init__(
         self,
@@ -106,35 +132,55 @@ class LayerRow(QWidget):
         detail: str,
         reading: str,
         parent: QWidget | None = None,
+        *,
+        subtitle: str = "",
+        columns: tuple[str, str, str] = ("—", "—", "—"),
+        branch: str = "",
     ) -> None:
         super().__init__(parent)
         self.setObjectName(ROW_OBJECT)
-        # QSS 要给 QWidget 子类画背景，得先声明它有样式化背景，否则 ``semi`` 那一档
-        # 的底色规则会被静默丢掉。
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._detail_raw = detail
+        self._reading_raw = reading
+        self._selected = False
+        self.setProperty("rowSelected", False)
+        self._is_last = False
+        self._is_child = branch in ("child", "last_child")
+        self.setMinimumHeight(48 if self._is_child else 52)
+
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(ROW_MARGIN_H, ROW_MARGIN_V, ROW_MARGIN_H, ROW_MARGIN_V)
-        layout.setSpacing(ROW_GAP)
-        layout.addWidget(self._drag_handle())
-        layout.addWidget(self._swatch(colour), 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addLayout(self._caption(name, detail), 1)
-        self._reading_label = self._reading(reading)
-        layout.addWidget(self._reading_label)
+        layout.setContentsMargins(ROW_MARGIN_H, 0, ROW_MARGIN_H, 0)
+        layout.setSpacing(8)
+        if branch:
+            layout.addWidget(_BranchGlyph(branch, self))
+
+        layout.addWidget(self._build_swatch(colour), 0, Qt.AlignmentFlag.AlignVCenter)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        self._name_label = _ElidedLabel(name, self)
+        self._name_label.setObjectName(NAME_OBJECT)
+        title_row.addWidget(self._name_label)
+        self._sub_label = _ElidedLabel(subtitle, self)
+        self._sub_label.setObjectName(DETAIL_OBJECT)
+        title_row.addWidget(self._sub_label, 1)
+        layout.addLayout(title_row, 1)
+
+        mono = theme.mono_font(14)
+        self._col_labels: list[QLabel] = []
+        for idx, text in enumerate(columns):
+            lbl = QLabel(text, self)
+            if idx == 0:
+                lbl.setObjectName(READING_OBJECT)
+            lbl.setProperty("structureColValue", True)
+            lbl.setFont(mono)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            lbl.setFixedWidth(COL_NUM_WIDTH)
+            self._col_labels.append(lbl)
+            layout.addWidget(lbl)
         _transparent(self)
 
-    # ------------------------------------------------------------------ 构件
-
-    def _drag_handle(self) -> QLabel:
-        label = QLabel(DRAG_GLYPH, self)
-        label.setObjectName(DRAG_OBJECT)
-        # 读屏器念「⋮⋮」只会得到两个不成词的标点；这一行能拖这件事由树的
-        # accessibleDescription 说，柄本身是纯装饰。
-        label.setAccessibleName("")
-        return label
-
-    def _swatch(self, colour: str | None) -> QLabel:
-        """色块。周期块的子层不占一个 hue，所以 `colour` 允许为空——那时留一块等宽的
-        空位，行与行的文字才仍然对齐在同一条竖线上。"""
+    def _build_swatch(self, colour: str | None) -> QLabel:
         label = QLabel(self)
         label.setObjectName(SWATCH_OBJECT)
         label.setAccessibleName("")
@@ -143,56 +189,43 @@ class LayerRow(QWidget):
         label.setFixedSize(theme.STACK_SWATCH_PX, theme.STACK_SWATCH_PX)
         return label
 
-    def _caption(self, name: str, detail: str) -> QVBoxLayout:
-        column = QVBoxLayout()
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-        self._name_label = _ElidedLabel(name, self)
-        self._name_label.setObjectName(NAME_OBJECT)
-        column.addWidget(self._name_label)
-        self._detail_label = _ElidedLabel(detail, self) if detail else None
-        if self._detail_label is not None:
-            self._detail_label.setObjectName(DETAIL_OBJECT)
-            column.addWidget(self._detail_label)
-        return column
-
-    def _reading(self, reading: str) -> QLabel:
-        label = QLabel(reading, self)
-        label.setObjectName(READING_OBJECT)
-        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return label
-
-    # ------------------------------------------------------------------ 读数
-
     def name_text(self) -> str:
         return self._name_label.text()
 
     def detail_text(self) -> str:
-        return "" if self._detail_label is None else self._detail_label.text()
+        return self._detail_raw
 
     def reading_text(self) -> str:
-        return self._reading_label.text()
-
-    # ------------------------------------------------------------------ 状态
+        return self._reading_raw
 
     def set_semi_infinite(self, semi: bool) -> None:
-        """设计稿 ``.lyr.semi``：半无限介质那两行压一档底色，和可编辑的层分开。"""
         self.setProperty("semiInfinite", bool(semi))
 
     def set_last(self, last: bool) -> None:
-        """设计稿 ``.lyr:last-child{border-bottom:none}``：末行不画分隔线。
-
-        画了的话它会和 ``.stack`` 自己的下边框叠成两道，盒子底部凭空粗一档。
-        """
-        self.setProperty("lastRow", bool(last))
+        self._is_last = bool(last)
+        self.setProperty("lastRow", self._is_last)
+        self.update()
 
     def set_selected(self, selected: bool) -> None:
-        """设计稿 ``.lyr.sel``：左缘 3px 强调色。
-
-        树自己的选中高亮画在行控件底下，被半无限那两行的底色盖住，所以选中态得由行
-        自己再戴一次。
-        """
-        if self.property("rowSelected") == bool(selected):
+        if self._selected == bool(selected):
             return
-        self.setProperty("rowSelected", bool(selected))
-        theme.repolish(self)
+        self._selected = bool(selected)
+        self.setProperty("rowSelected", self._selected)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tokens = theme.palette_tokens(self.palette())
+        rect = QRectF(self.rect())
+        if self._selected:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(tokens.tint))
+            painter.drawRoundedRect(rect.adjusted(1.0, 2.0, -1.0, -2.0), 7.0, 7.0)
+            painter.setBrush(QColor(tokens.accent))
+            painter.drawRoundedRect(QRectF(1.0, 8.0, 3.0, max(12.0, rect.height() - 16.0)), 1.5, 1.5)
+        elif not self._is_last and not self._is_child:
+            painter.setPen(QPen(QColor(tokens.grid), 1.0))
+            painter.drawLine(QPointF(2.0, rect.bottom() - 0.5), QPointF(rect.right() - 2.0, rect.bottom() - 0.5))
+        painter.end()

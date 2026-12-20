@@ -22,6 +22,7 @@ analysis = Analysis(
     datas=[
         *collect_data_files("periodictable"),
         *collect_data_files("orsopy", subdir="fileio/schema"),
+        *collect_data_files("xrr_fitter", subdir="gui/fonts"),
     ],
     hiddenimports=["xlsxwriter"],
     hookspath=[],

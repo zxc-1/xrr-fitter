@@ -84,8 +84,14 @@ def test_the_running_step_keeps_the_ordinal_and_marks_the_three_before_it_done(q
 
     window.fit_panel.running_changed.emit(True)
 
-    assert [_dot(nav, title) for title in ("数据", "结构", "参数")] == ["✓", "✓", "✓"]
-    assert _dot(nav, "拟合") == "4"
+    assert [
+        nav.findChild(QLabel, f"pipelineDot_{title}").property("stepState") for title in ("数据", "结构", "参数")
+    ] == [
+        "done",
+        "done",
+        "done",
+    ]
+    assert nav.findChild(QLabel, "pipelineDot_拟合").property("stepState") == "current"
 
 
 def test_the_fitting_sub_line_reads_the_live_percentage(qtbot, tmp_path) -> None:

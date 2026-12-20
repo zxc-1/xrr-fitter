@@ -297,7 +297,8 @@ def test_leaving_the_uncertainty_view_gives_the_inspector_back_to_frame_one(qtbo
     window = _uncertainty_window(qtbot)
     window.plot_panel.select_view("candidates")
 
-    assert _visible_headings(window) == ["拟合判定", "参数 · 结果值", "候选解"]
+    assert _visible_headings(window) == ["拟合判定", "候选解"]
+    assert window.canvas_column.isAncestorOf(window.result_panel.result_values)
 
 
 def test_the_convergence_section_reads_the_chain_it_was_given(qtbot) -> None:
@@ -517,7 +518,8 @@ def test_a_result_without_mcmc_evidence_keeps_the_inspector_on_frame_one(qtbot) 
     window = _window(qtbot, replace(project, base_directory="/private/tmp"))
     window.plot_panel.select_view("uncertainty")
 
-    assert _visible_headings(window) == ["拟合判定", "参数 · 结果值", "候选解"]
+    assert _visible_headings(window) == ["拟合判定", "候选解"]
+    assert window.canvas_column.isAncestorOf(window.result_panel.result_values)
 
 
 def test_the_evidence_belongs_to_the_candidate_on_screen(qtbot) -> None:
@@ -542,4 +544,5 @@ def test_the_evidence_belongs_to_the_candidate_on_screen(qtbot) -> None:
     window = _window(qtbot, replace(project, base_directory="/private/tmp"))
     window.plot_panel.select_view("uncertainty")
 
-    assert _visible_headings(window) == ["拟合判定", "参数 · 结果值", "候选解"]
+    assert _visible_headings(window) == ["拟合判定", "候选解"]
+    assert window.canvas_column.isAncestorOf(window.result_panel.result_values)

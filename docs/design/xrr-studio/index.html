@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XRR Fitter · 静态设计稿</title>
+  <link rel="stylesheet" href="studio.css">
+</head>
+<body>
+  <svg aria-hidden="true" style="position:absolute;width:0;height:0" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+      <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+      <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16"/></symbol>
+      <symbol id="find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+      <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+      <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9 9 0 1 1 10 3a7 7 0 0 0 11 11Z"/></symbol>
+      <symbol id="halves" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16M16 8h3m-3 4h3m-3 4h3"/></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
+      <symbol id="left" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol>
+      <symbol id="right" viewBox="0 0 24 24"><path d="m10 5 7 7-7 7"/></symbol>
+      <symbol id="fitBox" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></symbol>
+      <symbol id="ruler" viewBox="0 0 24 24"><path d="m2 15 13-13 7 7L9 22zM6 11l3 3m1-7 3 3m1-7 3 3"/></symbol>
+      <symbol id="cross" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    </defs>
+  </svg>
+  <button id="shade" aria-label="收起目录"></button>
+  <aside aria-label="设计目录">
+    <div class="brand">
+      <svg viewBox="0 0 36 36" width="35" height="35" aria-hidden="true">
+        <path d="M1 24l17-8 17 8-17 9Z" fill="#14636B"/><path d="M1 18l17-8 17 8-17 9Z" fill="#10968B"/>
+        <path d="M1 12l17-8 17 8-17 9Z" fill="#39C1AE"/><path d="M5 4l13 9L34 2" stroke="#E99741" fill="none" stroke-width="2.7"/>
+      </svg>
+      <div><b>XRR Fitter</b><small>界面设计稿　/　0.2.5</small></div>
+      <button id="closeNav" aria-label="收起目录"><svg class="ic"><use href="#cross"/></svg></button>
+    </div>
+    <div class="find">
+      <label><svg class="ic"><use href="#find"/></svg><input id="search" type="search" placeholder="查找页面或状态" aria-label="查找页面或状态"><kbd>/</kbd></label>
+      <div class="segment" id="scope">
+        <button data-filter="all" aria-pressed="true">全部</button>
+        <button data-filter="page">页面</button><button data-filter="dialog">弹窗</button>
+      </div>
+    </div>
+    <nav id="catalog" aria-label="场景列表"></nav>
+    <div class="side-foot"><button id="overview"><svg class="ic"><use href="#grid"/></svg>画板总览<span></span></button>
+      <button id="spec"><svg class="ic"><use href="#ruler"/></svg>设计规范与覆盖</button></div>
+  </aside>
+  <main>
+    <header>
+      <div class="heading">
+        <button id="toggle" aria-label="展开或收起目录" title="目录"><svg class="ic"><use href="#panel"/></svg></button>
+        <div><div id="crumb"></div><h1 id="name"></h1></div>
+      </div>
+      <div class="tools">
+        <div class="segment" id="themes">
+          <button id="light" title="浅色"><svg class="ic"><use href="#sun"/></svg><span>浅色</span></button>
+          <button id="dark" title="深色"><svg class="ic"><use href="#moon"/></svg><span>深色</span></button>
+          <button id="compare" title="并排对照两种外观"><svg class="ic"><use href="#halves"/></svg><span>对照</span></button>
+        </div>
+        <div class="divider"></div>
+        <button id="isolate" class="outline" title="单独查看或导出当前弹窗"><svg class="ic"><use href="#layers"/></svg><span>单看弹窗</span></button>
+        <button id="saveSvg" class="primary" title="下载独立 SVG"><svg class="ic"><use href="#down"/></svg>SVG</button>
+        <button id="savePng" class="outline" title="下载 2 倍分辨率 PNG">PNG</button>
+      </div>
+    </header>
+    <div id="stage">
+      <button id="exitFocus" class="outline" title="Esc">退出专注</button>
+      <div id="canvas" aria-label="静态画板"></div>
+      <div id="gallery" hidden></div>
+    </div>
+    <footer>
+      <div class="summary" aria-live="polite"><p id="note"></p><small id="size"></small></div>
+      <div class="controller">
+        <div class="scale"><button id="minus" aria-label="缩小">−</button><button id="zoom" title="原始尺寸或适应窗口">适应</button><button id="plus" aria-label="放大">+</button></div>
+        <button id="present" title="专注查看，Esc 返回" aria-label="专注查看"><svg class="ic"><use href="#fitBox"/></svg></button>
+        <div class="divider"></div>
+        <button id="prev" class="outline" aria-label="上一页"><svg class="ic"><use href="#left"/></svg></button>
+        <span id="position"></span><button id="next" class="outline" aria-label="下一页"><svg class="ic"><use href="#right"/></svg></button>
+      </div>
+    </footer>
+  </main>
+  <dialog id="guide"><div class="guide-head"><h2>设计规范与覆盖</h2><button id="dismiss" aria-label="关闭"><svg class="ic"><use href="#cross"/></svg></button></div>
+    <div id="manual"></div>
+  </dialog>
+  <noscript>此离线图册使用浏览器脚本显示矢量图层。也可以打开导出包里的独立 SVG。</noscript>
+  <script src="art/catalog.js"></script>
+  <script src="art/curves.js"></script>
+  <script src="art/common.js"></script>
+  <script src="art/home.js"></script>
+  <script src="art/guide.js"></script>
+  <script src="art/import.js"></script>
+  <script src="art/data.js"></script>
+  <script src="art/structure.js"></script>
+  <script src="art/parameters.js"></script>
+  <script src="art/fitting.js"></script>
+  <script src="art/diagnostics.js"></script>
+  <script src="art/results.js"></script>
+  <script src="art/uncertainty.js"></script>
+  <script src="art/export.js"></script>
+  <script src="art/confirmation.js"></script>
+  <script src="art/layout.js"></script>
+  <script src="frames.js"></script>
+  <script src="studio.js"></script>
+</body></html>

@@ -502,7 +502,7 @@ def _apply_screenshot_palette() -> None:
 def _reopen_and_verify(qtbot, target_id: str) -> None:
     _apply_screenshot_palette()
     reopened = _show_window(qtbot, *_screenshot_geometry())
-    open_button = reopened.findChild(QPushButton, "openProjectButton")
+    open_button = reopened.findChild(QPushButton, "studioOpenProject")
     QTest.mouseClick(open_button, Qt.MouseButton.LeftButton)
     qtbot.wait(1)
 

@@ -107,6 +107,13 @@ class ResultsPanel(QWidget):
         self._mcmc_source_project: api.XrrProject | None = None
         self._cancel_requested = False
         self._force_requested = False
+        self._studio_detached = False
+        self._studio_show_all_params = False
+        self._studio_verdict: QWidget | None = None
+        self._studio_layer_table: QWidget | None = None
+        self._studio_values_pill: QLabel | None = None
+        self._studio_toggle_btn: QPushButton | None = None
+        self._studio_mcmc_status: QLabel | None = None
         # 起始态就是空态那句，所以第一次刷新不会白广播一次相同的措辞。
         self._candidate_summary = CANDIDATES_EMPTY_SUBTITLE
         self._build_widgets()
@@ -174,6 +181,7 @@ class ResultsPanel(QWidget):
         values_card, values_layout = theme.titled_card(
             self, "resultValuesCard", "参数 · 结果值", VALUES_EMPTY_SUBTITLE, flat=True
         )
+        self.values_card = values_card
         self.values_caption = values_card.findChild(QLabel, "resultValuesCardSubtitle")
         values_layout.addWidget(self.result_values)
         # ±1σ 那一列写「不可用」时的原因。格子里放不下一句话，悬停提示在截图与触控板上又没有，
@@ -265,6 +273,20 @@ class ResultsPanel(QWidget):
         self._sections = (confidence_card, values_card, candidates_card)
         self._mark_sections()
 
+    def detach_value_card(self):
+        """Let the main canvas host the result table while the panel still projects the candidate."""
+        from xrr_fitter.gui.results.studio_results import install_studio_detached_chrome
+
+        return install_studio_detached_chrome(self)
+
+    def _sync_studio_results(self, dataset: object | None, result: object | None, candidate_id: str | None) -> None:
+        """Delegate Studio chrome synchronization when detached onto the main window."""
+        if not self._studio_detached:
+            return
+        from xrr_fitter.gui.results.studio_results import sync_studio_detached_results
+
+        sync_studio_detached_results(self, dataset, result, candidate_id)
+
     def _mark_sections(self) -> None:
         """Re-decide which of the three sections is the column's last one.
 
@@ -302,14 +324,9 @@ class ResultsPanel(QWidget):
         """
         dialog = self._uncertainty_dialog
         if dialog is None:
-            dialog = QDialog(self)
-            dialog.setObjectName("uncertaintyDialog")
-            layout = QVBoxLayout(dialog)
-            layout.addWidget(self.uncertainty, 1)
-            layout.addWidget(self.mcmc_progress)
-            layout.addWidget(self.mcmc_group)
-            layout.addWidget(self.status_label)
-            self.status_label.show()
+            from xrr_fitter.gui.results.studio_results import build_studio_uncertainty_dialog
+
+            dialog = build_studio_uncertainty_dialog(self)
             self._uncertainty_dialog = dialog
         self._uncertainty_sampling_requested = sampling
         self.uncertainty.show()
@@ -317,16 +334,16 @@ class ResultsPanel(QWidget):
         return dialog
 
     def _project_uncertainty_dialog(self, *, running: bool) -> None:
-        dialog = self._uncertainty_dialog
-        if dialog is None:
+        if self._uncertainty_dialog is None:
             return
-        sampling = self._uncertainty_sampling_requested and self.document.project.ui_state.expert_mode
-        title = "不确定度分析" if sampling else "推断证据"
-        dialog.setWindowTitle(title)
-        dialog.setAccessibleName(title)
-        self.mcmc_group.set_sampling_visible(sampling)
-        # 降低显示深度不能夺走正在运行任务的取消/强停入口。
-        self.mcmc_group.setVisible(sampling or running)
+        from xrr_fitter.gui.results.studio_results import sync_studio_uncertainty_dialog
+
+        sync_studio_uncertainty_dialog(
+            self,
+            self._uncertainty_dialog,
+            active_dataset(self.document.project),
+            running=running,
+        )
 
     def _show_uncertainty_dialog(self) -> None:
         self.open_uncertainty_dialog().show()
@@ -540,7 +557,8 @@ class ResultsPanel(QWidget):
 
     def _refresh_adopt_button(self) -> None:
         enabled, reason = self._adopt_state()
-        self.adopt_button.setVisible(self.candidates.result is not None)
+        show = enabled if self._studio_detached else (self.candidates.result is not None)
+        self.adopt_button.setVisible(show)
         self.adopt_button.setEnabled(enabled)
         self.adopt_button.setToolTip(reason)
         self.adopt_button.setAccessibleDescription(reason)
@@ -560,6 +578,7 @@ class ResultsPanel(QWidget):
         self.uncertainty.set_result(result, candidate_id)
         self._project_sampling_evidence(result, candidate_id)
         self._configure_mcmc(candidate)
+        self._sync_studio_results(active_dataset(self.document.project), result, candidate_id)
         self.candidate_inspected.emit(candidate_id)
 
     def _confirm_archived_candidate(self, candidate: object) -> bool:
@@ -601,6 +620,7 @@ class ResultsPanel(QWidget):
         self.uncertainty_button.setVisible(self.document.project.ui_state.expert_mode)
         self._configure_mcmc(self._candidate(visible_id))
         self._refresh_captions()
+        self._sync_studio_results(dataset, result, visible_id)
         # The candidate list directly above already shows how many there are, so
         # this line stays free for MCMC outcomes and failures.
         if not self.controller.is_running:
@@ -651,7 +671,8 @@ class ResultsPanel(QWidget):
     def _project_sigma_note(self) -> None:
         text = self.result_values.sigma_note()
         self.sigma_note.setText(text)
-        self.sigma_note.setVisible(bool(text))
+        show = bool(text) and (not self._studio_detached or self._studio_show_all_params)
+        self.sigma_note.setVisible(show)
 
     def _project_verdict(self, result: object | None, candidate_id: str | None) -> None:
         """Read the badges off the report that names this candidate.
@@ -699,6 +720,7 @@ class ResultsPanel(QWidget):
         self._clear_sampling_evidence(message)
         self.uncertainty_button.setVisible(self.document.project.ui_state.expert_mode)
         self._configure_mcmc(None)
+        self._sync_studio_results(None, None, None)
         if not self.controller.is_running:
             self._show_status("", kind="")
 

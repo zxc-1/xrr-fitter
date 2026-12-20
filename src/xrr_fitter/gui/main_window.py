@@ -14,7 +14,7 @@ from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QWidget
 
 import xrr_fitter.api as api
-from xrr_fitter.gui import messages, status_bar
+from xrr_fitter.gui import messages, status_bar, theme
 from xrr_fitter.gui.accessibility import (
     configure_accessibility,
     configure_focus_navigation,
@@ -31,6 +31,7 @@ from xrr_fitter.gui.operation_state import (
 )
 from xrr_fitter.gui.project import dialogs
 from xrr_fitter.gui.project.autosave import AutosaveController
+from xrr_fitter.gui.studio import StartPage
 from xrr_fitter.gui.window_layout import (
     MINIMUM_SHELL_HEIGHT,
     MINIMUM_SHELL_WIDTH,
@@ -39,6 +40,7 @@ from xrr_fitter.gui.window_layout import (
     install_workflow_actions,
     install_workspace,
     refresh_sampling_footer,
+    sync_compact_shell,
 )
 from xrr_fitter.gui.workspace import (
     WorkspaceView,
@@ -74,6 +76,7 @@ class MainWindow(QMainWindow):
         # 先于任何子控件装上：滚轮守卫要赶在数值框被 polish 之前到场。
         self._app_guards = install_app_guards(self, self.confirm_application_quit)
         self._columns_settled = False
+        self._compact_shell = False
         self._capture_scheduled = False
         # 帧③ 底栏第一段的判据：层堆叠被提交过一次编辑，而这次编辑还没存盘。只看
         # ``document.is_dirty`` 太松——切换活动数据集也会置脏；只看「站在结构这一步」是撒
@@ -107,7 +110,9 @@ class MainWindow(QMainWindow):
             is_running=self._operation_is_running,
         )
         install_workflow_actions(self)
+        self.start_page = StartPage(self)
         install_chrome(self)
+
         self._register_project_projections()
         self._connect_workflows()
         configure_accessibility(self)
@@ -117,6 +122,7 @@ class MainWindow(QMainWindow):
         self.set_guidance_visible(False)
         self._refresh_operation_state()
         self._refresh_window_title()
+        self.resize(1600, 1000)
         self.setMinimumSize(MINIMUM_SHELL_WIDTH, MINIMUM_SHELL_HEIGHT)
         if operation_controller is not None:
             self.set_operation_controller(operation_controller)
@@ -316,19 +322,24 @@ class MainWindow(QMainWindow):
         self._capture_workspace()
 
     def showEvent(self, event: object) -> None:
-        """Divide the shell's real width the first time there is one to divide.
-
-        A splitter built before its window is shown has no width, so budgets
-        handed out at construction are applied against zero and Qt spreads the
-        three columns evenly instead.  The first show is the earliest moment the
-        design's ``264px 1fr 340px`` can actually be met; the project's own widths
-        are applied straight after, so a layout the user saved still wins.
-        """
+        """Divide the shell's real width the first time there is one to divide."""
         super().showEvent(event)
         if not self._columns_settled:
             self._columns_settled = True
             apply_default_columns(self.workspace_splitter)
             restore_project(self.workspace_view, self.document.project)
+            compact = theme.is_compact_shell(self)
+            if compact != self._compact_shell:
+                self._compact_shell = compact
+                sync_compact_shell(self, compact)
+
+    def resizeEvent(self, event: object) -> None:  # noqa: N802 - Qt override
+        """Switch between standard 1600×1000 and minimum 1272×693 Studio chrome cleanly."""
+        super().resizeEvent(event)
+        compact = theme.is_compact_shell(self)
+        if compact != self._compact_shell:
+            self._compact_shell = compact
+            sync_compact_shell(self, compact)
 
     def _capture_workspace(self) -> None:
         """Record the page and column widths on screen into the project.
@@ -349,6 +360,12 @@ class MainWindow(QMainWindow):
         except Exception:
             restore_project(self.workspace_view, current)
 
+    def open_onboarding_dialog(self, stage: int = 0):
+        """Open XRR Studio's 1010x710 read-only onboarding dialog (`guide1`..`guide4`)."""
+        from xrr_fitter.gui.guidance.studio_onboarding import open_studio_onboarding
+
+        return open_studio_onboarding(self, stage=stage)
+
     def set_guidance_visible(self, visible: bool) -> None:
         """Swap between the guided flow and the three-column workspace.
 
@@ -363,6 +380,7 @@ class MainWindow(QMainWindow):
         the六段管线 beside the header's 第 N 步 / 共 4 步.
         """
         self.central_stack.setCurrentWidget(self.guidance if visible else self.plot_panel)
+        self.start_page.refresh()
         self.inspector_column.setVisible(not visible)
         self.nav_column.setVisible(not visible)
         # 层堆叠栏在画布列里是 ``central_stack`` 的兄弟，换页换不掉它：不显式收起，专家结构

@@ -74,7 +74,10 @@ class PaneScopeMixin:
             raise TypeError("step must be int or None")
         changed = step != self._step
         self._step = step
-        self.toolbar.sld_profile_action.setEnabled(step in ANALYSIS_STEPS)
+        from xrr_fitter.gui.plots.studio_header import sync_studio_reflectivity_step
+
+        sync_studio_reflectivity_step(self)
+        self.toolbar.sld_profile_action.setEnabled(step in ANALYSIS_STEPS or step == 2)
         reproject = changed and not self._released and self._dataset_id is not None
         self._holding_flush = reproject
         try:
@@ -98,6 +101,8 @@ class PaneScopeMixin:
             return ("reflectivity", "residual", "analysis", "sld")
         if self._step in ANALYSIS_STEPS and self._analysis_group_is_active():
             return ("analysis",)
+        if self._step == 2 and self.active_data_available():
+            return ("reflectivity", "sld") if self.toolbar.sld_profile_action.isChecked() else ("reflectivity",)
         panes = STEP_PLOT_PANES.get(self._step, STEP_PLOT_PANES[0])
         # 结果步默认是设计稿那两张卡；读者要看拟合出来的剖面时，由「显示拟合 SLD 剖面」加在最后。
         if self._step in ANALYSIS_STEPS and self.toolbar.sld_profile_action.isChecked():
@@ -187,8 +192,50 @@ class PaneScopeMixin:
             self.residual_pane.setVisible("residual" in wanted)
         self.sld_pane.setVisible(self._sld_is_wanted(wanted))
         self.analysis_group.setVisible("analysis" in wanted and self._result is not None)
+        self._sync_unified_result_card(wanted)
         # 刚露出来的视图若欠着重画，现在补上：切过去时看到的必须是最新的。
         self._flush_stale()
+
+    def _sync_unified_result_card(self, wanted: tuple[str, ...]) -> None:
+        """Fuse reflectivity and residual panes into one Studio card on the results step."""
+        from xrr_fitter.gui import theme
+
+        unified = (
+            self._step in ANALYSIS_STEPS
+            and wanted[:2] == ("reflectivity", "residual")
+            and not self._residual_is_docked()
+        )
+        for widget, prop in (
+            (self.reflectivity_group, "stackedAboveResidual"),
+            (self.residual_pane, "unifiedBelowReflectivity"),
+            (self.plot_splitter, "unifiedResultCard"),
+        ):
+            if widget.property(prop) != unified:
+                widget.setProperty(prop, unified)
+                theme.repolish(widget)
+        self.plot_splitter.setHandleWidth(4 if unified else 8)
+        self._apply_unified_residual_chrome(unified)
+
+    def _apply_unified_residual_chrome(self, unified: bool) -> None:
+        """Toggle redundant residual header rows and duplicate upper X-axis labels."""
+        from PySide6.QtWidgets import QWidget
+
+        res_layout = self.residual_pane.layout()
+        if res_layout is not None:
+            margins = (16, 2, 16, 10) if unified else (12, 10, 12, 10)
+            res_layout.setContentsMargins(*margins)
+            res_layout.setSpacing(0 if unified else 6)
+        for name in ("plotCard:residualTitle", "plotCard:residualSubtitle", "plotCard:residualLegend"):
+            child = self.residual_pane.findChild(QWidget, name)
+            if child is not None:
+                child.setMaximumHeight(0 if unified else 16777215)
+        for key in ("log", "raw"):
+            pane = self._views.get(key)
+            if hasattr(pane, "set_bottom_axis_compact"):
+                pane.set_bottom_axis_compact(unified)
+        res_view = self._views.get("residual")
+        if hasattr(res_view, "set_compact_residual_mode"):
+            res_view.set_compact_residual_mode(unified)
 
     def _sld_is_wanted(self, wanted: tuple[str, ...]) -> bool:
         """SLD 剖面此刻该不该在画布上。

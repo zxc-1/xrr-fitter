@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import wraps
 from io import BytesIO
+from pathlib import Path
 from typing import ParamSpec
 
 import numpy as np
@@ -32,20 +33,33 @@ P = ParamSpec("P")
 # family independently. The list mirrors gui.plots.diagnostics.CJK_FONT_FAMILIES;
 # without it every Chinese caption/title renders as tofu under DejaVu Sans.
 CJK_FONT_FAMILIES = (
-    "PingFang SC",
+    "Noto Sans SC",
     "Hiragino Sans GB",
     "Heiti SC",
     "Noto Sans CJK SC",
     "Source Han Sans SC",
     "Microsoft YaHei",
     "Arial Unicode MS",
+    "PingFang SC",
 )
+BUNDLED_FONTS_DIR = Path(__file__).resolve().parents[1] / "gui" / "fonts"
+REGISTERED_EXPORT_FONTS: set[str] = set()
+
+
+def _ensure_export_fonts() -> None:
+    for filename in ("Inter-VF.ttf", "NotoSansSC-VF.ttf"):
+        path = BUNDLED_FONTS_DIR / filename
+        key = str(path)
+        if key not in REGISTERED_EXPORT_FONTS and path.is_file():
+            font_manager.fontManager.addfont(key)
+            REGISTERED_EXPORT_FONTS.add(key)
 
 
 def _cjk_font_families() -> tuple[str, ...]:
     # Return the first installed CJK family ahead of DejaVu Sans so Latin axis
     # text still falls back cleanly; if none is installed, sans-serif keeps the
     # historical behaviour rather than forcing a missing family.
+    _ensure_export_fonts()
     for family in CJK_FONT_FAMILIES:
         try:
             font_manager.findfont(
@@ -54,7 +68,7 @@ def _cjk_font_families() -> tuple[str, ...]:
             )
         except ValueError:
             continue
-        return (family, "DejaVu Sans")
+        return (family, "Inter", "DejaVu Sans")
     return ("sans-serif",)
 
 

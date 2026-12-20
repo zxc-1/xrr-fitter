@@ -455,6 +455,58 @@ def _draw_nominal_structure(
     return depth_nm, real_display
 
 
+def _periodic_spans_and_markers(structure: object) -> tuple[list[tuple[float, float]], list[float]]:
+    """Collect `(start_nm, end_nm)` bands for even periodic sublayers and first-period markers."""
+    components = tuple(getattr(structure, "components", ()))
+    if not components or all(isinstance(c, api.LayerSpec) for c in components):
+        return [], []
+    spans: list[tuple[float, float]] = []
+    first_markers: list[float] = []
+    cursor_a = 0.0
+    for comp in components:
+        if isinstance(comp, api.PeriodicBlock) and comp.layers:
+            if not first_markers:
+                first_markers.extend([cursor_a / 10.0, (cursor_a + float(comp.layers[0].thickness_a)) / 10.0])
+            cursor_a = _collect_block_spans(comp, cursor_a, spans)
+        else:
+            cursor_a += float(getattr(comp, "thickness_a", 0.0))
+    return spans, first_markers
+
+
+def _collect_block_spans(block: api.PeriodicBlock, cursor_a: float, spans: list[tuple[float, float]]) -> float:
+    """Append first-sublayer depth spans across all repeats of `block`."""
+    for _rep in range(block.repeats):
+        for sub_idx, layer in enumerate(block.layers):
+            next_a = cursor_a + float(layer.thickness_a)
+            if sub_idx % 2 == 0:
+                spans.append((cursor_a / 10.0, next_a / 10.0))
+            cursor_a = next_a
+    return cursor_a
+
+
+def _draw_periodic_bands_and_markers(
+    axes: object,
+    structure: object,
+    real_display: np.ndarray,
+    *,
+    show_interfaces: bool,
+) -> None:
+    """Shade alternating periodic sublayers and mark the first period's interfaces."""
+    spans, first_markers = _periodic_spans_and_markers(structure)
+    if not spans:
+        return
+    accent = theme.current_accent()
+    for start_nm, end_nm in spans:
+        axes.axvspan(start_nm, end_nm, facecolor=accent, alpha=0.055, linewidth=0.0, zorder=0)
+    if show_interfaces and real_display.size:
+        for line in list(axes.lines):
+            if str(line.get_label()) == SURFACE_HANDLE_LABEL:
+                line.remove()
+        peak = float(np.max(real_display)) * 1.06
+        for idx, z_nm in enumerate(first_markers):
+            _draw_interface_handle(axes, z_nm, peak, SURFACE_HANDLE_LABEL if idx == 0 else f"_periodic_iface_{idx}")
+
+
 def _draw_nominal_only(
     view: DiagnosticView,
     structure: object,
@@ -462,24 +514,19 @@ def _draw_nominal_only(
     bands: object | None = None,
     highlight: int | None = None,
 ) -> None:
-    """Draw the structure's nominal profile as the profile under edit.
-
-    A user can shape the stack by hand before the first fit, so the companion
-    pane shows the current declaration and its handles rather than an empty
-    placeholder. 结构与参数这两步走的也是这条路（``panel._sld_follows_edits``）：那时候
-    选可能已经有了，但读者改的是结构，跟着改的就是这条线。
-    """
+    """Draw the structure's nominal profile as the profile under edit."""
     axes = view.axes
     axes.clear()
+    accent = theme.current_accent()
+    prop = view.canvas.property("showInterfaces")
+    show_interfaces = True if prop is None else bool(prop)
     try:
-        # 还没有候选时，这条标称就是读者正在编辑的那条剖面，所以按设计稿帧③ 用候选橙实
-        # 线画，名字也就是「当前 SLD 剖面」——卡片色标那一行说的正是它。
         depth_nm, real_display = _draw_nominal_structure(
             axes,
             structure,
             wavelength_a,
             label=CANDIDATE_REAL_LABEL,
-            color=theme.DATA_CANDIDATE,
+            color=accent,
             linestyle="-",
             linewidth=NOMINAL_PROFILE_LINEWIDTH,
             regions=True,
@@ -487,6 +534,12 @@ def _draw_nominal_only(
     except np.linalg.LinAlgError:
         finish_view(view)
         return
+    axes.fill_between(depth_nm, 0.0, real_display, color=accent, alpha=0.08, zorder=1)
+    _draw_periodic_bands_and_markers(axes, structure, real_display, show_interfaces=show_interfaces)
+    if not show_interfaces:
+        for line in axes.lines:
+            if str(line.get_label()).startswith(("_interface_", "_surface", "_roughness_")):
+                line.set_visible(False)
     _draw_component_highlight(axes, structure, highlight, depth_nm, real_display, NOMINAL_PROFILE_LINEWIDTH)
     # 抬头交给卡片（``sldCard`` 写着「SLD 深度剖面」），轴里不再写第二遍——设计稿帧③ 的图区
     # 没有标题，而这一段只有 ~120px 高，一行标题就是一成高度。可信带那句说明是抬头说不到的，

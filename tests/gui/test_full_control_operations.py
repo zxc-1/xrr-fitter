@@ -19,6 +19,7 @@ def _answer_unsaved(controls, window, text):
 
 def test_shell_mode_theme_and_about_real_inputs(controls):
     window = controls.window()
+    controls.named_click(window, "enterWorkspace")
     original = window.document.project
     controls.named_click(window, "workspaceModeGuided")
     assert window.guidance_is_visible()
@@ -66,6 +67,7 @@ def test_project_toolbar_save_new_open_and_save_as_menu(controls, tmp_path):
     controls.named_click(window, "newProjectButton")
     assert not window.document.project.datasets and window.document.path is None
     controls.record("newProjectButton", "toolbar New", "project becomes empty")
+    controls.named_click(window, "enterWorkspace")
     _choose_project_file(controls, lambda: controls.named_click(window, "openProjectButton"), target)
     assert window.document.active_dataset_id == "curve" and window.document.path == target
     controls.record(

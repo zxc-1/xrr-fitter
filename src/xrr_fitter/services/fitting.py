@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from threading import Lock
 from time import sleep as _sleep
@@ -80,13 +80,9 @@ from xrr_fitter.fit.pipeline import (
 from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
-from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.joint_bootstrap_provenance import joint_bootstrap_owner_sha256
 from xrr_fitter.model.operations import FitReadiness, ProjectFitResult
 from xrr_fitter.model.parameters import (
-    ParameterCoordinate,
-    ParameterDefinition,
-    ParameterPrior,
     ParameterSetting,
     SharingRule,
 )
@@ -95,7 +91,6 @@ from xrr_fitter.model.provenance import joint_residual_owner_sha256
 from xrr_fitter.services import bootstrap_ownership as _bootstrap_ownership
 from xrr_fitter.services.datasets import (
     SERVICE_SEED_TREE_VERSION,
-    _prepared_current,
     service_seed_branches,
 )
 from xrr_fitter.services.fitting_phases import automatic_dataset as _automatic
@@ -103,12 +98,20 @@ from xrr_fitter.services.fitting_phases import base as _base
 from xrr_fitter.services.fitting_phases import joint_analysis as _joint_analysis
 from xrr_fitter.services.fitting_phases import joint_execution as _joint_execution
 from xrr_fitter.services.fitting_phases import operations as _operations
+from xrr_fitter.services.fitting_phases import parameter_sidecars as _sidecars
 from xrr_fitter.services.fitting_phases.common import (
     AutomaticPreparedResult,
     CancellationProbe,
     CheckpointCallback,
     PreparedDatasetFit,
     ProgressCallback,
+)
+from xrr_fitter.services.fitting_phases.parameter_sidecars import (
+    _reconciled_priors as _reconciled_priors,
+)
+from xrr_fitter.services.fitting_phases.parameter_sidecars import (
+    _SharingProblemView,
+    _validate_parameter_priors,
 )
 from xrr_fitter.services.fitting_phases.sharing import automatic_sharing_rules
 
@@ -186,171 +189,43 @@ def _run_skippable_search(run_search, request, *, cancelled=None, **kwargs):
     return run_search(request, cancelled=cancelled, **kwargs)
 
 
-@dataclass(frozen=True, slots=True)
-class _SharingProblemView:
-    parameter_definitions: tuple[ParameterDefinition, ...]
-    variables: tuple[ParameterCoordinate, ...]
-    instrument: InstrumentSpec
-
-
-def _validate_parameter_priors(
-    definitions: tuple[ParameterDefinition, ...],
-    priors: tuple[ParameterPrior, ...],
-) -> None:
-    """Reject stale/duplicate prior sidecars during fit preflight."""
-    if len({prior.name for prior in priors}) != len(priors):
-        raise ValueError("parameter prior names must be unique")
-    by_name = {definition.name: definition for definition in definitions}
-    for prior in priors:
-        definition = by_name.get(prior.name)
-        if definition is None:
-            raise ValueError(f"unknown parameter name: {prior.name}")
-        if definition.constrained:
-            raise ValueError(f"cannot assign a prior to constrained parameter: {prior.name}")
-        replace(definition, prior=prior.prior)
-
-
-def _dataset_index(project: XrrProject, dataset_id: str) -> int:
-    try:
-        return next(index for index, dataset in enumerate(project.datasets) if dataset.dataset_id == dataset_id)
-    except StopIteration as error:
-        raise ValueError(f"unknown dataset_id: {dataset_id}") from error
-
-
-def _project_without_parameter_sidecars(
-    project: XrrProject,
-    index: int,
-) -> XrrProject:
-    datasets = list(project.datasets)
-    datasets[index] = replace(
-        datasets[index],
-        parameter_settings=(),
-        parameter_priors=(),
-    )
-    return replace(project, datasets=tuple(datasets))
-
-
 def _reconciled_settings(
     project: XrrProject,
     index: int,
     settings: tuple[ParameterSetting, ...],
 ) -> tuple[ParameterSetting, ...]:
-    dataset = project.datasets[index]
-    retained = []
-    seen: set[str] = set()
-    for setting in settings:
-        if setting.name in seen:
-            continue
-        candidate = (*retained, setting)
-        try:
-            compiled_parameter_definitions(
-                _prepared_current(project, dataset),
-                dataset.structure,
-                dataset.instrument,
-                project.fit_config,
-                candidate,
-            )
-        except ValueError:
-            continue
-        retained.append(setting)
-        seen.add(setting.name)
-    return tuple(retained)
-
-
-def _reconciled_priors(
-    definitions: tuple[ParameterDefinition, ...],
-    priors: tuple[ParameterPrior, ...],
-) -> tuple[ParameterPrior, ...]:
-    by_name = {definition.name: definition for definition in definitions}
-    retained = []
-    seen: set[str] = set()
-    for prior in priors:
-        if prior.name in seen:
-            continue
-        definition = by_name.get(prior.name)
-        if definition is None or definition.locked or definition.constrained:
-            continue
-        try:
-            replace(definition, prior=prior.prior)
-        except ValueError:
-            continue
-        retained.append(prior)
-        seen.add(prior.name)
-    return tuple(retained)
+    return _sidecars.reconciled_settings(
+        project,
+        index,
+        settings,
+        compiled_parameter_definitions=compiled_parameter_definitions,
+    )
 
 
 def _reconcile_parameter_sidecars(project: XrrProject, dataset_id: str) -> XrrProject:
     """Keep only sidecars that compile against current dataset declarations."""
-    index = _dataset_index(project, dataset_id)
-    dataset = project.datasets[index]
-    if dataset.structure is None:
-        reconciled = replace(dataset, parameter_settings=(), parameter_priors=())
-    elif not dataset.parameter_settings and not dataset.parameter_priors:
-        return project
-    else:
-        clean = _project_without_parameter_sidecars(project, index)
-        settings = _reconciled_settings(
-            clean,
-            index,
-            dataset.parameter_settings,
-        )
-        definitions = compiled_parameter_definitions(
-            _prepared_current(clean, clean.datasets[index]),
-            dataset.structure,
-            dataset.instrument,
-            project.fit_config,
-            settings,
-        )
-        reconciled = replace(
-            dataset,
-            parameter_settings=settings,
-            parameter_priors=_reconciled_priors(
-                definitions,
-                dataset.parameter_priors,
-            ),
-        )
-    datasets = list(project.datasets)
-    datasets[index] = reconciled
-    return replace(project, datasets=tuple(datasets))
+    return _sidecars.reconcile_parameter_sidecars(
+        project,
+        dataset_id,
+        compiled_parameter_definitions=compiled_parameter_definitions,
+    )
 
 
 def _sharing_problem_view(project: XrrProject, dataset: DatasetProject) -> _SharingProblemView:
-    if dataset.structure is None:
-        definitions = ()
-    else:
-        definitions = compiled_parameter_definitions(
-            _prepared_current(project, dataset),
-            dataset.structure,
-            dataset.instrument,
-            project.fit_config,
-            dataset.parameter_settings,
-        )
-    variables = tuple(
-        ParameterCoordinate(index, definition.name, definition.transform)
-        for index, definition in enumerate(definitions)
-        if not (definition.locked or definition.constrained)
-    )
-    return _SharingProblemView(
-        parameter_definitions=definitions,
-        variables=variables,
-        instrument=dataset.instrument,
+    return _sidecars.sharing_problem_view(
+        project,
+        dataset,
+        compiled_parameter_definitions=compiled_parameter_definitions,
     )
 
 
 def reconciled_sharing_rules(project: XrrProject) -> tuple[SharingRule, ...]:
     """Retain only sharing rules valid for the current effective declarations."""
-    if not project.sharing_rules:
-        return ()
-    dataset_ids = tuple(dataset.dataset_id for dataset in project.datasets)
-    problems = tuple(_sharing_problem_view(project, dataset) for dataset in project.datasets)
-    retained = []
-    for rule in project.sharing_rules:
-        try:
-            validate_compiled_sharing_rules(dataset_ids, problems, (rule,))
-        except ValueError:
-            continue
-        retained.append(rule)
-    return tuple(retained)
+    return _sidecars.reconciled_sharing_rules(
+        project,
+        compiled_parameter_definitions=compiled_parameter_definitions,
+        validate_compiled_sharing_rules=validate_compiled_sharing_rules,
+    )
 
 
 def structure_evidence_for(data, structure) -> StructureEvidence:
@@ -390,6 +265,27 @@ def compiled_parameter_definitions(
         settings,
         constraint_rules,
         compile_fit_problem=compile_fit_problem,
+    )
+
+
+def nominal_reflectivity_for(
+    data,
+    structure,
+    instrument,
+    config,
+    settings=(),
+    constraint_rules=(),
+):
+    """Evaluate normalized nominal reflectivity using declared settings when valid."""
+    return _base.nominal_reflectivity_for(
+        data,
+        structure,
+        instrument,
+        config,
+        settings,
+        constraint_rules,
+        compile_fit_problem=compile_fit_problem,
+        evaluate_declared_initial=evaluate_declared_initial,
     )
 
 
@@ -541,23 +437,6 @@ def fit_automatic_prepared_dataset(
     return replace(outcome, prepared=prepared, fit_result=updated)
 
 
-def _joint_diagnostic_progress(progress, objective):
-    def publish(completed, total):
-        if progress is not None:
-            progress(
-                FitProgress(
-                    None,
-                    "diagnostics",
-                    completed,
-                    total,
-                    objective,
-                    f"Poisson diagnostic calibration {completed}/{total}",
-                )
-            )
-
-    return publish
-
-
 def _joint_point_evidence(problem, vector, *, cancelled=None, progress=None, task_runner=None, cache=None):
     poll_cancelled(cancelled)
     evaluation = evaluate_joint_vector(problem, vector)
@@ -581,7 +460,7 @@ def _joint_point_evidence(problem, vector, *, cancelled=None, progress=None, tas
         recompile=recompile_resampled_problem,
         cancelled=cancelled,
         task_runner=task_runner,
-        progress=_joint_diagnostic_progress(progress, evaluation.objective),
+        progress=_joint_analysis._joint_diagnostic_progress(progress, evaluation.objective),
     )
     evidence = analyze_joint_point(
         tuple(variable.name for variable in problem.global_variables),
@@ -601,17 +480,10 @@ def _joint_point_evidence(problem, vector, *, cancelled=None, progress=None, tas
     return evidence
 
 
-def _joint_winner_candidates(searches, candidate_id):
-    return tuple(
-        next(candidate for candidate in search.candidates if candidate.candidate_id == candidate_id)
-        for search in searches
-    )
-
-
 def _joint_bootstrap_owner(problem, searches, candidate_id, vector):
     return joint_bootstrap_owner_sha256(
         problem,
-        _joint_winner_candidates(searches, candidate_id),
+        _joint_analysis._joint_winner_candidates(searches, candidate_id),
         vector,
         uncertainty_seed(problem.problems[0].config),
     )
@@ -641,7 +513,7 @@ def _joint_bootstrap(
     publish(0, config.budget.bootstrap_samples)
     sampling = bootstrap_joint_local(
         problem,
-        _joint_winner_candidates(searches, candidate_id),
+        _joint_analysis._joint_winner_candidates(searches, candidate_id),
         vector,
         sample_count=config.budget.bootstrap_samples,
         child_seed=uncertainty_seed(config),
@@ -664,20 +536,6 @@ def _joint_physical_value(problem, index, unit):
 def _joint_objective_value(problem, unit):
     evaluation = evaluate_joint_vector(problem, unit, fit_only=True)
     return evaluation.objective if evaluation.valid else float("inf")
-
-
-def _joint_profile_options(problem):
-    """Use the loss-support band: the joint objective has no likelihood-ratio calibration."""
-    robust = all(member.config.noise_model == "robust_log" for member in problem.problems)
-    reason = "robust_objective_is_not_a_likelihood" if robust else "joint_profile_not_likelihood_calibrated"
-    metadata = {
-        "interval_kind": "loss_support",
-        "confidence_level": None,
-        "method": "objective_tolerance",
-        "unavailable_reason": reason,
-        "objective_point_count": sum(member.objective_point_count for member in problem.problems),
-    }
-    return {"objective_delta": None, "interval_options": metadata}
 
 
 def _joint_spill_sampling(problem, vector, variable):
@@ -746,7 +604,7 @@ def _joint_profiles(problem, vector, *, names, cancelled=None, progress=None):
                 steps=config.profile_steps,
                 cancelled=cancelled,
                 **_joint_scan_options(problem, vector, index, maximum, cancelled),
-                **_joint_profile_options(problem),
+                **_joint_analysis._joint_profile_options(problem),
             )
         )
         publish(completed, f"joint profile {completed}/{len(names)}: {name}")

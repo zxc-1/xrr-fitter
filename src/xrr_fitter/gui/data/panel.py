@@ -33,11 +33,10 @@ from PySide6.QtWidgets import (
 
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
-from xrr_fitter.gui.command_icons import command_icon
 from xrr_fitter.gui.data.dataset_card import DATASET_CARD_ROLE, DatasetCardDelegate, dataset_card
 from xrr_fitter.gui.data.import_dialog import ImportDialog
 from xrr_fitter.gui.data.mask_editor import MaskEditor
-from xrr_fitter.gui.data.sources import folder_data_paths
+from xrr_fitter.gui.data.sources import folder_data_paths, read_column_floats
 from xrr_fitter.gui.data.substrate_dialog import SubstrateDialog
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.fitting.metrics import UNKNOWN
@@ -45,6 +44,7 @@ from xrr_fitter.gui.fitting.metrics import _trend as metrics_trend
 from xrr_fitter.gui.navigation.panel import STRUCTURE_STEP_INDEX
 from xrr_fitter.gui.noise import objective_text
 from xrr_fitter.gui.sizing import ContentSizedTree
+from xrr_fitter.gui.studio_icons import studio_icon
 
 DATA_FILTER = "XRR 数据 (*.xy *.dat *.txt);;所有文件 (*)"
 # 七列仍是模型的形状——详情标签和各列 tooltip 都从这里取值，所以列没有删。显示则
@@ -140,6 +140,7 @@ class DataPanel(QWidget):
         self._running = False
         self._run_objectives: dict[str, float] = {}
         self._run_trends: dict[str, str] = {}
+        self._sparkline_cache: dict[tuple[str, str], tuple[float, ...]] = {}
         # 项目走到哪一步。卡片小字与页脚在结构那一步换说法，而步骤不是项目字段——它由
         # ``window_layout.apply_step_scope`` 从外面递进来，所以在窗口接线之前它是 ``None``。
         self._step: int | None = None
@@ -156,12 +157,14 @@ class DataPanel(QWidget):
         self._render_project()
 
     def _build_controls(self) -> None:
-        # ``.nav-sec{...}数据集 ＋``：分区抬头替下了原先那句「面板标题会重名所以藏起来」
-        # 的注释——停靠标题栏已经换成普通栏，栏里没有别处写着这两个字了。
         heading = QLabel("数据集")
         heading.setObjectName("dataPanelHeader")
         theme.apply_section_heading(heading, tracking_px=theme.RAIL_SECTION_TRACKING_PX)
         self.section_heading = heading
+        self.count_badge = QLabel("0")
+        self.count_badge.setObjectName("datasetCountBadge")
+        self.count_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.count_badge.setFixedSize(24, 21)
         self.import_files_button = QPushButton("导入文件")
         self.import_files_button.setObjectName("importFilesButton")
         self.import_files_button.setProperty("commandBar", True)
@@ -181,16 +184,12 @@ class DataPanel(QWidget):
         self.import_folder_quick_button.setAccessibleName("导入文件夹")
         self.import_folder_quick_button.setToolTip("从文件夹批量导入 XRR 数据")
         self.import_folder_quick_button.setAutoRaise(True)
+        self.import_folder_quick_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_folder_quick_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        # 和 文件 ▸ 导入数据文件夹… 同一条命令，就戴同一枚字形（F45）。平台的「打开文件夹」图标在
-        # 各平台长得各不一样、也不跟深色换墨，读者在菜单里认得的那枚到这里就认不出来了。
-        self.import_folder_quick_button.setIcon(command_icon("import_folder"))
-        self.import_folder_quick_button.setIconSize(QSize(16, 16))
-        self.import_folder_quick_button.setFixedSize(QSize(theme.RAIL_QUICK_BUTTON_PX, theme.RAIL_QUICK_BUTTON_PX))
+        self.import_folder_quick_button.setIcon(studio_icon("folder", role="icongray", size=18))
+        self.import_folder_quick_button.setIconSize(QSize(18, 18))
+        self.import_folder_quick_button.setFixedSize(QSize(28, 28))
         self.import_folder_quick_button.clicked.connect(self._import_folder)
-        # 两条导入命令连着快捷键做成 ``QAction``：主窗口的文件菜单收的就是这两枚，所以菜单项
-        # 自己写出按键，按键也在整个窗口可用——此前它们是面板自己的 ``QShortcut``，焦点不在
-        # 左栏就按不出来，菜单里也看不到。
         self.import_files_action = self._import_action("importFilesMenuAction", "导入数据文件…", "Ctrl+I")
         self.import_folder_action = self._import_action("importFolderMenuAction", "导入数据文件夹…", "Ctrl+Shift+I")
         self.import_files_action.triggered.connect(self._import_files)
@@ -200,11 +199,11 @@ class DataPanel(QWidget):
         self.failure_table = _readonly_table("importFailureTable", ("文件", "问题", "恢复操作"))
         self.batch_preview_table = _readonly_table("importBatchPreviewTable", BATCH_PREVIEW_HEADERS)
         top = QHBoxLayout()
-        # ``.nav-sec{padding:var(--md) var(--md) var(--sm)}``：内缩挂在抬头这一行上，不挂
-        # 到栏的外边距——数据集行的 12px 由委托自己画（``CARD_PAD_H_PX``），栏一旦有外边距
-        # 就会连列表一起再缩一次。
-        top.setContentsMargins(theme.SPACE_MD, theme.SPACE_MD, theme.SPACE_MD, theme.SPACE_SM)
+        top.setContentsMargins(20, 18, 16, 10)
+        top.setSpacing(8)
+        self._top_layout = top
         top.addWidget(heading)
+        top.addWidget(self.count_badge)
         top.addStretch(1)
         top.addWidget(self.import_folder_quick_button)
         top.addWidget(self.dataset_add_button)
@@ -233,15 +232,19 @@ class DataPanel(QWidget):
         因此照旧成立。按钮本身仍是 ``QPushButton``，所以「更换测量预设」的专家模式可见性
         还是那一句 ``setVisible``。
         """
-        button = _GlyphToolButton()
+        button = QToolButton()
         button.setObjectName("datasetAddButton")
         button.setAccessibleName("导入数据集")
         button.setToolTip("导入数据集（点击选择文件，展开可选文件夹或更换测量预设）")
-        # 默认动作走最常用那条路：最常见的导入是选文件，不该先让人展开一层菜单。
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
         default = QAction("＋", self)
         default.setObjectName("datasetAddAction")
+        default.setIcon(studio_icon("plus", role="accent", size=17))
         default.triggered.connect(self._import_files)
         button.setDefaultAction(default)
+        button.setIconSize(QSize(17, 17))
+        button.setFixedSize(28, 28)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         menu = QMenu(button)
         menu.setObjectName("datasetAddMenu")
         for hosted in (self.import_files_button, self.import_folder_button, self.change_preset_button):
@@ -293,6 +296,19 @@ class DataPanel(QWidget):
     @property
     def dataset_ids(self) -> tuple[str, ...]:
         return tuple(dataset.dataset_id for dataset in self.document.project.datasets)
+
+    def set_compact_mode(self, compact: bool) -> None:
+        """Collapse secondary left-rail dataset header badges at the minimum shell size."""
+        self.count_badge.setVisible(not compact)
+        self.import_folder_quick_button.setVisible(not compact)
+        if bool(self.dataset_add_button.property("compactAdd")) != compact:
+            self.dataset_add_button.setProperty("compactAdd", compact)
+            theme.repolish(self.dataset_add_button)
+        self._top_layout.setContentsMargins(15, 14, 12, 6) if compact else self._top_layout.setContentsMargins(
+            20, 18, 16, 10
+        )
+        self.tree.scheduleDelayedItemsLayout()
+        self.tree.updateGeometry()
 
     @property
     def active_dataset_id(self) -> str | None:
@@ -641,7 +657,22 @@ class DataPanel(QWidget):
             item = self.tree.topLevelItem(row)
             dataset_id = item.data(0, Qt.ItemDataRole.UserRole)
             if dataset_id in values:
-                item.setData(0, DATASET_CARD_ROLE, dataset_card(self, dataset_id))
+                item.setData(0, DATASET_CARD_ROLE, dataset_card(self, dataset_id, row_index=row))
+
+    def sparkline_values(self, dataset_id: str) -> tuple[float, ...]:
+        """Read cached real reflectivity intensities for a dataset card thumbnail."""
+        dataset = self._dataset(dataset_id)
+        key = (dataset.source_path, dataset.source_sha256)
+        cached = self._sparkline_cache.get(key)
+        if cached is not None:
+            return cached
+        path = Path(dataset.source_path)
+        if not path.is_absolute() and self.document.project.base_directory:
+            path = Path(self.document.project.base_directory) / path
+        col = dataset.column_mapping.intensity if dataset.column_mapping is not None else 1
+        values = read_column_floats(path, col)
+        self._sparkline_cache[key] = values
+        return values
 
     def _progress_objectives(self, progress: api.FitProgress) -> dict[str, float]:
         if progress.dataset_id is not None:
@@ -694,15 +725,16 @@ class DataPanel(QWidget):
         self.summary_label.setVisible(bool(summary))
 
     def _render_project(self, *_args) -> None:
-        # 联合批量下这一列是一次运行的成员表，不是几条各自拟合的曲线——设计稿帧④ 的抬头
-        # 因此写「联合拟合 · 数据集」。
         joint = self.document.project.batch_mode == "joint"
-        self.section_heading.setText("联合拟合 · 数据集" if joint else "数据集")
+        self.section_heading.setText("数据集")
+        self.section_heading.setToolTip("联合拟合模式：多组曲线共享膜层结构" if joint else "数据集")
+        self.count_badge.setText(str(len(self.document.project.datasets)))
+        self.count_badge.setVisible(bool(self.document.project.datasets))
         blocker = QSignalBlocker(self.tree)
         self.tree.clear()
         active_item = None
-        for dataset in self.document.project.datasets:
-            item = self._tree_item(dataset)
+        for row_index, dataset in enumerate(self.document.project.datasets):
+            item = self._tree_item(dataset, row_index=row_index)
             self.tree.addTopLevelItem(item)
             if dataset.dataset_id == self.active_dataset_id:
                 active_item = item
@@ -716,8 +748,12 @@ class DataPanel(QWidget):
         del blocker
         self.change_preset_button.setVisible(self.document.project.ui_state.expert_mode)
         self._refresh_summary()
+        self.tree.doItemsLayout()
+        self.tree._hint_moved()
+        if self.tree.topLevelItemCount() <= 3:
+            self.tree.verticalScrollBar().setValue(0)
 
-    def _tree_item(self, dataset: api.DatasetProject) -> QTreeWidgetItem:
+    def _tree_item(self, dataset: api.DatasetProject, *, row_index: int = 0) -> QTreeWidgetItem:
         marker = self.status_marker(dataset.dataset_id)
         # 点数与判定同格：设计稿把「512 点 · 已拟合」写在一行里，而分成两列会让 264px 的
         # 紧凑视图再挤掉一列名字的宽度。判定的措辞由 ``status_text`` 单独给出，因为
@@ -738,7 +774,7 @@ class DataPanel(QWidget):
         )
         item = QTreeWidgetItem(values)
         item.setData(0, Qt.ItemDataRole.UserRole, dataset.dataset_id)
-        item.setData(0, DATASET_CARD_ROLE, dataset_card(self, dataset.dataset_id))
+        item.setData(0, DATASET_CARD_ROLE, dataset_card(self, dataset.dataset_id, row_index=row_index))
         item.setToolTip(1, dataset.source_path)
         item.setToolTip(2, values[2])
         item.setToolTip(3, values[3])

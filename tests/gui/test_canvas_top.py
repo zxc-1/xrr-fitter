@@ -18,7 +18,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication, QPushButton, QSplitter, QTabBar, QToolButton, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSplitter, QTabBar, QToolButton, QWidget
 from tests.support.model_cases import dataset_project, final_fit_result
 
 import xrr_fitter.api as api
@@ -123,38 +123,31 @@ def test_the_structure_canvas_opens_with_the_three_tabs_the_design_names(qtbot, 
 
 
 def test_the_structure_canvas_top_carries_exactly_the_designs_three_commands(qtbot, tmp_path) -> None:
-    """设计稿这一行只画三个按钮：＋ 添加层 / 建议氧化层 / 周期结构…。
+    """XRR Studio 样品结构卡片头部保留三个结构新增动作：建议氧化层 / 添加周期块 / 添加膜层。"""
+    panel = _panel(qtbot, tmp_path)
+    card = panel.findChild(QWidget, "structureStackCard")
+    assert card is not None
+    buttons = [button for button in card.findChildren(QPushButton) if button.isVisibleTo(card)]
 
-    此前是六个（添加普通层 · 添加周期块 · 编辑基底 · 删除 · 上移 · 下移）加上一条随建议
-    出现的氧化层条，两行按钮压在层堆叠上面。设计稿把其中四个交还给行本身——排序是拖
-    ⋮⋮，删除与编辑是右键行——留在行头的只有「往结构里加东西」这一类。
-    """
-    row = _row(_panel(qtbot, tmp_path))
-    buttons = [button for button in row.findChildren(QPushButton) if button.isVisibleTo(row)]
-
-    assert [button.text() for button in buttons] == ["＋ 添加层", "建议氧化层", "周期结构…"]
+    assert [button.text() for button in buttons] == ["建议氧化层", "添加周期块", "添加膜层"]
 
 
 def test_the_commands_follow_the_tabs_instead_of_hugging_the_right_edge(qtbot, tmp_path) -> None:
-    """设计稿 ``.canvas-top`` 里的 ``.spring`` 不带 ``flex:1``，所以它撑不开。
-
-    Qt 的 ``setCornerWidget`` 会把这一组贴到最右——在 950px 宽的画布上那是离 tab 两百多
-    像素的另一头，读者得横扫整行才找得到「＋ 添加层」和它作用的那张卡的关系。留白应该
-    落在行尾，而不是插在 tab 和动作之间。
-    """
+    """XRR Studio 样品结构卡片头部左对齐标题与数据集名称，右对齐三个结构操作按钮。"""
     panel = _panel(qtbot, tmp_path)
-    row = _row(panel)
+    card = panel.findChild(QWidget, "structureStackCard")
+    assert card is not None
     panel.resize(900, 400)
     panel.show()
     qtbot.waitExposed(panel)
 
-    tabs = row.findChild(QTabBar, "structureCanvasTabs")
-    buttons = [button for button in row.findChildren(QPushButton) if button.isVisibleTo(row)]
-    gap = buttons[0].geometry().left() - tabs.geometry().right()
-    trailing = row.width() - buttons[-1].geometry().right()
+    title = card.findChild(QLabel, "structureStackCardTitle")
+    buttons = [button for button in card.findChildren(QPushButton) if button.isVisibleTo(card)]
+    assert title is not None and buttons
+    trailing = card.width() - buttons[-1].geometry().right()
 
-    assert 0 < gap <= 24, f"tab 与第一个动作之间空了 {gap}px"
-    assert trailing > gap, "留白落在了 tab 和动作之间，而不是行尾"
+    assert buttons[0].geometry().left() > title.geometry().right()
+    assert 0 <= trailing <= 32, f"样品结构操作组未贴右边缘：右侧余量 {trailing}px"
 
 
 def test_reordering_deleting_and_editing_moved_onto_the_row_they_act_on(qtbot, tmp_path) -> None:
@@ -196,6 +189,8 @@ def test_the_tabs_take_you_to_the_section_they_name(qtbot, tmp_path) -> None:
     只是三个不响应的名字，比不画还糟。
     """
     window = _window(qtbot, tmp_path)
+    window.pipeline_nav.select_step(1)
+    QApplication.processEvents()
     canvas = window.findChild(QSplitter, "canvasSplitter")
     # 剖面那一段是 ``central_stack``；它在 splitter 里排第几不写死——帧④ 的进度视图
     # 也住在这一列，段数会随设计变。
@@ -388,7 +383,14 @@ def test_the_reflectivity_modebar_wears_exactly_the_designs_four_glyphs(qtbot) -
     """
     panel = _plot_panel(qtbot)
 
-    assert _modebar_glyphs(panel.toolbar) == ["plotNavPan", "plotNavZoom", "plotNavHome", "plotModeRange"]
+    assert _modebar_glyphs(panel.toolbar) == [
+        "plotCrosshairButton",
+        "plotNavPan",
+        "plotNavZoom",
+        "plotNavHome",
+        "plotModeRange",
+        "plotExpandButton",
+    ]
     assert panel.toolbar.toolTip() == "平移 / 缩放 / 复位 / 选择拟合范围"
 
 
@@ -567,13 +569,12 @@ def test_the_reflectivity_modebar_follows_the_tabs_instead_of_hugging_the_right_
 
     assert row is not None, "帧① 画布顶上没有 .canvas-top 那一行"
     assert row.isAncestorOf(panel.toolbar), "模式条不在那一行里"
-    bar = row.findChild(QTabBar, "reflectivityCanvasTabs")
-    assert bar is not None, "那一行里没有 tab 条"
-    gap = panel.toolbar.geometry().left() - bar.geometry().right()
+    title = row.findChild(QLabel, "studioReflectivityTitle")
+    assert title is not None and title.text() == "反射率曲线"
     trailing = row.width() - panel.toolbar.geometry().right()
 
-    assert 0 < gap <= 24, f"tab 与模式条之间空了 {gap}px"
-    assert trailing > gap, "留白落在了 tab 和模式条之间，而不是行尾"
+    assert 0 <= trailing <= 32, f"工具栏未贴右边缘：右侧余量 {trailing}px"
+    assert panel.toolbar.geometry().left() > title.geometry().right()
 
 
 def test_both_plot_strips_wear_the_flat_accent_tab_instead_of_a_boxed_one(qtbot) -> None:
@@ -607,7 +608,7 @@ def test_the_pages_stop_drawing_a_second_tab_row_of_their_own(qtbot) -> None:
         # 那条 tab 条露不露根本没被检查。
         assert pages.tabBar().isVisibleTo(pages) is False, f"{pages.objectName()} 还在画自己那条 tab 条"
     # 而露在外面的那条得是设计稿那条扁的。
-    assert panel.findChild(QTabBar, "reflectivityCanvasTabs").isVisibleTo(panel) is True
+    assert panel.findChild(QWidget, "studioReflectivityModeSegment").isVisibleTo(panel) is True
 
 
 def test_the_flat_bar_and_the_pages_stay_one_selection(qtbot) -> None:

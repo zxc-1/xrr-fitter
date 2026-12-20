@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QUrl
 from PySide6.QtGui import QAction, QCursor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,11 +17,14 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
     QProgressDialog,
     QPushButton,
+    QSizePolicy,
+    QStackedLayout,
     QVBoxLayout,
     QWidget,
 )
@@ -29,15 +32,28 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.accessibility import localize_standard_buttons
+from xrr_fitter.gui.dialog_template import (
+    build_studio_modal_header,
+    dialog_layout,
+    studio_dialog_footer,
+    studio_info_banner,
+    style_dialog_buttons,
+)
 from xrr_fitter.gui.document import ProjectDocument
+from xrr_fitter.gui.export.studio_receipt import (
+    build_receipt_files_view,
+    build_receipt_folder_banner,
+    parse_summary_files,
+)
 from xrr_fitter.gui.fitting.progress import stage_text
-from xrr_fitter.gui.sizing import ContentSizedScroll
+from xrr_fitter.gui.sizing import ContentSizedScroll, announce_hint_change
+from xrr_fitter.gui.studio_icons import studio_icon, studio_pixmap
 
 EXPECTED_EXPORT_ERRORS = (OSError, TypeError, ValueError, RuntimeError)
 
 # 帧⑥b 的 ``.dh``：设计稿把导入与导出画成并排的两张卡，各自靠头一行说明自己是哪一张。
 # 窗口标题栏在设计稿里画的是应用外壳，对话框卡上没有它，所以这一行是唯一的自我介绍。
-EXPORT_HEADING = "📤 导出结果"
+EXPORT_HEADING = "导出拟合结果"
 
 # 产出 .ort 时追加到摘要末尾：置信度/可复现种子/模型曲线不属于 ORSO 标准反射率列，
 # 分装在三个冻结扩展命名空间里（与 ``io/orso.py`` 的 ``_extensions`` 逐字对应）。
@@ -166,13 +182,59 @@ class ExportSummaryDialog(QDialog):
         open_button = QPushButton("打开文件夹")
         open_button.setObjectName("exportOpenFolderButton")
         open_button.setAccessibleName("打开导出所在文件夹")
+        open_button.setProperty("primary", True)
+        open_button.setIcon(studio_icon("folder", role="primary", size=16))
+        open_button.setIconSize(QSize(16, 16))
         open_button.setToolTip(f"在文件管理器中打开 {self._run_directory}")
         open_button.clicked.connect(self._open_run_directory)
         buttons.addButton(open_button, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        layout.addWidget(text)
-        layout.addWidget(buttons)
+        style_dialog_buttons(buttons)
+
+        groups = parse_summary_files(summary, self._run_directory)
+        total_files = sum(len(names) for _, names in groups)
+        ds_groups = sum(1 for title, _ in groups if title != "运行目录")
+        subtitle = (
+            f"{max(1, ds_groups)} 个数据集   /   已写入 {total_files} 个文件"
+            if groups
+            else f"输出目录   /   {self._run_directory.name}"
+        )
+        dir_banner = build_receipt_folder_banner(self._run_directory, parent=self)
+        note_banner, _ = studio_info_banner(
+            "ORSO 文件中的置信度、种子和模型数据保存在 XRR Fitter 扩展字段中。",
+            kind="info",
+            parent=self,
+        )
+        stack_host = QWidget(self)
+        stack = QStackedLayout(stack_host)
+        stack.setStackingMode(QStackedLayout.StackingMode.StackAll)
+        stack.setContentsMargins(0, 0, 0, 0)
+        back = QWidget(stack_host)
+        bbox = QVBoxLayout(back)
+        bbox.setContentsMargins(0, 0, 0, 0)
+        if groups:
+            text.setMaximumHeight(130)
+            text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+            bbox.addWidget(text)
+            bbox.addStretch(1)
+            front = build_receipt_files_view(groups, parent=stack_host)
+            stack.addWidget(back)
+            stack.addWidget(front)
+            stack.setCurrentWidget(front)
+            front.raise_()
+        else:
+            bbox.addWidget(text, 1)
+            stack.addWidget(back)
+            stack.setCurrentWidget(back)
+
+        f_rule, f_row, _ = studio_dialog_footer(buttons, "清单记录选中的候选和运行配置", parent=self)
+        layout = dialog_layout(self, subtitle, 720, icon_name="ok")
+        layout.addWidget(dir_banner)
+        layout.addWidget(stack_host, 1)
+        layout.addWidget(note_banner)
+        layout.addWidget(f_rule)
+        layout.addWidget(f_row)
+        self.resize(910, 748)
 
     def _open_run_directory(self) -> None:
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._run_directory))):
@@ -233,6 +295,35 @@ class _OptionsScroll(ContentSizedScroll):
     横向滚动关着，窄过选项就直接裁字。地板每次现量：样式表落定后字体会变，构造时量的数会过时。
     """
 
+    def setWidget(self, widget: QWidget) -> None:  # noqa: N802 - Qt override
+        super().setWidget(widget)
+        if widget is not None:
+            widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        if watched is self.widget() and event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.StyleChange):
+            announce_hint_change(self)
+        return super().eventFilter(watched, event)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange:
+            announce_hint_change(self)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        inner = self.widget()
+        hint = super().sizeHint()
+        if inner is None:
+            return hint
+        width = max(hint.width(), inner.sizeHint().width(), 910)
+        body_layout = inner.layout()
+        wrapped_h = (
+            body_layout.totalHeightForWidth(max(320, width - self.verticalScrollBar().sizeHint().width()))
+            if body_layout is not None and body_layout.hasHeightForWidth()
+            else -1
+        )
+        return QSize(width, max(inner.sizeHint().height(), wrapped_h) + 12)
+
     def minimumSizeHint(self) -> QSize:
         inner = self.widget()
         hint = super().minimumSizeHint()
@@ -245,9 +336,22 @@ class _OptionsScroll(ContentSizedScroll):
 def _option_group(name: str, title: str, boxes: tuple[QCheckBox, ...]) -> QGroupBox:
     group = QGroupBox(title)
     group.setObjectName(name)
+    group.setProperty("flatExportGroup", True)
     layout = QVBoxLayout(group)
+    layout.setContentsMargins(0, 6, 0, 6)
+    layout.setSpacing(8)
     for box in boxes:
-        layout.addWidget(box)
+        if not box.isEnabled():
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 4, 0)
+            row.addWidget(box, 1)
+            lock = QLabel(group)
+            lock.setFixedSize(16, 16)
+            lock.setPixmap(studio_pixmap("lock", role="icongray", size=15, scale=2.0))
+            row.addWidget(lock)
+            layout.addLayout(row)
+        else:
+            layout.addWidget(box)
     return group
 
 
@@ -323,45 +427,96 @@ class OrtOptionDialog(QDialog):
         buttons.setObjectName("ortOptionButtons")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        # 确认按钮说出去向：点下去弹的是目录选择器，不是导出本身。
         localize_standard_buttons(buttons, confirm="导出到文件夹…")
-        layout = QVBoxLayout(self)
-        layout.addWidget(self._build_heading())
-        layout.addWidget(self._build_options_scroll((formats, plots, extras)))
-        # 窗口拉得比内容高时，多出的高度垫在页脚之上，而不是摊进各组之间。
-        layout.addStretch(1)
-        layout.addWidget(buttons)
+        style_dialog_buttons(buttons)
+        missing = () if project is None else _datasets_without_interval(project)
+        subtitle = "带锁内容随每次发布自动附带  /  勾选附加交换格式"
+        if project is not None and project.datasets:
+            subtitle = f"{project.datasets[0].display_name}  /  带锁内容随结果一同发布"
+        layout = dialog_layout(self, "", 880, heading=False)
+        hdr, title_lbl, rule = build_studio_modal_header(
+            self,
+            title_text=EXPORT_HEADING,
+            subtitle=subtitle,
+            icon_name="down",
+            title_object_name="exportDialogHeading",
+        )
+        self._heading_label = title_lbl
+        f_rule, f_row, _ = studio_dialog_footer(buttons, "带锁内容随结果一同发布", parent=self)
+        layout.addWidget(hdr)
+        layout.addWidget(rule)
+        layout.addWidget(self._build_options_scroll((formats, plots, extras), missing=missing), 1)
+        layout.addWidget(f_rule)
+        layout.addWidget(f_row)
         for box in (self._ort, self._csv, self._svg):
             box.toggled.connect(self._refresh_manifest_preview)
+        self.resize(978, 768)
 
-    def _build_options_scroll(self, groups: tuple[QGroupBox, ...]) -> ContentSizedScroll:
-        """Scroll the three groups and the preview; keep the heading and footer fixed.
-
-        平铺时布局最小高约 800 px，比 1366×768 笔记本的可用高度还高，「导出到文件夹…」会落到
-        屏幕外。滚动区按内容要高度：大屏一次铺开，小屏让内容滚动、页脚留在原处。
-        """
+    def _build_options_scroll(
+        self, groups: tuple[QGroupBox, ...], *, missing: tuple[str, ...] = ()
+    ) -> ContentSizedScroll:
+        """Arrange left export checklist beside right dark `#102638` JSON manifest card."""
         body = QWidget()
         body.setObjectName("exportOptionsBody")
-        column = QVBoxLayout(body)
-        column.setContentsMargins(0, 0, 0, 0)
+        outer = QVBoxLayout(body)
+        outer.setContentsMargins(0, 4, 0, 4)
+        outer.setSpacing(12)
+
+        columns = QHBoxLayout()
+        columns.setSpacing(24)
+        left_col = QVBoxLayout()
+        left_col.setSpacing(10)
         for group in groups:
-            column.addWidget(group)
-        column.addWidget(self._build_manifest_caption())
-        column.addWidget(self._build_manifest_preview())
+            left_col.addWidget(group)
+        left_col.addStretch(1)
+
+        right_col = QVBoxLayout()
+        right_col.setSpacing(8)
+        cap_row = QHBoxLayout()
+        cap_title = QLabel("清单预览", body)
+        cap_title.setProperty("sectionHeader", True)
+        cap_row.addWidget(cap_title)
+        cap_row.addStretch(1)
+        cap_row.addWidget(self._build_manifest_caption())
+        right_col.addLayout(cap_row)
+        manifest_card = QFrame(body)
+        manifest_card.setObjectName("exportManifestCard")
+        card_box = QHBoxLayout(manifest_card)
+        card_box.setContentsMargins(0, 0, 0, 0)
+        card_box.setSpacing(0)
+        self._line_numbers = QLabel(manifest_card)
+        self._line_numbers.setObjectName("exportManifestLineNumbers")
+        self._line_numbers.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        card_box.addWidget(self._line_numbers)
+        card_box.addWidget(self._build_manifest_preview(), 1)
+        right_col.addWidget(manifest_card, 1)
+
+        columns.addLayout(left_col, 1)
+        columns.addLayout(right_col, 1)
+        outer.addLayout(columns, 1)
+        if missing:
+            warn_banner, _ = studio_info_banner(
+                "部分选中候选缺少区间证据。参数表保留数值，并在 sigma_unavailable_reason 列写明原因。",
+                kind="warning",
+                parent=body,
+            )
+            outer.addWidget(warn_banner)
+        else:
+            info_banner, _ = studio_info_banner(
+                "导出仅使用项目正式采用的候选解。将新建运行目录并保留历史导出。",
+                kind="info",
+                parent=body,
+            )
+            outer.addWidget(info_banner)
+
         scroll = _OptionsScroll()
         scroll.setObjectName("exportOptionsScroll")
+        scroll.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(body)
         return scroll
-
-    def _build_heading(self) -> QLabel:
-        """帧⑥b 的头一行，与导入对话框同一套 ``sectionHeader`` 样式。"""
-        heading = QLabel(EXPORT_HEADING)
-        heading.setObjectName("exportDialogHeading")
-        heading.setProperty("sectionHeader", True)
-        return heading
 
     def _build_manifest_caption(self) -> QLabel:
         """Name the file the preview stands for, using its published name.
@@ -370,9 +525,10 @@ class OrtOptionDialog(QDialog):
         written here; the mock-up's ``run_manifest.json`` names no file the export
         produces.
         """
-        caption = QLabel("清单预览 · export_manifest.json")
+        caption = QLabel("export_manifest.json")
         caption.setObjectName("exportManifestCaption")
         caption.setAccessibleName("导出清单预览标题")
+        caption.setProperty("mutedText", True)
         return caption
 
     def _build_manifest_preview(self) -> QLabel:
@@ -394,6 +550,7 @@ class OrtOptionDialog(QDialog):
         # 不折行：折行会把 20 位的 master_seed 拆成两行、排歪缩进，还让高度随宽度变，
         # 滚动区按内容要的高度就差出一行。宽度由滚动区的地板兜住。
         preview.setWordWrap(False)
+        preview.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self._preview = preview
         self._refresh_manifest_preview()
         return preview
@@ -411,7 +568,10 @@ class OrtOptionDialog(QDialog):
         # 预览里写的是 ``export_result`` 真正会收到的那个格式集合，而不是三个开关各自的
         # 真假值：锁定的默认格式也会发布，只报三个可选开关会让预览少说三种产物。
         payload["formats"] = [value.value for value in self.selected_formats]
-        self._preview.setText(json.dumps(payload, ensure_ascii=False, indent=2))
+        rendered = json.dumps(payload, ensure_ascii=False, indent=2)
+        self._preview.setText(rendered)
+        line_count = max(1, len(rendered.splitlines()))
+        self._line_numbers.setText("\n".join(str(idx) for idx in range(1, line_count + 1)))
 
     @property
     def include_ort(self) -> bool:

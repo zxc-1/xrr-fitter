@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.plots import sld
 from xrr_fitter.gui.plots.diagnostics import COMPANION_SPEC, DiagnosticView
+from xrr_fitter.gui.studio_icons import studio_icon
+from xrr_fitter.gui.studio_widgets import ToggleSwitch
 
 # The selector labels are Chinese UI text; these are the matching algorithm keys
 # in the same order the combo box items are added.
@@ -50,6 +54,7 @@ class Projection:
     structure: object | None = None
     # 当前数据集读不出来时画布上那句说明；跟着投影走，回滚时说明也一起回到上一次的样子。
     source_issue: str | None = None
+    nominal_model: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,25 +95,115 @@ def build_sld_companion_pane(
     pane.setObjectName("sldPane")
     pane.setAccessibleName(title)
     pane.setAccessibleDescription(description)
-    # The card's own title replaces the former bare header label: two headings
-    # for one pane read as two sections.
     card, body = theme.titled_card(pane, "sldCard", title, SLD_CARD_SUBTITLE)
-    toggle, selector, controls = build_sld_band_controls(card, on_bands_toggled, on_align_changed)
-    body.addWidget(build_sld_legend(card))
-    body.addLayout(controls)
+    _install_studio_sld_header(card, body, views[key], parent)
+
+    band_bar = QWidget(card)
+    band_bar.setObjectName("sldBandBar")
+    band_layout = QHBoxLayout(band_bar)
+    band_layout.setContentsMargins(22, 6, 22, 2)
+    band_layout.setSpacing(12)
+    toggle, selector, controls = build_sld_band_controls(band_bar, on_bands_toggled, on_align_changed)
+    band_layout.addWidget(build_sld_legend(band_bar))
+    band_layout.addLayout(controls)
+    body.addWidget(band_bar)
     body.addWidget(views[key].canvas, 1)
     layout = QVBoxLayout(pane)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(theme.SPACE_XS)
     layout.addWidget(card, 1)
-    # The floor is derived, not counted: ask the assembled pane what its chrome
-    # needs and add a plot worth drawing.  A hand-written number goes stale the
-    # moment a header row is added, and the pane then honours the number by
-    # collapsing the axes instead of by growing.
     canvas_floor = views[key].canvas.minimumSizeHint().height()
     chrome = max(pane.minimumSizeHint().height() - canvas_floor, 0)
-    pane.setMinimumHeight(chrome + MIN_SLD_PLOT_H)
+    band_bar.hide()
+    pane.setMinimumHeight(chrome + MIN_SLD_PLOT_H + 16)
     return pane, toggle, selector
+
+
+def _install_studio_sld_header(
+    card: QFrame,
+    body: QVBoxLayout,
+    sld_view: DiagnosticView,
+    panel: QWidget,
+) -> None:
+    """Style `sldCard` header with inline `— 当前结构` legend, `显示界面` switch, and expand icon."""
+    body.setContentsMargins(0, 12, 0, 8)
+    body.setSpacing(0)
+    header = body.itemAt(0).layout()
+    header.setContentsMargins(22, 0, 18, 12)
+    header.setSpacing(12)
+    subtitle = card.findChild(QLabel, "sldCardSubtitle")
+    if subtitle is not None:
+        subtitle.hide()
+    sep1 = QFrame(card)
+    sep1.setObjectName("studioReflectivitySep")
+    sep1.setFixedSize(1, 18)
+    swatch = QFrame(card)
+    swatch.setObjectName("studioSldLegendBar")
+    swatch.setFixedSize(20, 3)
+    legend_text = QLabel("当前结构", card)
+    legend_text.setProperty("studioLegendLabel", True)
+    header.insertWidget(1, sep1)
+    header.insertWidget(2, swatch)
+    header.insertWidget(3, legend_text)
+
+    iface_lbl = QLabel("显示界面", card)
+    iface_lbl.setProperty("studioLegendLabel", True)
+    iface_switch = ToggleSwitch("", card)
+    iface_switch.setObjectName("sldInterfaceToggle")
+    iface_switch.setAccessibleName("显示界面")
+    iface_switch.setChecked(True)
+    sld_view.canvas.setProperty("showInterfaces", True)
+
+    panel_ref = weakref.ref(panel)
+
+    def _toggle_interfaces(on: bool) -> None:
+        owner = panel_ref()
+        if owner is None:
+            return
+        view = owner.view("sld")
+        view.canvas.setProperty("showInterfaces", bool(on))
+        redraw = getattr(owner, "_draw_sld_projection", None)
+        if callable(redraw):
+            redraw()
+        else:
+            for line in list(view.axes.lines):
+                if str(line.get_label()).startswith(("_interface_", "_surface", "_roughness_", "_periodic_iface")):
+                    line.set_visible(bool(on))
+            view.canvas.draw_idle()
+
+    iface_switch.toggled.connect(_toggle_interfaces)
+    sep2 = QFrame(card)
+    sep2.setObjectName("studioReflectivitySep")
+    sep2.setFixedSize(1, 18)
+    expand = QToolButton(card)
+    expand.setObjectName("sldExpandButton")
+    expand.setCheckable(True)
+    expand.setAccessibleName("放大 SLD 剖面")
+    expand.setIcon(studio_icon("box", role="icongray", size=17))
+    expand.setIconSize(QSize(17, 17))
+    expand.setFixedSize(28, 28)
+    expand.setProperty("studioPlotTool", True)
+    expand.setCursor(Qt.CursorShape.PointingHandCursor)
+    toolbar = getattr(panel, "toolbar", None)
+    if toolbar is not None and hasattr(toolbar, "expand_button"):
+        toolbar_ref = weakref.ref(toolbar)
+
+        def _toggle_expand(on: bool) -> None:
+            expand.setIcon(studio_icon("restore" if on else "box", role="accent" if on else "icongray", size=17))
+            tb = toolbar_ref()
+            if tb is not None:
+                tb.expand_button.setChecked(on)
+
+        expand.toggled.connect(_toggle_expand)
+    header.addWidget(iface_lbl)
+    header.addWidget(iface_switch)
+    header.addWidget(sep2)
+    header.addWidget(expand)
+
+    divider = QFrame(card)
+    divider.setObjectName("studioReflectivityDivider")
+    divider.setFixedHeight(1)
+    body.addWidget(divider)
 
 
 def build_sld_band_controls(
@@ -165,6 +260,7 @@ def current_projection(
     structure: object | None,
     changes: Mapping[str, object] | None = None,
     source_issue: str | None = None,
+    nominal_model: np.ndarray | None = None,
 ) -> Projection:
     values: dict[str, object] = {
         "data": datasets.get(dataset_id) if dataset_id is not None else None,
@@ -176,6 +272,7 @@ def current_projection(
         "dataset_id": dataset_id,
         "structure": structure,
         "source_issue": source_issue,
+        "nominal_model": nominal_model,
     }
     if changes is not None:
         values.update(changes)
@@ -192,13 +289,25 @@ def committed_projection(
     visible_range: tuple[float, float] | None,
     structure: object | None,
     source_issue: str | None = None,
+    nominal_model: np.ndarray | None = None,
 ) -> Projection:
     data = None
     mask = None
     if dataset_id is not None and dataset_id in datasets:
         data = datasets[dataset_id]
         mask = masks[dataset_id]
-    return Projection(data, mask, result, candidate_id, trends, visible_range, dataset_id, structure, source_issue)
+    return Projection(
+        data,
+        mask,
+        result,
+        candidate_id,
+        trends,
+        visible_range,
+        dataset_id,
+        structure,
+        source_issue,
+        nominal_model,
+    )
 
 
 def comparison_candidates(result: object | None, candidate_id: str | None) -> tuple[object, ...]:
@@ -332,6 +441,9 @@ def sync_band_controls(
     toggle.setEnabled(enabled)
     toggle.setToolTip("" if enabled else BANDS_FOLLOW_FIT_TIP if bands is not None else BANDS_NEED_MCMC_TIP)
     selector.setEnabled(enabled and has_structure)
+    bar = toggle.parentWidget()
+    if bar is not None and bar.objectName() == "sldBandBar":
+        bar.setVisible(enabled)
 
 
 def project_structure(project: api.XrrProject, dataset_id: str | None) -> object | None:

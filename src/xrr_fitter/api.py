@@ -130,6 +130,7 @@ from xrr_fitter.services.results import summarize_automatic_results
 from xrr_fitter.services.structures import (
     accept_oxide_suggestion,
     analyze_structure,
+    nominal_reflectivity,
     record_oxide_decision,
     set_structure,
     sld_nominal_profile,
@@ -252,6 +253,7 @@ __all__ = (
     "inspect_sources",
     "load_project",
     "new_project",
+    "nominal_reflectivity",
     "preflight_fit",
     "preflight_automatic_fit",
     "preview_import_batch",

@@ -7,9 +7,47 @@ from dataclasses import replace
 from functools import partial
 
 from xrr_fitter.model.analysis import FitResult
-from xrr_fitter.model.fitting import FitCheckpoint
+from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
 
 from .common import PreparedDatasetFit
+
+
+def _joint_diagnostic_progress(progress, objective):
+    def publish(completed, total):
+        if progress is not None:
+            progress(
+                FitProgress(
+                    None,
+                    "diagnostics",
+                    completed,
+                    total,
+                    objective,
+                    f"Poisson diagnostic calibration {completed}/{total}",
+                )
+            )
+
+    return publish
+
+
+def _joint_winner_candidates(searches, candidate_id):
+    return tuple(
+        next(candidate for candidate in search.candidates if candidate.candidate_id == candidate_id)
+        for search in searches
+    )
+
+
+def _joint_profile_options(problem):
+    """Use the loss-support band: the joint objective has no likelihood-ratio calibration."""
+    robust = all(member.config.noise_model == "robust_log" for member in problem.problems)
+    reason = "robust_objective_is_not_a_likelihood" if robust else "joint_profile_not_likelihood_calibrated"
+    metadata = {
+        "interval_kind": "loss_support",
+        "confidence_level": None,
+        "method": "objective_tolerance",
+        "unavailable_reason": reason,
+        "objective_point_count": sum(member.objective_point_count for member in problem.problems),
+    }
+    return {"objective_delta": None, "interval_options": metadata}
 
 
 def _joint_checkpoints(

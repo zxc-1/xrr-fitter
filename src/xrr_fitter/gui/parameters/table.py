@@ -15,6 +15,21 @@ from PySide6.QtWidgets import (
 )
 
 import xrr_fitter.api as api
+from xrr_fitter.gui import theme
+from xrr_fitter.gui.parameters.delegates import (
+    CONSTRAINED_ROLE,
+    FREEDOM_STATE_ROLE,
+    MATERIAL_COLOR_ROLES,
+    OWNER_COLOR_ROLE,
+    OWNER_LABEL_ROLE,
+    QUANTITY_LABEL_ROLE,
+    FitParticipationDelegate,
+    MonoNumberDelegate,
+    ParameterNameDelegate,
+    PriorSummaryDelegate,
+    RelativePositionDelegate,
+    SplitParameterHeader,
+)
 from xrr_fitter.gui.parameters.grouping import (
     caption_text,
     display_scale,
@@ -28,9 +43,12 @@ from xrr_fitter.gui.parameters.grouping import (
 from xrr_fitter.gui.parameters.grouping import display_unit as parameter_display_unit
 from xrr_fitter.gui.parameters.grouping import row_name as parameter_row_name
 
-HEADERS = ("参数", "初值", "下限", "上限", "先验")
+HEADERS = ("参数", "初值", "下限", "上限", "相对位置", "参与拟合", "先验")
 # Editable numeric columns: initial, lower, upper.
 VALUE_COLUMNS = (1, 2, 3)
+SLIDER_COLUMN = 4
+FIT_COLUMN = 5
+PRIOR_COLUMN = 6
 # Significant digits shown for a numeric cell.  A computed bound such as
 # 0.37167741227 carries far more digits than a user reads, and the three numeric
 # columns share this format, so a wide bound used to stretch the whole column.
@@ -45,29 +63,15 @@ EXACT_VALUE_ROLE = Qt.ItemDataRole.UserRole + 1
 # GenX marks parameters that have hit their limits.  Left unset (None) when the
 # bounds have no width, so a pinned parameter draws no misleading bar.
 VALUE_POSITION_ROLE = Qt.ItemDataRole.UserRole + 3
-# Per-column width policy.  The three numeric columns render DISPLAY_SIGNIFICANT
-# digits of a computed limit and are sized to that, so one column has to absorb the
-# surplus dock width.  That column is the name: it carries the longest text, and now
-# also the lock and the unit, and is the one a user reads to tell rows apart.
-# Letting 先验 stretch as well split the surplus evenly between them, and since most
-# projects configure no priors at all, a blank column then held half the width while
-# the names elided to stubs -- 幂律背景幅值 B₂ and 幂律背景指数 p both rendered as
-# "幂律背..." and became indistinguishable.
-#
-# The name column is Interactive rather than Stretch because Stretch has no floor to
-# give it; ``_apply_name_width`` reproduces the surplus-absorbing behaviour and adds
-# the floor NAME_MIN_WIDTH_FRACTION documents.  The three bounds are Interactive for
-# the mirror-image reason: ``ResizeToContents`` sized them to the widest limit any row
-# happened to hold and would not give a pixel back, so ``_apply_bounds_widths`` sizes
-# them to the same hint and caps it.
 COLUMN_RESIZE_MODES = (
     QHeaderView.ResizeMode.Interactive,
     QHeaderView.ResizeMode.Interactive,
     QHeaderView.ResizeMode.Interactive,
     QHeaderView.ResizeMode.Interactive,
     QHeaderView.ResizeMode.Interactive,
+    QHeaderView.ResizeMode.Interactive,
+    QHeaderView.ResizeMode.Interactive,
 )
-PRIOR_COLUMN = 4
 # Floor under the name column's share of the viewport.  Stretch hands that column
 # whatever the others leave, which is the right rule only while something is left:
 # at the right column's own 340px budget the six sized columns took 269px of a 213px
@@ -190,26 +194,29 @@ class ParameterTable(QTableWidget):
         super().__init__(0, len(HEADERS))
         self.setObjectName("parameterTable")
         self.setAccessibleName("拟合参数")
+        self.setShowGrid(False)
+        self.setHorizontalHeader(SplitParameterHeader(self))
+        self.verticalHeader().setDefaultSectionSize(44)
+        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.setHorizontalHeaderLabels(HEADERS)
-        # The design's grid has no row-number gutter, and at a 340px column those
-        # 35px are a third of what the names get to work with.
         self.verticalHeader().setVisible(False)
-        # ``QTableView`` wraps by default, and the rows stay one line tall: a name
-        # too wide for its column folded onto a second line that the row then cut
-        # in half, while its neighbours in the same column elided cleanly.  One
-        # behaviour for the whole column -- elide, with the full text in the
-        # tooltip, which is what _prior_item already does.
         self.setWordWrap(False)
         header = self.horizontalHeader()
-        # Qt floors every section at 16px by default, which would leave the prior
-        # column occupying space while showing nothing; _apply_prior_width collapses
-        # it to zero when no declaration carries a prior, and this lets zero mean it.
         header.setMinimumSectionSize(0)
         for column, mode in enumerate(COLUMN_RESIZE_MODES):
             header.setSectionResizeMode(column, mode)
-        # The 初值 column carries a value-position bar behind its text; the bounds
-        # columns stay plain.  VALUE_COLUMNS[0] is that initial column.
-        self.setItemDelegateForColumn(VALUE_COLUMNS[0], ValuePositionDelegate(self))
+        self.setItemDelegateForColumn(0, ParameterNameDelegate(self))
+        self.setItemDelegateForColumn(VALUE_COLUMNS[0], MonoNumberDelegate(primary=True, parent=self))
+        self.setItemDelegateForColumn(VALUE_COLUMNS[1], MonoNumberDelegate(primary=False, parent=self))
+        self.setItemDelegateForColumn(VALUE_COLUMNS[2], MonoNumberDelegate(primary=False, parent=self))
+        self.setItemDelegateForColumn(
+            SLIDER_COLUMN, RelativePositionDelegate(VALUE_POSITION_ROLE, self._scrub_row_ratio, self)
+        )
+        self.setItemDelegateForColumn(FIT_COLUMN, FitParticipationDelegate(self._toggle_row_participation, self))
+        self.setItemDelegateForColumn(PRIOR_COLUMN, PriorSummaryDelegate(self))
+        self._filter_mode = "all"
+        self._search_query = ""
         self._definitions: tuple[api.ParameterDefinition, ...] = ()
         self._rows: tuple[tuple[str, api.ParameterDefinition | None], ...] = ()
         # 档位落在 setting 上，声明里没有；表只画不存，所以按名字接一份只读映射。缺名字读作
@@ -288,17 +295,50 @@ class ParameterTable(QTableWidget):
         self._apply_prior_width()
         self._apply_bounds_widths()
         self._apply_name_width()
+        self._apply_visibility_filters()
 
     def _render_rows(self, names: Mapping[str, str]) -> None:
-        # ``row_layout`` emits no captions for a single group, and a row whose
-        # owner is named nowhere above it has to name it itself, so the prefix is
-        # only dropped under a caption that was actually drawn.
         caption: str | None = None
+        owner_colors: dict[str, str] = {}
         for row, (key, definition) in enumerate(self._rows):
             if definition is None:
                 caption = self._render_caption(row, key, names)
+                self.setRowHeight(row, 26)
             else:
-                self._render_row(row, definition, caption=caption)
+                owner, qty = _split_owner_quantity(definition, caption, self._bulk_density(definition))
+                if owner not in owner_colors:
+                    owner_colors[owner] = MATERIAL_COLOR_ROLES[len(owner_colors) % len(MATERIAL_COLOR_ROLES)]
+                self._render_row(
+                    row,
+                    definition,
+                    caption=caption,
+                    owner_label=owner,
+                    owner_color=owner_colors[owner],
+                    qty_label=qty,
+                )
+                self.setRowHeight(row, 44)
+
+    def _scrub_row_ratio(self, row: int, ratio: float) -> None:
+        """Update column 1 initial value directly when dragging the relative-position track."""
+        low_item = self.item(row, VALUE_COLUMNS[1])
+        high_item = self.item(row, VALUE_COLUMNS[2])
+        init_item = self.item(row, VALUE_COLUMNS[0])
+        if low_item is None or high_item is None or init_item is None:
+            return
+        low = self.entered_value(low_item)
+        high = self.entered_value(high_item)
+        if not (isfinite(low) and isfinite(high) and high > low):
+            return
+        val = low + ratio * (high - low)
+        init_item.setText(_number(val))
+
+    def _toggle_row_participation(self, row: int) -> None:
+        """Toggle FREE <-> FIXED participation via column 0's canonical check state."""
+        cell = self.item(row, 0)
+        if cell is None or not (cell.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+            return
+        next_state = Qt.CheckState.Checked if cell.checkState() == Qt.CheckState.Unchecked else Qt.CheckState.Unchecked
+        cell.setCheckState(next_state)
 
     def group_rows(self, key: str) -> tuple[int, ...]:
         """属于 ``key`` 那一组（``component.N``、``backing``、``instrument``）的物理行，标题行在前。"""
@@ -334,57 +374,98 @@ class ParameterTable(QTableWidget):
         available = self.viewport().width()
         if available <= 0:
             return
-        if not any(definition.prior is not None for definition in self._definitions):
+        has_explicit_prior = any(
+            definition.prior is not None and (definition.name != "instrument.scale" or self._filter_mode == "prior")
+            for definition in self._definitions
+        )
+        if not has_explicit_prior:
             self.setColumnWidth(PRIOR_COLUMN, 0)
             return
         cap = int(available * PRIOR_MAX_WIDTH_FRACTION)
         self.setColumnWidth(PRIOR_COLUMN, min(self.sizeHintForColumn(PRIOR_COLUMN), cap))
 
     def _apply_bounds_widths(self) -> None:
-        """Size the three bounds to their digits, capped so none outgrows the name.
-
-        ``ResizeToContents`` gave each of them the widest limit any row happened to
-        hold and never handed a pixel back: at the inspector's own budget that was
-        47/63/69px of a 237px viewport, and the names -- which take whatever is left
-        -- ran on 58.  The column a reader scans to tell 幂律背景幅值 B₂ from
-        幂律背景指数 p was the narrowest thing on the screen.  A bound that overruns
-        its cell still reads in full in the editor it opens into; a name has no
-        editor to fall back on, so the bounds are the ones that give.
-        """
         available = self.viewport().width() - self.columnWidth(PRIOR_COLUMN)
         if available <= 0:
             return
-        hints = [self.sizeHintForColumn(column) for column in VALUE_COLUMNS]
-        # Water-fill: the widest bound gives back a pixel at a time until what is
-        # left for the name is at least as wide as the widest bound still standing.
-        cap = max(hints, default=0)
-        while cap > 0 and available - sum(min(hint, cap) for hint in hints) < cap:
-            cap -= 1
-        for column, hint in zip(VALUE_COLUMNS, hints, strict=True):
-            self.setColumnWidth(column, min(hint, cap))
+        compact_shell = theme.is_compact_shell(self)
+        show_slider = available >= 780 and not compact_shell
+        slider_w = 152 if show_slider else 0
+        fit_w = 96 if show_slider else (68 if available >= 480 else max(40, available // 7))
+        self.setColumnWidth(SLIDER_COLUMN, slider_w)
+        self.setColumnWidth(FIT_COLUMN, fit_w)
+        remaining = max(0, available - slider_w - fit_w)
+        min_name = min(180, max(72, int(available * NAME_MIN_WIDTH_FRACTION)))
+        max_bound = max(44, (remaining - min_name) // len(VALUE_COLUMNS))
+        target_bound = int(remaining * (0.175 if show_slider else 0.195))
+        floor_bound = 74 if available >= 480 else 44
+        bound_w = min(max_bound, max(floor_bound, min(118, target_bound)))
+        for column in VALUE_COLUMNS:
+            self.setColumnWidth(column, bound_w)
 
     def _apply_name_width(self) -> None:
-        """Hand the name column the surplus, reclaiming it from 先验 before starving.
-
-        The name identifies the row and cannot be traded for a bound summary, so a
-        surplus under the floor is topped up out of the prior column, whose overflow
-        stays reachable on its own tooltip.  What the prior column cannot give is
-        taken as read: the other three columns hold editable bounds, and clipping one
-        of those to pad a name would put a value out of reach behind a horizontal
-        scrollbar -- which is the one thing a 340px column has no room to absorb.
-        """
         available = self.viewport().width()
         if available <= 0:
             return
-        bounds = sum(self.columnWidth(column) for column in VALUE_COLUMNS)
-        floor = int(available * NAME_MIN_WIDTH_FRACTION)
-        surplus = available - bounds - self.columnWidth(PRIOR_COLUMN)
-        if surplus < floor:
-            self.setColumnWidth(PRIOR_COLUMN, max(available - bounds - floor, 0))
-            surplus = available - bounds - self.columnWidth(PRIOR_COLUMN)
-        width = max(surplus, 0)
+        others = (
+            sum(self.columnWidth(column) for column in VALUE_COLUMNS)
+            + self.columnWidth(SLIDER_COLUMN)
+            + self.columnWidth(FIT_COLUMN)
+            + self.columnWidth(PRIOR_COLUMN)
+        )
+        floor = min(180, max(72, int(available * NAME_MIN_WIDTH_FRACTION)))
+        surplus = available - others
+        if surplus < floor and self.columnWidth(PRIOR_COLUMN) > 0:
+            shrink = min(self.columnWidth(PRIOR_COLUMN), floor - surplus)
+            self.setColumnWidth(PRIOR_COLUMN, self.columnWidth(PRIOR_COLUMN) - shrink)
+            surplus += shrink
+        width = max(0, surplus)
         if width != self.columnWidth(0):
             self.setColumnWidth(0, width)
+
+    def set_filter_mode(self, mode: str) -> None:
+        """Filter visible parameter rows by freedom/prior category ('all', 'free', 'fixed', 'prior')."""
+        self._filter_mode = mode
+        self._apply_prior_width()
+        self._apply_bounds_widths()
+        self._apply_name_width()
+        self._apply_visibility_filters()
+
+    def filter_names(self, text: str) -> None:
+        """Filter the visible projection while retaining all parameter settings."""
+        self._search_query = text.strip().casefold()
+        self._apply_visibility_filters()
+
+    def _apply_visibility_filters(self) -> None:
+        filtering = bool(self._search_query) or self._filter_mode != "all"
+        has_match = False
+        for row in reversed(range(self.rowCount())):
+            cell = self.item(row, 0)
+            if cell is None:
+                continue
+            if cell.data(GROUP_KEY_ROLE) is not None:
+                self.setRowHidden(row, filtering and not has_match)
+                has_match = False
+                continue
+            match = self._row_matches_filter(row, cell)
+            self.setRowHidden(row, not match)
+            has_match = has_match or match
+
+    def _row_matches_filter(self, row: int, cell: QTableWidgetItem) -> bool:
+        haystack = f"{cell.data(OWNER_LABEL_ROLE) or ''} {cell.text()}".casefold()
+        if self._search_query and self._search_query not in haystack:
+            return False
+        mode = self._filter_mode
+        if mode == "all":
+            return True
+        raw_freedom = str(getattr(cell.data(FREEDOM_STATE_ROLE), "value", cell.data(FREEDOM_STATE_ROLE))).lower()
+        constrained = bool(cell.data(CONSTRAINED_ROLE))
+        if mode == "free":
+            return "free" in raw_freedom and not constrained
+        if mode == "fixed":
+            return "fixed" in raw_freedom or constrained
+        prior_item = self.item(row, PRIOR_COLUMN)
+        return prior_item is not None and bool(prior_item.text())
 
     def clear_parameters(self) -> None:
         self.load((), expert_mode=False)
@@ -488,31 +569,51 @@ class ParameterTable(QTableWidget):
         row: int,
         definition: api.ParameterDefinition,
         caption: str | None = None,
+        *,
+        owner_label: str = "",
+        owner_color: str = "accent",
+        qty_label: str = "",
     ) -> None:
         numbers = self._display_values(definition)
+        freedom = self.freedom_of(definition.name)
+        fraction = _value_position(numbers)
         values = (
             _name_text(definition, caption=caption, bulk_density=self._bulk_density(definition)),
             _number(numbers[0]),
             _number(numbers[1]),
             _number(numbers[2]),
         )
-        # A constraint-driven value is computed from other parameters, so its
-        # numeric columns join the always-read-only name column; an unconstrained
-        # row keeps 1/2/3 editable exactly as before.
         readonly_columns = (0, 1, 2, 3) if definition.constrained else (0,)
         for column, value in enumerate(values):
-            self.setItem(
-                row,
+            item = _parameter_item(
+                definition,
                 column,
-                _parameter_item(
-                    definition,
-                    column,
-                    value,
-                    numbers,
-                    readonly_columns,
-                    self.freedom_of(definition.name),
-                ),
+                value,
+                numbers,
+                readonly_columns,
+                freedom,
             )
+            if column == 0:
+                item.setData(OWNER_LABEL_ROLE, owner_label)
+                item.setData(OWNER_COLOR_ROLE, owner_color)
+                item.setData(QUANTITY_LABEL_ROLE, qty_label or value)
+                item.setData(FREEDOM_STATE_ROLE, freedom.value)
+                item.setData(CONSTRAINED_ROLE, definition.constrained)
+            self.setItem(row, column, item)
+        slider_item = QTableWidgetItem()
+        slider_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        slider_item.setData(VALUE_POSITION_ROLE, fraction)
+        slider_item.setData(FREEDOM_STATE_ROLE, freedom.value)
+        slider_item.setData(CONSTRAINED_ROLE, definition.constrained)
+        self.setItem(row, SLIDER_COLUMN, slider_item)
+
+        fit_item = QTableWidgetItem()
+        fit_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        fit_item.setData(FREEDOM_STATE_ROLE, freedom.value)
+        fit_item.setData(CONSTRAINED_ROLE, definition.constrained)
+        fit_item.setToolTip(CONSTRAINT_DRIVEN_TOOLTIP if definition.constrained else FREEDOM_TOOLTIPS[freedom])
+        self.setItem(row, FIT_COLUMN, fit_item)
+
         self.setItem(row, PRIOR_COLUMN, _prior_item(definition))
 
     def _display_values(
@@ -604,6 +705,32 @@ def _apply_lock(
     item.setToolTip(f"{tooltip}\n{FREEDOM_TOOLTIPS[freedom]}")
     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsUserTristate)
     item.setCheckState(FREEDOM_CHECK_STATES[freedom])
+
+
+def _split_owner_quantity(
+    definition: api.ParameterDefinition,
+    caption: str | None,
+    bulk_density: float | None,
+) -> tuple[str, str]:
+    """Split a parameter into concise (layer/owner, physical quantity with unit) columns."""
+    raw = parameter_row_name(definition.display_name, caption, bulk_density)
+    unit = parameter_display_unit(definition, bulk_density)
+    owner = caption or ""
+    qty = raw
+    if " " in raw:
+        head, tail = raw.split(" ", 1)
+        if head and head not in ("厚度", "粗糙度", "密度", "标度", "本底", "背景", "分辨率"):
+            owner = head
+            qty = tail
+    if not owner:
+        if definition.name.startswith("backing."):
+            owner = "基底"
+        elif definition.name.startswith("instrument."):
+            owner = "仪器"
+        else:
+            owner = "样品"
+    qty = qty.replace("入射侧粗糙度", "粗糙度").replace("（", " (").replace("）", ")")
+    return owner, (f"{qty} ({unit})" if unit else qty)
 
 
 def _name_text(

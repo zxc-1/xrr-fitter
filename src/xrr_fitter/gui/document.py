@@ -316,8 +316,17 @@ class ProjectDocument(QObject):
         self.document_replaced.emit()
 
     def open(self, path: str | Path) -> None:
-        target = Path(path)
-        project = _with_active_dataset(api.load_project(target))
+        self._load_path(Path(path), as_example=False)
+
+    def load_example(self, path: str | Path) -> None:
+        """Use the source project as an untitled template, never as the save target."""
+        if self.is_dirty:
+            raise RuntimeError("unsaved project changes require explicit discard")
+        self._load_path(Path(path), as_example=True)
+
+    def _load_path(self, path: Path, *, as_example: bool) -> None:
+        project = _with_active_dataset(api.load_project(path))
+        target = None if as_example else path
         validation = api.inspect_sources(project)
         self._precommit_project(project)
         self._project = project

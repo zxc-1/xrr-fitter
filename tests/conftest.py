@@ -102,6 +102,32 @@ class ProgressLog:
 
 
 def pytest_configure(config):
+    platform = os.environ.get("QT_QPA_PLATFORM", "")
+    if platform.startswith("offscreen") and "configfile=" not in platform:
+        import json
+        import tempfile
+
+        cfg_path = Path(tempfile.gettempdir()) / "xrr-pytest-offscreen.json"
+        if not cfg_path.is_file():
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "screens": [
+                            {
+                                "name": "headless",
+                                "x": 0,
+                                "y": 0,
+                                "width": 2560,
+                                "height": 1600,
+                                "logicalDpi": 96,
+                                "dpr": 1,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+        os.environ["QT_QPA_PLATFORM"] = f"offscreen:configfile={cfg_path}"
     # 配置阶段 stderr 还没被逐用例捕获；复制一份，栈才会落到终端，而不是落进某条用例的捕获里。
     config.stash[STALL_STREAM] = os.fdopen(os.dup(sys.stderr.fileno()), "w")
     config.stash[PROGRESS_LOG] = ProgressLog(STALL_SECONDS, SLOW_SECONDS, echo=config.stash[STALL_STREAM].fileno())
@@ -170,6 +196,7 @@ def _appearance_snapshot():
 
     from xrr_fitter.gui import theme
 
+    theme.ensure_bundled_fonts()
     return application.styleSheet(), QPalette(application.palette()), theme.LIGHT_PALETTE
 
 
@@ -177,10 +204,11 @@ def _restore_appearance(snapshot) -> None:
     application = _running_application()
     if application is None:
         return
-    from PySide6.QtCore import QSettings
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
 
     from xrr_fitter.gui import theme
 
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     sheet, palette, light = ("", None, None) if snapshot is None else snapshot
     if application.styleSheet() != sheet:
         application.setStyleSheet(sheet)

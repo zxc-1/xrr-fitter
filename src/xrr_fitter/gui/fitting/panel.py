@@ -23,8 +23,10 @@ from xrr_fitter.gui.fitting.controller import FitController
 from xrr_fitter.gui.fitting.metrics import LiveMetricsView
 from xrr_fitter.gui.fitting.outcome import fit_result_feedback
 from xrr_fitter.gui.fitting.progress import ProgressView
+from xrr_fitter.gui.fitting.studio_timeline import StudioStageTimeline
 from xrr_fitter.gui.noise import NOISE_MODE_LABELS, NOISE_MODE_REQUIREMENTS
 from xrr_fitter.gui.project import dialogs
+from xrr_fitter.gui.studio_icons import studio_icon
 from xrr_fitter.gui.wrapping import command_bar
 
 # 暂停键的两种面孔。按下之后必须改口，否则读者只能靠曲线动不动来猜它是否生效。
@@ -54,10 +56,12 @@ class FitPanel(QWidget):
         document: ProjectDocument,
         *,
         clock: object = time.monotonic,
+        studio_mode: bool = False,
     ) -> None:
         super().__init__()
         self.document = document
         self.setObjectName("fitPanel")
+        self._studio_mode = studio_mode
         self._clock = clock
         self._preview_last_emit: float | None = None
         # 限流窗口里到达的最新一帧，窗口一过由这只单发计时器画出来。
@@ -76,7 +80,11 @@ class FitPanel(QWidget):
         self._force_requested = False
         self._skip_available = False
         self.controller = FitController(self)
-        self.progress_view = ProgressView(self)
+        self.progress_view = ProgressView(self, studio_mode=studio_mode)
+        self.stage_timeline = StudioStageTimeline(on_stop_clicked=self._on_timeline_stop)
+        self.progress_view.timeline_changed.connect(
+            lambda stage, done_map, paused: self.stage_timeline.sync_stages(stage, done_map, paused=paused)
+        )
         # 检视器把它摆在自己那一段里（``inspectorLiveMetrics``），但喂它的是本面板的
         # 那条进度信号，所以由本面板构造与持有：接线在构造期一次连好，视图搬到哪一列
         # 都不影响。
@@ -87,12 +95,36 @@ class FitPanel(QWidget):
             "尚未检查自动拟合条件",
         )
         self._build_controls()
+        if self.progress_view.studio_hero is not None:
+            self.progress_view.studio_hero.skip_button.clicked.connect(self.skip_button.click)
         self._connect_controller()
         document.project_changed.connect(self._refresh_readiness)
         document.project_changed.connect(self._follow_active_dataset)
         document.source_validation_changed.connect(self._refresh_readiness)
         self._refresh_readiness()
         self._follow_active_dataset()
+
+    def _on_timeline_stop(self) -> None:
+        """Stop gracefully on first click, or escalate to force-stop if already stopping."""
+        if self.can_force_stop():
+            self.request_force_stop()
+        else:
+            self.request_cancel()
+
+    def _sync_studio_context(self) -> None:
+        """Update Studio timeline settings and dataset point summary from live project data."""
+        project = self.document.project
+        self.stage_timeline.sync_project_context(project.batch_mode, project.fit_config.noise_model)
+        if not project.datasets:
+            self.progress_view.set_dataset_meta("")
+            return
+        if project.batch_mode == "joint":
+            total_pts = sum(len(ds.fit_mask) for ds in project.datasets)
+            self.progress_view.set_dataset_meta(f"联合拟合  ·  {len(project.datasets)} 组 ({total_pts:,} 点)")
+            return
+        active_id = self.document.active_dataset_id
+        dataset = next((ds for ds in project.datasets if ds.dataset_id == active_id), project.datasets[0])
+        self.progress_view.set_dataset_meta(f"{dataset.dataset_id}  ·  {len(dataset.fit_mask):,} 点")
 
     def _build_controls(self) -> None:
         self._build_noise_controls()
@@ -237,6 +269,7 @@ class FitPanel(QWidget):
 
     def _follow_active_dataset(self, *_args) -> None:
         """The card tells the run of the dataset selected in the left rail, if it is in the run."""
+        self._sync_studio_context()
         if self.progress_view.follow_dataset(self.document.active_dataset_id):
             self.live_metrics.show_frame(self.progress_view.focused_frame())
 
@@ -322,12 +355,13 @@ class FitPanel(QWidget):
 
     def _refresh_pause_label(self) -> None:
         """Keep the visible action, screen-reader name and help in agreement."""
-        text, name, help_text = (
-            (RESUME_TEXT, "继续拟合", "解除暂停请求，让已到达安全点的计算继续；保留已完成阶段与当前最优")
+        text, name, help_text, icon_key = (
+            (RESUME_TEXT, "继续拟合", "解除暂停请求，让已到达安全点的计算继续；保留已完成阶段与当前最优", "play")
             if self._paused
-            else (PAUSE_TEXT, "暂停拟合", "请求在下一个安全检查点停住，保留已完成阶段与当前最优")
+            else (PAUSE_TEXT, "暂停拟合", "请求在下一个安全检查点停住，保留已完成阶段与当前最优", "pause")
         )
         self.pause_button.setText(text)
+        self.pause_button.setIcon(studio_icon(icon_key, role="body", size=14))
         self.pause_button.setAccessibleName(name)
         self.pause_button.setToolTip(help_text)
 
@@ -536,6 +570,7 @@ class FitPanel(QWidget):
             readiness = self._readiness if self.document.project.ui_state.expert_mode else self._automatic_readiness
             self._show_readiness(readiness)
         self._sync_noise_selector()
+        self._sync_studio_context()
         self._sync_mode_visibility()
         self._refresh_controls()
 
@@ -556,23 +591,38 @@ class FitPanel(QWidget):
         self.start_button.setVisible((expert or routed_by_table) and not active)
         self.automatic_button.setVisible((expert or not routed_by_table) and not active)
 
+    def _set_run_commands_visible(self, active: bool) -> None:
+        for control in (self.cancel_button, self.pause_button, self.skip_button, self.stop_help):
+            control.setVisible(active)
+
     def _refresh_controls(self, running: bool | None = None) -> None:
         active = self.is_running if running is None else running
         if not active:
             self._cancel_requested = False
             self._force_requested = False
         self._sync_mode_visibility(active)
+        self._set_run_commands_visible(active)
         self.force_button.setVisible(active and self._cancel_requested)
         self.start_button.setEnabled(self._readiness.ready and not active)
         self.automatic_button.setEnabled(self._automatic_readiness.ready and not active)
         can_request = active and not self._cancel_requested
         self.cancel_button.setEnabled(can_request)
         self.pause_button.setEnabled(can_request)
-        self.skip_button.setEnabled(can_request and self._skip_available and not self._paused)
+        skip_ok = can_request and self._skip_available and not self._paused
+        self.skip_button.setEnabled(skip_ok)
+        self._sync_studio_buttons(active, can_request, skip_ok)
         self.force_button.setEnabled(active and not self._force_requested)
         self.noise_selector.setEnabled(not active)
         self._refresh_start_label()
         self.stop_state_changed.emit()
+
+    def _sync_studio_buttons(self, active: bool, can_request: bool, skip_ok: bool) -> None:
+        """Mirror skip and stop button enablement onto the Studio progress surfaces."""
+        if self.progress_view.studio_hero is not None:
+            self.progress_view.studio_hero.skip_button.setEnabled(skip_ok)
+        can_force = active and self._cancel_requested and not self._force_requested
+        self.stage_timeline.stop_button.setText("  强制停止" if can_force else "  停止并保留进度")
+        self.stage_timeline.stop_button.setEnabled(can_request or can_force)
 
     def _refresh_start_label(self) -> None:
         """Relabel the start action when a resume from checkpoint is pending."""

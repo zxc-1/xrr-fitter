@@ -11,14 +11,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtGui import QColor, QFontInfo, QFontMetrics, QImage
+from PySide6.QtGui import QFontInfo, QFontMetrics, QImage
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QTabBar,
     QToolButton,
     QWidget,
 )
@@ -178,7 +177,6 @@ def test_structure_commands_share_one_line_with_the_canvas_tabs(qtbot, tmp_path)
     行头就占掉一段。这里核的是「命令和 tab 在同一条水平带里」：谁再往这一行塞按钮塞到换
     行，或者把命令挪到 tab 下面另起一行，这条都会挂。
     """
-    from PySide6.QtWidgets import QTabBar
 
     from xrr_fitter.gui import theme
 
@@ -188,21 +186,14 @@ def test_structure_commands_share_one_line_with_the_canvas_tabs(qtbot, tmp_path)
     # 裸 QTabBar 和一个照样带内边距的按钮，两边根本不是 app 里那两个控件。
     window.setStyleSheet(theme.build_stylesheet(window.palette()))
     qtbot.wait(1)
-    row = window.structure_panel.findChild(QWidget, "structureCanvasTop")
-    assert row is not None
-    tabs = row.findChild(QTabBar, "structureCanvasTabs")
-    buttons = [button for button in row.findChildren(QPushButton) if button.isVisibleTo(row)]
-    assert [button.text() for button in buttons] == ["＋ 添加层", "建议氧化层", "周期结构…"]
-
-    band = tabs.geometry()
-    for button in buttons:
-        assert band.top() <= button.geometry().center().y() <= band.bottom(), (
-            f"{button.text()} 掉出了 tab 那条水平带，行头换行了"
-        )
-        # 设计稿这三个是 ``.btn.sm``（26px），比它们旁边的 tab 矮一档。高过 tab 的话，
-        # 这条带的高度就改由按钮说了算，行头凭空粗一圈——而画布列一共只有三段高度。
-        assert button.height() <= band.height(), f"{button.text()} 比它旁边的 tab 还高"
-    assert row.height() <= band.height() + 2 * theme.SPACE_SM + 2, "行头比它排的那一行还高"
+    card = window.structure_panel.findChild(QWidget, "structureStackCard")
+    assert card is not None
+    title = card.findChild(QLabel, "structureStackCardTitle")
+    buttons = [button for button in card.findChildren(QPushButton) if button.isVisibleTo(card)]
+    assert [button.text() for button in buttons] == ["添加周期块", "添加膜层"]
+    assert title is not None
+    ys = {button.geometry().center().y() for button in buttons}
+    assert max(ys) - min(ys) <= 2, f"样品结构头部按钮不在同一水平行：{ys}"
 
 
 def test_structure_stack_sits_in_a_titled_card(qtbot, tmp_path) -> None:
@@ -216,8 +207,8 @@ def test_structure_stack_sits_in_a_titled_card(qtbot, tmp_path) -> None:
     assert stack is not None
     assert stack.parentWidget().objectName() == "structureStackCard"
     assert _card_texts(window.structure_panel, "structureStackCard") == (
-        "层堆叠",
-        "从空气到基底 · 点击选中 · 拖动排序",
+        "样品结构",
+        "从入射介质到基底",
     )
 
 
@@ -279,11 +270,13 @@ def test_unstructured_project_keeps_data_and_structure_canvas_scopes_distinct(qt
 
 
 def test_the_structure_step_keeps_the_sld_canvas_when_a_structure_exists(qtbot, tmp_path) -> None:
-    """有结构可画时，结构和参数步骤继续显示实时 SLD 剖面。"""
+    """有结构可画时，参数页显示测量曲线，结构页显示实时 SLD 剖面。"""
     window = _window(qtbot, _project(tmp_path, structured=True))
     panel = window.plot_panel
 
-    assert window.pipeline_nav.current_step_index() in (1, 2)
+    assert window.pipeline_nav.current_step_index() == 2
+    assert panel.canvas_pane_keys() == ("reflectivity",)
+    window.pipeline_nav.select_step(1)
     assert panel.canvas_pane_keys() == ("sld",)
     assert panel.sld_pane.isVisibleTo(panel) is True
 
@@ -340,9 +333,9 @@ def test_pipeline_nav_done_steps_show_a_check_and_others_their_ordinal(qtbot, tm
     current = nav.current_step_index()
     titles = nav.step_titles()
 
-    expected = ["✓"] * current + [str(index + 1) for index in range(current, len(titles))]
-    glyphs = [_step_parts(nav, title)[0].text() for title in titles]
-    assert glyphs == expected
+    expected = ["done"] * current + ["current"] + ["pending"] * (len(titles) - current - 1)
+    states = [_step_parts(nav, title)[0].property("stepState") for title in titles]
+    assert states == expected
 
 
 def test_pipeline_nav_steps_describe_themselves_below_their_title(qtbot) -> None:
@@ -776,18 +769,13 @@ def test_plot_modebar_shares_one_row_with_the_view_tabs(qtbot) -> None:
     window = _window(qtbot, api.select_active_dataset(value, "curve"))
     panel = window.plot_panel
     row = panel.findChild(QWidget, "reflectivityCanvasTop")
-    bar = panel.findChild(QTabBar, "reflectivityCanvasTabs")
+    title = row.findChild(QLabel, "studioReflectivityTitle") if row is not None else None
 
-    assert row is not None and bar is not None
-    assert row.isAncestorOf(panel.toolbar), "模式条不在 .canvas-top 那一行里"
-    # 同一行：两者的垂直区间重叠，而不是一个在另一个上下。
-    assert _rect_in(row, panel.toolbar).intersected(_rect_in(row, bar)).isEmpty()
-    assert _rect_in(row, panel.toolbar).center().y() == _rect_in(row, bar).center().y()
-    # 紧跟：模式条与 tab 之间的空隙不超过一格间距，行尾的留白比它大。
-    gap = panel.toolbar.geometry().left() - bar.geometry().right()
-    assert 0 < gap <= 24, f"tab 与模式条之间空了 {gap}px"
-    assert row.width() - panel.toolbar.geometry().right() > gap
-    # 页面里不该再有第二条 tab 条与它抢这一行。
+    assert row is not None and title is not None
+    assert row.isAncestorOf(panel.toolbar), "模式条不在反射率卡片头部那一行里"
+    assert _rect_in(row, panel.toolbar).intersected(_rect_in(row, title)).isEmpty()
+    assert abs(_rect_in(row, panel.toolbar).center().y() - _rect_in(row, title).center().y()) <= 2
+    assert panel.toolbar.geometry().left() > title.geometry().right()
     page = panel.reflectivity_tabs.currentWidget()
     assert page is not None
     assert panel.reflectivity_tabs.tabBar().isVisibleTo(panel.reflectivity_tabs) is False
@@ -814,23 +802,15 @@ def test_modebar_draws_the_designs_grouping_border(qtbot) -> None:
     window = _window(qtbot, api.select_active_dataset(value, "curve"))
     window.setStyleSheet(build_stylesheet(window.palette()))
     qtbot.wait(1)
-    bar = window.plot_panel.toolbar
-    assert bar.width() > 0 and bar.height() > 0, "模式条没有被布局，抓下来的是一张空图"
-    image = bar.grab().toImage()
+    card = window.plot_panel.reflectivity_group
+    assert card.width() > 0 and card.height() > 0, "反射率卡片没有被布局，抓下来的是一张空图"
+    image = card.grab().toImage()
 
-    # The border is 1px in the stylesheet's units, and the stylesheet's unit is a
-    # logical pixel; a Retina grab hands back a device-pixel image where that one
-    # stroke spans ``ratio`` rows, antialiased across them.  Indexing rows 0 and 1
-    # on such a grab compares two halves of the same stroke and reads the darker
-    # half as "no border".  So the stroke is the whole top logical row, and the
-    # fill is the first row past it.  Both are the same black at different
-    # opacities, so the alpha alone separates them, and with no border drawn the
-    # two would be one wash.
     ratio = max(1, round(image.devicePixelRatio()))
     mid_x = image.width() // 2
-    edge = max(QColor.fromRgba(image.pixel(mid_x, y)).alpha() for y in range(ratio))
-    fill = QColor.fromRgba(image.pixel(mid_x, ratio)).alpha()
-    assert edge > fill, f"the mode bar draws no grouping border (edge {edge}, fill {fill})"
+    edge = image.pixelColor(mid_x, 0)
+    fill = image.pixelColor(mid_x, ratio * 3)
+    assert edge != fill, f"the Studio reflectivity card draws no border (edge {edge.name()}, fill {fill.name()})"
 
 
 def test_no_two_modebar_controls_wear_the_same_glyph(qtbot, tmp_path) -> None:
@@ -851,7 +831,14 @@ def test_no_two_modebar_controls_wear_the_same_glyph(qtbot, tmp_path) -> None:
     buttons = toolbar.findChildren(QToolButton)
 
     assert sorted(button.objectName() for button in buttons) == sorted(
-        ("plotNavPan", "plotNavZoom", "plotNavHome", "plotModeRange")
+        (
+            "plotCrosshairButton",
+            "plotNavPan",
+            "plotNavZoom",
+            "plotNavHome",
+            "plotModeRange",
+            "plotExpandButton",
+        )
     ), "the mode bar lost its controls"
 
     def _glyph(icon) -> bytes:

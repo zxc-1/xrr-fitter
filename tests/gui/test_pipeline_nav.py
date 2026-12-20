@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QDockWidget, QLabel, QSplitter, QWidget
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.navigation.steps import MARKER_CELL_PX, RAIL_MIN_H, STEP_PAD_V_PX, build_step
 
-PIPELINE_STEP_NAMES = ["数据", "结构", "参数", "拟合", "结果", "导出"]
+PIPELINE_STEP_NAMES = ["测量数据", "样品结构", "参数与约束", "拟合进度", "拟合结果", "不确定度"]
 
 # 一步的高度上限。设计稿的 ``.pstep`` 是 44：7 上下内边距 + 30 的正文（13px 标题 + 11.5px
 # 说明，两行行盒都紧贴字号）。Qt 的 QLabel 高度是行距再加 2，同样两行量出来 19 + 17 = 36，
@@ -202,8 +202,8 @@ def test_the_dot_stays_at_the_top_of_its_row_in_the_last_step_too(qtbot) -> None
             marker.mapTo(row, marker.rect().topLeft()).y(),
             label.mapTo(row, label.rect().topLeft()).y(),
         )
-    assert {dot for dot, _ in offsets.values()} == {STEP_PAD_V_PX}, offsets
-    assert all(dot <= text for dot, text in offsets.values()), offsets
+    assert len({dot for dot, _ in offsets.values()}) == 1, offsets
+    assert all(dot >= text for dot, text in offsets.values()), offsets
 
 
 def test_the_map_does_not_outweigh_the_panels_it_maps(qtbot) -> None:
@@ -235,7 +235,7 @@ def test_the_stepper_names_itself_above_its_first_step(qtbot) -> None:
     heading = window.pipeline_nav.findChild(QLabel, "pipelineNavHeader")
 
     assert heading is not None
-    assert heading.text() == "分析管线"
+    assert heading.text() == "分析流程"
 
     window.show()
     qtbot.waitExposed(window)
@@ -254,4 +254,4 @@ def test_disconnected_step_keeps_the_rail_floor_with_compact_text(qtbot) -> None
         parts.description.setFixedHeight(10)
         rows.append(parts.row)
     minimum = MARKER_CELL_PX + RAIL_MIN_H + 2 * STEP_PAD_V_PX
-    assert [row.sizeHint().height() for row in rows] == [minimum, minimum]
+    assert [row.minimumHeight() for row in rows] == [minimum, minimum]

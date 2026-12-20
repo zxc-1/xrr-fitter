@@ -64,6 +64,8 @@ def test_parameter_table_shows_required_fields(qtbot, tmp_path) -> None:
         "初值",
         "下限",
         "上限",
+        "相对位置",
+        "参与拟合",
         "先验",
     ]
     assert "component.0.thickness_a" in panel.row_names
@@ -765,13 +767,17 @@ def test_initial_column_wears_a_value_position_delegate(qtbot) -> None:
     own bounds, and a bar drawn behind a bound column would have no bounds of its
     own to sit between.
     """
-    from xrr_fitter.gui.parameters.table import ValuePositionDelegate
+    from xrr_fitter.gui.parameters.delegates import (
+        FitParticipationDelegate,
+        MonoNumberDelegate,
+        RelativePositionDelegate,
+    )
 
     table = _table(qtbot, _definition("component.0.thickness_a"))
 
-    assert isinstance(table.itemDelegateForColumn(1), ValuePositionDelegate)
-    assert not isinstance(table.itemDelegateForColumn(2), ValuePositionDelegate)
-    assert not isinstance(table.itemDelegateForColumn(3), ValuePositionDelegate)
+    assert isinstance(table.itemDelegateForColumn(1), MonoNumberDelegate)
+    assert isinstance(table.itemDelegateForColumn(4), RelativePositionDelegate)
+    assert isinstance(table.itemDelegateForColumn(5), FitParticipationDelegate)
 
 
 def test_value_position_bar_places_the_value_between_its_bounds(qtbot) -> None:

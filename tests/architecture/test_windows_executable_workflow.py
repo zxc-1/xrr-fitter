@@ -39,6 +39,7 @@ def test_windows_spec_collects_orsopy_schema_files() -> None:
     spec_text = (ROOT / "packaging" / "windows" / "xrr-fitter.spec").read_text(encoding="utf-8")
 
     assert 'collect_data_files("orsopy", subdir="fileio/schema")' in spec_text
+    assert 'collect_data_files("xrr_fitter", subdir="gui/fonts")' in spec_text
     assert 'excludes=["orsopy.slddb"]' in spec_text
 
 
