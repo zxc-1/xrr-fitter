@@ -41,6 +41,7 @@ from xrr_fitter.model.analysis import (
     SldUncertaintyBands,
     UncertaintyReport,
 )
+from xrr_fitter.model.fit_intent import FitExecution
 from xrr_fitter.model.fitting import FitCheckpoint
 
 
@@ -348,6 +349,41 @@ def _uncertainty_from_dict(value: object) -> UncertaintyReport | None:
     )
 
 
+def execution_to_dict(value: FitExecution) -> dict[str, object]:
+    payload = {
+        "version": 1,
+        "strategy": value.strategy,
+        "batch_fit_mode": value.batch_fit_mode,
+        "automatic": value.automatic,
+        "executed_stages": list(value.executed_stages),
+        "declared_sources": dict(value.declared_sources),
+    }
+    if value.history_id is not None:
+        payload.update(history_id=value.history_id, history_initials=dict(value.history_initials))
+    return payload
+
+
+def _execution_from_dict(raw) -> FitExecution:
+    required = {"version", "strategy", "batch_fit_mode", "automatic", "executed_stages", "declared_sources"}
+    item = _mapping(raw, required, "fit execution", {"history_id", "history_initials"})
+    if type(item["version"]) is not int or item["version"] != 1:
+        raise ProjectSchemaError("unsupported fit execution version")
+    sources, initials = item["declared_sources"], item.get("history_initials", {})
+    if not isinstance(sources, dict) or not isinstance(initials, dict):
+        raise ProjectSchemaError("execution parameter mappings must be JSON objects")
+    if ("history_id" in item) != bool(initials) or ("history_initials" in item) != bool(initials):
+        raise ProjectSchemaError("execution history is incomplete")
+    return FitExecution(
+        item["strategy"],
+        item["batch_fit_mode"],
+        item["automatic"],
+        tuple(_sequence(item["executed_stages"], "executed stages")),
+        tuple(sources.items()),
+        item.get("history_id"),
+        tuple(initials.items()),
+    )
+
+
 def fit_result_to_dict(value: FitResult | None) -> dict[str, object] | None:
     """Encode one complete final fit graph using R22 field names."""
     if value is None:
@@ -367,6 +403,7 @@ def fit_result_to_dict(value: FitResult | None) -> dict[str, object] | None:
         "region_weights": _real_array_to_list(value.region_weights),
         "uncertainty": _uncertainty_to_dict(value.uncertainty),
         "classification_evidence": list(value.classification_evidence),
+        **({"execution": execution_to_dict(value.execution)} if value.execution is not None else {}),
         **({"skipped_stages": list(value.skipped_stages)} if value.skipped_stages else {}),
     }
 
@@ -394,7 +431,7 @@ def fit_result_from_dict(value: object) -> FitResult | None:
         "region_weights",
         "uncertainty",
     }
-    payload = _mapping(value, required, "fit result", {"classification_evidence", "skipped_stages"})
+    payload = _mapping(value, required, "fit result", {"classification_evidence", "skipped_stages", "execution"})
     candidates = tuple(_candidate_from_dict(item) for item in _sequence(payload["candidates"], "fit candidates"))
     return FitResult(
         parameter_definitions=tuple(
@@ -414,6 +451,7 @@ def fit_result_from_dict(value: object) -> FitResult | None:
         region_weights=_real_array_from_list(payload["region_weights"]),
         uncertainty=_uncertainty_from_dict(payload["uncertainty"]),
         classification_evidence=_classification_evidence(payload),
+        execution=_execution_from_dict(payload["execution"]) if "execution" in payload else None,
         skipped_stages=tuple(_sequence(payload.get("skipped_stages", []), "skipped stages")),
     )
 

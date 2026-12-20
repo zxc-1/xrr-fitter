@@ -168,12 +168,15 @@ class ParameterSetting:
     lower: float
     upper: float
     freedom: ParameterFreedom = ParameterFreedom.FREE
+    initial_source: str | None = None
 
     def __post_init__(self) -> None:
         _name(self.name, "parameter name")
         _bounds(self.name, self.initial, self.lower, self.upper)
         if not isinstance(self.freedom, ParameterFreedom):
             raise TypeError("freedom must be ParameterFreedom")
+        if self.initial_source not in (None, "user", "default", "result"):
+            raise ValueError("initial_source must be user, default or result")
 
     @property
     def locked(self) -> bool:

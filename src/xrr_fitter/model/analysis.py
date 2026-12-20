@@ -58,6 +58,7 @@ import numpy as np
 
 from xrr_fitter.model.bootstrap import MIN_BOOTSTRAP_SUCCESS as MIN_BOOTSTRAP_SUCCESS
 from xrr_fitter.model.bootstrap import BootstrapResult as BootstrapResult
+from xrr_fitter.model.fit_intent import FitExecution
 from xrr_fitter.model.fitting import (
     FitCandidate,
     FitSearchResult,
@@ -364,6 +365,7 @@ class FitResult:
     uncertainty: UncertaintyReport | None
     classification_evidence: tuple[str, ...] = ()
     skipped_stages: tuple[str, ...] = ()
+    execution: FitExecution | None = None
 
     def __post_init__(self) -> None:
         # Reconstruct the fitting-only value so the flat public schema shares
@@ -379,6 +381,8 @@ class FitResult:
             region_weights=self.region_weights,
             skipped_stages=self.skipped_stages,
         )
+        if self.execution is not None and not isinstance(self.execution, FitExecution):
+            raise TypeError("execution must be FitExecution or None")
         if not isinstance(self.confidence, ConfidenceClass):
             raise TypeError("confidence must be ConfidenceClass")
         if self.uncertainty is not None and not isinstance(self.uncertainty, UncertaintyReport):

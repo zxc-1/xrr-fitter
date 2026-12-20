@@ -1,0 +1,89 @@
+"""Optional saved choices; absence retains the legacy entry-point semantics."""
+
+from dataclasses import dataclass
+from math import isfinite
+from re import fullmatch
+
+STRATEGIES = ("local", "smart", "global")
+BATCH_FIT_MODES = ("independent", "auto-joint", "custom-joint")
+SEARCH_STAGES = ("local", "multistart", "A", "B", "C", "D", "E")
+FIT_INTENTS = {
+    "manual_strategy": STRATEGIES,
+    "automatic_strategy": STRATEGIES,
+    "batch_fit_mode": BATCH_FIT_MODES,
+    "strategy_defaults": ("v1",),
+}
+
+
+def effective_strategy(config, automatic: bool) -> str:
+    choice = config.automatic_strategy if automatic else config.manual_strategy
+    if choice is not None:
+        return choice
+    if config.strategy_defaults == "v1":
+        return "smart" if automatic else "local"
+    return "global"
+
+
+def validate_fit_intents(config: object) -> None:
+    for key, choices in FIT_INTENTS.items():
+        value = getattr(config, key)
+        if value is not None and (not isinstance(value, str) or value not in choices):
+            raise ValueError(f"{key} must be one of {choices}")
+
+
+def _check_record(history_id, initials):
+    if bool(initials) != (history_id is not None):
+        raise ValueError("history id and initial values must appear together")
+    if history_id is not None and not fullmatch(r"[0-9a-f]{32}", history_id):
+        raise ValueError("invalid anonymous history id")
+
+
+def _check_inputs(sources, initials):
+    if not set(dict(sources).values()) <= {"default", "user", "result"}:
+        raise ValueError("invalid execution initial source")
+    declarations = dict(sources)
+    for name, value in initials:
+        if declarations.get(name) != "default" or not _finite_number(value):
+            raise ValueError("history requires finite default initial values")
+
+
+def _finite_number(value):
+    return type(value) in (int, float) and isfinite(value)
+
+
+def _pairs(items):
+    pairs = tuple((name, value) for name, value in items)
+    if any(not isinstance(name, str) or not name for name, _ in pairs) or len(dict(pairs)) != len(pairs):
+        raise ValueError("execution parameters require distinct names")
+    return pairs
+
+
+def _stages(items):
+    stages = tuple(items)
+    if not set(stages).issubset(SEARCH_STAGES):
+        raise ValueError("invalid executed search stage")
+    return stages
+
+
+@dataclass(frozen=True, slots=True)
+class FitExecution:
+    """Run-owned facts, independent of later project settings or history changes."""
+
+    strategy: str
+    batch_fit_mode: str
+    automatic: bool
+    executed_stages: tuple[str, ...]
+    declared_sources: tuple[tuple[str, str], ...]
+    history_id: str | None = None
+    history_initials: tuple[tuple[str, float], ...] = ()
+
+    def __post_init__(self):
+        if self.strategy not in STRATEGIES or not isinstance(self.automatic, bool):
+            raise ValueError("invalid execution strategy or entry point")
+        if self.batch_fit_mode not in (*BATCH_FIT_MODES, "legacy-auto", "legacy-joint"):
+            raise ValueError("invalid execution batch mode")
+        object.__setattr__(self, "executed_stages", _stages(self.executed_stages))
+        object.__setattr__(self, "declared_sources", _pairs(self.declared_sources))
+        object.__setattr__(self, "history_initials", _pairs(self.history_initials))
+        _check_record(self.history_id, self.history_initials)
+        _check_inputs(self.declared_sources, self.history_initials)

@@ -57,6 +57,7 @@ from math import isfinite
 import numpy as np
 
 from xrr_fitter.model.data import PreparedData, ResidualMetadata, validate_noise_model
+from xrr_fitter.model.fit_intent import effective_strategy, validate_fit_intents
 from xrr_fitter.model.instrument import InstrumentSpec, PhysicsDiagnostic
 from xrr_fitter.model.parameters import (
     ConstraintRule,
@@ -205,6 +206,7 @@ def _diagnostic_version(value: str) -> None:
 
 
 def _validate_fit_config_types(config: FitConfig) -> None:
+    validate_fit_intents(config)
     if not isinstance(config.scale_prior_enabled, bool):
         raise TypeError("scale_prior_enabled must be bool")
     if not isinstance(config.skip_profiles, bool):
@@ -237,6 +239,13 @@ class FitConfig:
     profile_steps: int = 41
     diagnostic_version: str = "poisson-refit-null-v4"
     skip_profiles: bool = False
+    manual_strategy: str | None = None
+    automatic_strategy: str | None = None
+    batch_fit_mode: str | None = None
+    strategy_defaults: str | None = None
+
+    def effective_strategy(self, automatic: bool) -> str:
+        return effective_strategy(self, automatic)
 
     def __post_init__(self) -> None:
         validate_noise_model(self.noise_model)
@@ -623,13 +632,14 @@ def candidate_selection_objective(candidate: FitCandidate) -> float:
     return candidate.objective if ranking is None else ranking
 
 
+def final_summary(summaries: tuple[FitStageSummary, ...]) -> FitStageSummary | None:
+    """Only a completed full-grid search can own a final ensemble."""
+    return next((s for s in reversed(summaries) if s.stage in {"E", "stage-e", "local", "multistart"}), None)
+
+
 def _final_candidate_ids(summaries: tuple[FitStageSummary, ...]) -> frozenset[str] | None:
-    # Earlier candidates remain diagnostic evidence, but the last Stage E scope
-    # is the only scope allowed to select the published winner.
-    for summary in reversed(summaries):
-        if summary.stage in {"E", "stage-e"}:
-            return frozenset(summary.candidate_ids) if summary.candidate_ids else None
-    return None
+    final = final_summary(summaries)
+    return frozenset(final.candidate_ids) if final and final.candidate_ids else None
 
 
 def _selectable_indices(

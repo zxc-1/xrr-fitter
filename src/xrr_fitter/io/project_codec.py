@@ -140,7 +140,7 @@ def _oxide_from_dict(value: object) -> OxideDecision:
 
 
 SETTING_REQUIRED_FIELDS = frozenset({"name", "initial", "lower", "upper"})
-SETTING_OPTIONAL_FIELDS = frozenset({"freedom"})
+SETTING_OPTIONAL_FIELDS = frozenset({"freedom", "initial_source"})
 
 
 def _setting_to_dict(value: ParameterSetting) -> dict[str, object]:
@@ -152,6 +152,8 @@ def _setting_to_dict(value: ParameterSetting) -> dict[str, object]:
     }
     if value.freedom is not ParameterFreedom.FREE:
         payload["freedom"] = value.freedom.value
+    if value.initial_source is not None:
+        payload["initial_source"] = value.initial_source
     return payload
 
 
@@ -172,12 +174,15 @@ def _setting_from_dict(value: object) -> ParameterSetting:
         "parameter setting",
         optional=set(SETTING_OPTIONAL_FIELDS),
     )
+    if "initial_source" in payload and payload["initial_source"] is None:
+        raise ProjectSchemaError("initial_source cannot be null")
     return ParameterSetting(
         name=payload["name"],
         initial=payload["initial"],
         lower=payload["lower"],
         upper=payload["upper"],
         freedom=_setting_freedom(payload),
+        initial_source=payload.get("initial_source"),
     )
 
 

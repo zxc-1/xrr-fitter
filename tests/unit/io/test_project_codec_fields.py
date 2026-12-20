@@ -25,6 +25,41 @@ from xrr_fitter.model.analysis import ParameterProfile, UncertaintyReport
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
 
 
+def test_strategy_intent_is_optional_and_explicit_global_survives_two_saves():
+    legacy = project(dataset_project("sample-1"))
+    payload = project_to_dict(legacy)
+    keys = {"manual_strategy", "automatic_strategy", "strategy_defaults", "batch_fit_mode"}
+    assert keys.isdisjoint(payload["fit_config"])
+    assert project_to_dict(project_from_dict(payload)) == payload
+    assert legacy.fit_config.manual_strategy is None
+    choices = dict(
+        manual_strategy="global", automatic_strategy="smart", strategy_defaults="v1", batch_fit_mode="independent"
+    )
+    selected = replace(legacy, fit_config=replace(legacy.fit_config, **choices))
+    restored = project_from_bytes(project_to_bytes(selected))
+    assert project_from_bytes(project_to_bytes(restored)).fit_config == selected.fit_config
+    assert choices.items() <= project_to_dict(restored)["fit_config"].items()
+
+
+@pytest.mark.parametrize("key", ("manual_strategy", "automatic_strategy", "batch_fit_mode", "strategy_defaults"))
+@pytest.mark.parametrize("invalid", (None, "bogus", True))
+def test_explicit_strategy_null_and_invalid_values_fail_closed(key, invalid):
+    payload = project_to_dict(project())
+    payload["fit_config"][key] = invalid
+    with pytest.raises(ProjectSchemaError, match=key):
+        project_from_dict(payload)
+
+
+@pytest.mark.parametrize("invalid", [None, {}, {"version": 2}, {"history_id": "path"}])
+def test_legacy_result_omits_execution_and_rejects_incomplete_additions(invalid):
+    payload = project_to_dict(_project_with_profile(1.0))
+    result = payload["datasets"][0]["last_valid_result"]
+    assert "execution" not in result
+    result["execution"] = invalid
+    with pytest.raises(ProjectSchemaError, match="execution"):
+        project_from_dict(payload)
+
+
 def _project_with_profile(threshold: float | None):
     """一份带单条 profile 曲线的工程——``objective_threshold`` 是这里唯一在变的东西。"""
     candidate = fit_candidate()

@@ -66,6 +66,9 @@ class GridReview:
     grid_evaluations counts prior or rescreening calls on this numerical grid,
     which may itself be full resolution. full_evaluations counts only additional
     full-review cache misses, not every full-resolution physical evaluation.
+    full_reuses counts distinct full costs supplied by the current search, not
+    duplicate rows or repeated checks across levels. Older records have no
+    reuse_reason and do not claim any verified reuse.
     """
 
     grid_points: tuple[int, ...]
@@ -75,6 +78,8 @@ class GridReview:
     promoted: bool
     grid_evaluations: int
     full_evaluations: int
+    full_reuses: int = 0
+    reuse_reason: str | None = None
 
     def __post_init__(self) -> None:
         axes, identifiers, coarse, full = _review_axes(self)
@@ -88,6 +93,11 @@ class GridReview:
         _count(self.full_evaluations, "full_evaluations")
         if self.full_evaluations > len(self.candidate_ids):
             raise ValueError("full_evaluations exceeds the reviewed candidate count")
+        _count(self.full_reuses, "full_reuses")
+        if self.full_reuses + self.full_evaluations > len(identifiers):
+            raise ValueError("full_reuses exceeds the remaining reviewed candidate count")
+        if self.full_reuses or self.reuse_reason is not None:
+            _identity(self.reuse_reason, "reuse_reason")
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +145,11 @@ class SearchEvidence:
     def full_review_evaluations(self) -> int:
         """Additional full-review cache misses, excluding other grid work."""
         return sum(review.full_evaluations for review in self.reviews)
+
+    @property
+    def full_review_reuses(self) -> int:
+        """Verified full-grid costs reused from this search's initial work."""
+        return sum(review.full_reuses for review in self.reviews)
 
     @property
     def grid_review_evaluations(self) -> int:
