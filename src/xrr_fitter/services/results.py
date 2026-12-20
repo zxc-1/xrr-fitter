@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from math import sqrt
 
 from xrr_fitter.model.automation import (
@@ -10,10 +9,12 @@ from xrr_fitter.model.automation import (
     AutomaticLayerResult,
     AutomaticResultSummary,
     AutomaticRole,
+    AutomaticStatus,
     LayerUniformitySummary,
+    layer_parameter_path,
 )
 from xrr_fitter.model.project import DatasetProject, XrrProject
-from xrr_fitter.model.structure import LayerSpec
+from xrr_fitter.model.structure import LayerSpec, PeriodicBlock
 from xrr_fitter.physics.materials import (
     CLASSICAL_ELECTRON_RADIUS_A,
     material_sld,
@@ -37,7 +38,7 @@ def _automatic_datasets(
 def _parameter_map(dataset: DatasetProject) -> dict[str, float] | None:
     result = dataset.last_valid_result
     candidate = None if result is None else result.best_candidate
-    if candidate is None:
+    if candidate is None or not candidate.valid:
         return None
     return {parameter.name: parameter.value for parameter in candidate.parameters}
 
@@ -68,16 +69,13 @@ def _direct_sld(
     assert declared is not None
     real_name = f"{prefix}.sld_real_a2"
     imag_name = f"{prefix}.sld_imag_a2"
-    real = parameters.get(real_name)
+    real = _layer_value(dataset, parameters, real_name)
     imag = parameters.get(imag_name)
-    if real is None:
-        real = _layer_value(dataset, parameters, real_name)
     if imag is None:
-        locked = next(
+        imag = next(
             (value.initial for value in dataset.parameter_settings if value.name == imag_name and value.locked),
             declared.imag,
         )
-        imag = locked
     return complex(real, imag)
 
 
@@ -86,8 +84,13 @@ def _layer_result(
     layer: LayerSpec,
     layer_index: int,
     parameters: dict[str, float],
+    *,
+    sublayer_index: int | None = None,
+    repeats: int | None = None,
+    drift_target: str | None = None,
+    top_roughness_a: float | None = None,
 ) -> AutomaticLayerResult:
-    prefix = f"component.{layer_index}"
+    prefix = layer_parameter_path(layer_index, sublayer_index)
     thickness = _layer_value(dataset, parameters, f"{prefix}.thickness_a")
     roughness = _layer_value(dataset, parameters, f"{prefix}.roughness_a")
     material = layer.material
@@ -125,45 +128,79 @@ def _layer_result(
         density_scale=density_scale,
         fitted_density_g_cm3=fitted_density,
         density_note=density_note,
+        sublayer_index=sublayer_index,
+        repeats=repeats,
+        drift_target=drift_target,
+        top_roughness_a=top_roughness_a,
     )
+
+
+def _periodic_rows(
+    dataset: DatasetProject, block: PeriodicBlock, index: int, parameters: dict[str, float]
+) -> tuple[AutomaticLayerResult, ...]:
+    top = None
+    if block.top_roughness_a is not None:
+        top = _layer_value(dataset, parameters, f"component.{index}.top_roughness_a")
+    # Derived repeat coordinates are not independent measurements.
+    return tuple(
+        _layer_result(
+            dataset,
+            layer,
+            index,
+            parameters,
+            sublayer_index=subindex,
+            repeats=block.repeats,
+            drift_target=block.drift.target if block.drift is not None else None,
+            top_roughness_a=top if subindex == 0 else None,
+        )
+        for subindex, layer in enumerate(block.layers)
+    )
+
+
+def _layer_rows(dataset: DatasetProject) -> tuple[AutomaticLayerResult, ...]:
+    structure = dataset.structure
+    parameters = _parameter_map(dataset)
+    if structure is None or parameters is None:
+        return ()
+    # A GUI refresh can still hold an earlier result while the stack is edited.
+    if not all(isinstance(component, (LayerSpec, PeriodicBlock)) for component in structure.components):
+        return ()
+    rows = []
+    for index, component in enumerate(structure.components):
+        if isinstance(component, LayerSpec):
+            rows.append(_layer_result(dataset, component, index, parameters))
+        else:
+            rows.extend(_periodic_rows(dataset, component, index, parameters))
+    return tuple(rows)
 
 
 def _dataset_summary(dataset: DatasetProject) -> AutomaticDatasetSummary:
-    structure = dataset.structure
-    # Per-layer rows assume the flat filename-derived layers the automatic route
-    # builds. Anything else, including a newly imported dataset awaiting structure
-    # initialization, still deserves a status row: this runs on every results
-    # refresh, so raising here would tear down the panel from a Qt slot.
-    flat = structure is not None and all(isinstance(component, LayerSpec) for component in structure.components)
-    parameters = _parameter_map(dataset)
-    layers = (
-        ()
-        if parameters is None or not flat
-        else tuple(_layer_result(dataset, layer, index, parameters) for index, layer in enumerate(structure.components))
-    )
     return AutomaticDatasetSummary(
         dataset_id=dataset.dataset_id,
         status=dataset.automation.status,
         statistics_member=dataset.automation.statistics_member,
         reason=dataset.automation.reason,
-        layers=layers,
+        layers=() if dataset.automation.status is AutomaticStatus.PENDING else _layer_rows(dataset),
     )
 
 
 def _uniformity_row(
-    key: tuple[str, int, str],
-    values: Iterable[float],
+    fit_group_id: str,
+    layers: list[AutomaticLayerResult],
 ) -> LayerUniformitySummary:
-    thicknesses = tuple(values)
+    layer = layers[0]
+    thicknesses = tuple(item.thickness_a for item in layers)
     mean = sum(thicknesses) / len(thicknesses)
     population_std = sqrt(sum((value - mean) ** 2 for value in thicknesses) / len(thicknesses))
     cv_percent = 0.0 if mean == 0.0 else population_std / mean * 100.0
     relative_range = 0.0 if mean == 0.0 else (max(thicknesses) - min(thicknesses)) / mean * 100.0
-    fit_group_id, layer_index, material_name = key
     return LayerUniformitySummary(
         fit_group_id=fit_group_id,
-        layer_index=layer_index,
-        material_name=material_name,
+        layer_index=layer.layer_index,
+        material_name=layer.material_name,
+        sublayer_index=layer.sublayer_index,
+        repeats=layer.repeats,
+        drift_target=layer.drift_target,
         count=len(thicknesses),
         mean_thickness_a=mean,
         minimum_thickness_a=min(thicknesses),
@@ -178,15 +215,15 @@ def _uniformity(
     datasets: tuple[DatasetProject, ...],
     summaries: tuple[AutomaticDatasetSummary, ...],
 ) -> tuple[LayerUniformitySummary, ...]:
-    grouped: dict[tuple[str, int, str], list[float]] = {}
+    grouped: dict[tuple[str, str, str, int | None, str | None], list[AutomaticLayerResult]] = {}
     for dataset, summary in zip(datasets, summaries, strict=True):
         group_id = dataset.automation.fit_group_id
-        if not summary.statistics_member or group_id is None:
+        if summary.status is not AutomaticStatus.PASSED or not summary.statistics_member or group_id is None:
             continue
         for layer in summary.layers:
-            key = (group_id, layer.layer_index, layer.material_name)
-            grouped.setdefault(key, []).append(layer.thickness_a)
-    return tuple(_uniformity_row(key, values) for key, values in grouped.items())
+            key = (group_id, layer.layer_path, layer.material_name, layer.repeats, layer.drift_target)
+            grouped.setdefault(key, []).append(layer)
+    return tuple(_uniformity_row(key[0], layers) for key, layers in grouped.items())
 
 
 def summarize_automatic_results(
