@@ -41,6 +41,33 @@ def _fast_single_project() -> api.XrrProject:
     return api.set_parameter_settings(value, dataset_id, settings)
 
 
+def test_explicit_local_never_enters_global_search(monkeypatch, tmp_path):
+    from xrr_fitter.fit import pipeline, stages
+
+    project = _fast_single_project()
+    project = replace(project, fit_config=replace(project.fit_config, manual_strategy="local"))
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("local must not call global search")
+
+    monkeypatch.setattr(pipeline, "_advance_stage_a", unexpected)
+    monkeypatch.setattr(stages, "solve_global", unexpected)
+    progress = []
+    result = api.fit_project(project, progress.append)
+    dataset = result.updated_project.datasets[0]
+    assert dataset.checkpoint is None
+    fitted = dataset.last_valid_result
+    assert fitted is not None and fitted.uncertainty is not None, result.datasets[0]
+    assert [item.stage for item in fitted.stage_summaries] == ["local", "uncertainty"]
+    assert not {"basin-recovery", "A", "B", "C", "D", "E"} & {event.stage for event in progress}
+    assert "insufficient_cluster_support" in fitted.classification_evidence
+    fixed = {setting.name: setting.initial for setting in dataset.parameter_settings if setting.locked}
+    assert all(item.value == fixed[item.name] for item in fitted.best_candidate.parameters if item.name in fixed)
+    path = tmp_path / "local.xrrproj.json"
+    api.save_project(result.updated_project, path)
+    assert api.load_project(path).datasets[0].last_valid_result.best_candidate.candidate_id == "local-0"
+
+
 def _single_fit_snapshot(readiness, result, progress, checkpoints) -> dict[str, object]:
     fit_result = result.datasets[0].fit_result
     final_dataset = result.updated_project.datasets[0]

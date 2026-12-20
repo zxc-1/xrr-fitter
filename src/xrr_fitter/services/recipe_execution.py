@@ -1,0 +1,155 @@
+"""One history snapshot per new transaction, after validation and before solving."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from functools import partial
+from uuid import uuid4
+
+from xrr_fitter.evaluation import EvaluationConstraintError, encode_physical_vector, evaluate_model
+from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus
+from xrr_fitter.model.fit_history import FitHistoryRecord
+from xrr_fitter.model.fit_intent import FIT_INTENTS
+from xrr_fitter.model.operations import ProjectFitResult
+from xrr_fitter.model.parameters import PhysicalValueError
+from xrr_fitter.model.structure import ExpandedSlabLimitError
+from xrr_fitter.services.fit_execution import ExecutionLog
+from xrr_fitter.services.fit_history import publish, qualified
+from xrr_fitter.services.recipe_snapshot import candidate_values, make_record
+
+
+@dataclass(frozen=True, slots=True)
+class PendingFit:
+    result: ProjectFitResult
+    records: tuple[tuple[str, FitHistoryRecord], ...]
+
+    def publish(self, store):
+        warnings = []
+        for dataset_id, record in self.records:
+            try:
+                publish(store, record)
+            except (OSError, TypeError, ValueError) as error:
+                warnings.append(f"{dataset_id}: 拟合完成，历史保存失败：{_error_text(store, error)}")
+        return replace(self.result, warnings=(*self.result.warnings, *warnings)) if warnings else self.result
+
+
+def _error_text(store, error):
+    return str(error).replace(str(store.root), "<history>")
+
+
+def _objective(problem, values):
+    unit = encode_physical_vector(problem, values)
+    evaluation = evaluate_model(problem, unit, fit_only=True)
+    return evaluation.objective if evaluation.valid else float("inf")
+
+
+def select_start(prepared, records):
+    candidates = candidate_values(prepared, records)
+    if not candidates:
+        return prepared, "历史未命中"
+    problem = prepared.problem
+    baseline = _objective(problem, {})
+    best, selected, rejected = baseline, None, []
+    for identifier, values in sorted(candidates):
+        try:
+            score = _objective(problem, values)
+        except (EvaluationConstraintError, PhysicalValueError, ExpandedSlabLimitError) as error:
+            rejected.append(f"{identifier}: {error}")
+            continue
+        if score < best:
+            best, selected = score, (identifier, values)
+    if selected is None:
+        return prepared, "; ".join(["历史候选未改善本次目标值，使用声明初值", *rejected])
+    identifier, values = selected
+    declared = {d.name: d.initial for d in problem.parameter_definitions}
+    initials = tuple((key, value) for key, value in values.items() if value != declared[key])
+    changes = ", ".join(f"{name}: {declared[name]:.9g} -> {value:.9g}" for name, value in initials)
+    message = f"采用历史 {identifier}，本次目标值 {baseline:.9g} -> {best:.9g}，{changes}"
+    return replace(prepared, initials=initials, history_id=identifier), "; ".join([message, *rejected])
+
+
+def _read(store, warnings):
+    try:
+        return qualified(store)
+    except (OSError, TypeError, ValueError) as error:
+        warnings.append(f"历史读取失败，使用声明初值：{_error_text(store, error)}")
+        return None
+
+
+def _accepted(result, row, prepared):
+    if prepared is None or row.fit_result.best_candidate is None:
+        return False
+    dataset = result.updated_project.datasets[prepared.dataset_index]
+    if dataset.last_valid_result is not row.fit_result:
+        return False
+    state = dataset.automation
+    return result.mode == "independent" or (
+        state.role is AutomaticRole.SINGLE and state.status is AutomaticStatus.PASSED
+    )
+
+
+def _archive(result, prepared_rows, assess):
+    run_id = uuid4().hex
+    for row in result.datasets:
+        prepared = prepared_rows.get(row.dataset_id)
+        if not _accepted(result, row, prepared):
+            continue
+        decision = assess(prepared.problem, row.fit_result)
+        record = make_record(prepared, row.fit_result, run_id=run_id, passed=decision.passed)
+        if record is not None:
+            yield row.dataset_id, record
+
+
+def _finish(result, prepared_rows, store, assess, warnings, pending):
+    if warnings:
+        result = replace(result, warnings=(*result.warnings, *warnings))
+    if not store.write_enabled or result.updated_project.fit_config.skip_profiles or result.cancelled:
+        return result
+    archive = tuple(_archive(result, prepared_rows, assess))
+    if pending is not None:
+        pending.extend(archive)
+        return result
+    return PendingFit(result, archive).publish(store)
+
+
+def _record_execution(project, *args, transaction, automatic, prepare_dataset, **options):
+    if not any(getattr(project.fit_config, key) is not None for key in FIT_INTENTS):
+        return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
+    # Automatic transactions take an import batch id before the progress callback.
+    *scope, progress, checkpoint, cancelled = args
+    log = ExecutionLog(project, automatic, progress)
+
+    def prepare(*values):
+        prepared = prepare_dataset(*values)
+        log.record_start(prepared)
+        return prepared
+
+    result = transaction(project, *scope, log, checkpoint, cancelled, prepare_dataset=prepare, **options)
+    return log.attach(result)
+
+
+def _run(project, *args, transaction, store, automatic, assess, prepare_dataset, pending, **options):
+    if project.batch_mode == "joint" or any(d.checkpoint is not None for d in project.datasets):
+        return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
+    warnings = []
+    prepared_rows = {}
+    read = store.read_enabled and project.fit_config.effective_strategy(automatic) != "global"
+    records = _read(store, warnings) if read else None
+
+    def prepare(*values):
+        prepared = prepare_dataset(*values)
+        if records is not None:
+            prepared, message = select_start(prepared, records)
+            warnings.append(f"{prepared.dataset_id}: {message}")
+        prepared_rows[prepared.dataset_id] = prepared
+        return prepared
+
+    result = transaction(project, *args, prepare_dataset=prepare, **options)
+    return _finish(result, prepared_rows, store, assess, warnings, pending)
+
+
+def with_history(transaction, *, automatic, store, assess, pending=None):
+    transaction = partial(_record_execution, transaction=transaction, automatic=automatic)
+    if store is None or not (store.read_enabled or store.write_enabled):
+        return transaction
+    return partial(_run, transaction=transaction, store=store, automatic=automatic, assess=assess, pending=pending)

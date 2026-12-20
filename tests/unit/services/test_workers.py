@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import pytest
 from tests.support.model_cases import project
 
+from xrr_fitter.model.operations import ProjectFitResult
 from xrr_fitter.services import workers
+from xrr_fitter.services.recipe_execution import PendingFit
 
 
 class FakeQueue:
@@ -136,6 +138,22 @@ def test_operation_job_rejects_a_success_terminal_from_an_abnormal_exit() -> Non
 
     assert [event.kind for event in events] == ["error", "stopped"]
     assert "exit status 9" in events[0].error.message
+
+
+@pytest.mark.parametrize("outcome", ["cancel", "failed_exit", "closed"])
+def test_late_fit_result_cannot_publish_history_after_cancellation_or_failure(outcome):
+    result = ProjectFitResult("independent", (), (), project())
+    queue = FakeQueue((("fit_result", PendingFit(result, ())), ("stopped", None)))
+    job = workers.OperationJob(FakeProcess(alive=False, exitcode=int(outcome == "failed_exit")), queue, FakeEvent())
+    if outcome == "cancel":
+        job.cancel()
+    events = job.poll()
+    assert events[0].kind == {"cancel": "cancelled", "failed_exit": "error", "closed": "fit_result"}[outcome]
+    if outcome == "closed":
+        job.close()
+    with pytest.raises(ValueError, match="terminal"):
+        job.accept_fit_result(result)
+    job.close()
 
 
 def test_cancel_is_cooperative_and_poll_is_nonblocking_while_running() -> None:

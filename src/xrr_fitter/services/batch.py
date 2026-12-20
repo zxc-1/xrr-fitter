@@ -328,6 +328,8 @@ def _automatic_routes(
         except Exception as error:
             errors[index] = error
             signature = hashlib.sha256(dataset.dataset_id.encode("utf-8")).hexdigest()
+        if project.fit_config.batch_fit_mode == "independent":
+            signature = f"single:{signature}:{dataset.dataset_id}"
         grouped.setdefault((batch_id, signature), []).append(index)
 
     routes: dict[int, tuple[str, int]] = {}

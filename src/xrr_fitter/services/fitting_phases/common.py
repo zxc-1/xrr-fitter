@@ -37,6 +37,8 @@ class PreparedDatasetFit:
     dataset_index: int
     updated_dataset: DatasetProject
     problem: FitEvaluationContext
+    initials: tuple[tuple[str, float], ...] = ()
+    history_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

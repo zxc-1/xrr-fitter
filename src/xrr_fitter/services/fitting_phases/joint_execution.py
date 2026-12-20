@@ -52,6 +52,10 @@ def _joint_winner_unavailable(results) -> bool:
     return any(result.best_candidate is None or not result.best_candidate.valid for result in results)
 
 
+def _has_global_final_stage(searches) -> bool:
+    return all(search.stage_summaries and search.stage_summaries[-1].stage == "E" for search in searches)
+
+
 def _qualified_joint_refinement(
     prepared: tuple[PreparedDatasetFit, ...],
     prefits: tuple[AutomaticPreparedResult, ...],
@@ -119,7 +123,7 @@ def _qualified_joint_refinement(
         problem, searches, joint_results, _local_results, decisions = refine(
             material_rules, _best_candidates_by_dataset(joint_prepared, joint_results)
         )
-    if _should_continue_joint_search(joint_results, decisions):
+    if _should_continue_joint_search(joint_results, decisions) and _has_global_final_stage(searches):
         continued = continue_joint_search(problem, searches, cancelled=cancelled)
         if continued is not searches:
             joint_results, _local_results, decisions = _assess_automatic_joint_refinement(
@@ -335,6 +339,7 @@ def fit_joint_datasets(
     joint_fit_request: Callable,
     run_joint_fit: Callable,
     analyze_joint_searches: Callable,
+    custom_joint_start: Callable | None = None,
 ) -> tuple[FitResult, ...]:
     """Run and analyze one joint graph without independent fallback."""
     values = tuple(prepared)
@@ -344,8 +349,15 @@ def fit_joint_datasets(
         tuple(sharing_rules),
         tuple(constraint_rules),
     )
+    checkpoints = _joint_checkpoints(values)
+    initial = custom_joint_start(values, problem) if custom_joint_start is not None else None
+    request = joint_fit_request(
+        problem,
+        checkpoints,
+        initial_unit_vector=initial,
+    )
     searches = run_joint_fit(
-        joint_fit_request(problem, _joint_checkpoints(values)),
+        request,
         cancelled=cancelled,
         progress=progress,
         checkpoint=checkpoint,

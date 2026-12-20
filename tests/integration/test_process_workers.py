@@ -5,6 +5,7 @@ from pathlib import Path
 from time import monotonic
 
 import pytest
+from tests.integration.test_automatic_publication_roundtrip import _synthetic_project
 from tests.support.automatic_recovery import (
     build_direct_sld_project,
     build_two_point_joint_project,
@@ -93,6 +94,40 @@ def _contains_joint_checkpoint(snapshots) -> bool:
         for snapshot in snapshots
         if (checkpoints := tuple(dataset.checkpoint for dataset in snapshot.datasets if dataset.checkpoint is not None))
     )
+
+
+def _history_files(root):
+    return tuple((root / "records").glob("*.json"))
+
+
+@pytest.mark.spawn
+@pytest.mark.parametrize("start", [api.start_fit_job, api.start_automatic_fit_job])
+def test_worker_only_archives_a_confirmed_terminal_result(tmp_path, monkeypatch, start):
+    root = tmp_path / "history"
+    monkeypatch.setenv("XRR_HISTORY_DIR", str(root))
+    value = _synthetic_project(tmp_path, False)
+    job = start(value, strategy="smart", history_read=False, history_write=True)
+    events = collect_events(job)
+    _assert_terminal_then_stopped(events, "fit_result")
+    result = _event(events, "fit_result").fit_result
+    assert not root.exists()
+    with pytest.raises(ValueError, match="terminal"):
+        job.accept_fit_result(replace(result))
+    assert not root.exists()
+    confirmed = job.accept_fit_result(result)
+    assert confirmed == result
+    files = _history_files(root)
+    assert len(files) == 1
+    assert job.accept_fit_result(result) == confirmed
+    assert _history_files(root) == files
+    job.close()
+
+    job = start(value, strategy="local", history_write=False)
+    events = collect_events(job)
+    repeated = _event(events, "fit_result").fit_result
+    assert any("历史未命中" in message for message in repeated.warnings)
+    job.close()
+    assert _history_files(root) == files
 
 
 @pytest.mark.spawn

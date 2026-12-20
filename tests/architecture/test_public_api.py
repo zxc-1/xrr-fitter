@@ -170,14 +170,14 @@ SIGNATURES = {
     "validate_parameter_settings": "(definitions: 'Sequence[ParameterDefinition]', settings: 'Sequence[ParameterSetting]') -> 'tuple[ParameterSetting, ...]'",
     "validate_sharing_rules": "(project: 'XrrProject', rules: 'Sequence[SharingRule]') -> 'tuple[SharingRule, ...]'",
     "validate_structure": "(structure: 'StructureSpec', beam: 'BeamSpec') -> 'None'",
-    "preflight_fit": "(project: 'XrrProject') -> 'FitReadiness'",
-    "preflight_automatic_fit": "(project: 'XrrProject', import_batch_id: 'str | None' = None) -> 'FitReadiness'",
+    "preflight_fit": "(project: 'XrrProject', *, strategy: 'str | None' = None, batch_fit_mode: 'str | None' = None) -> 'FitReadiness'",
+    "preflight_automatic_fit": "(project: 'XrrProject', import_batch_id: 'str | None' = None, *, strategy: 'str | None' = None, batch_fit_mode: 'str | None' = None) -> 'FitReadiness'",
     "preview_import_batch": "(paths: 'Sequence[str | Path]', preset: 'MeasurementPreset', import_batch_id: 'str | None' = None) -> 'ImportBatchPreview'",
-    "fit_project": "(project: 'XrrProject', progress_callback: 'ProgressCallback | None' = None, checkpoint_callback: 'CheckpointCallback | None' = None) -> 'ProjectFitResult'",
-    "fit_automatically": "(project: 'XrrProject', import_batch_id: 'str | None' = None, progress_callback: 'ProgressCallback | None' = None, checkpoint_callback: 'CheckpointCallback | None' = None) -> 'ProjectFitResult'",
+    "fit_project": "(project: 'XrrProject', progress_callback: 'ProgressCallback | None' = None, checkpoint_callback: 'CheckpointCallback | None' = None, *, strategy: 'str | None' = None, batch_fit_mode: 'str | None' = None, history_read: 'bool' = True, history_write: 'bool' = True) -> 'ProjectFitResult'",
+    "fit_automatically": "(project: 'XrrProject', import_batch_id: 'str | None' = None, progress_callback: 'ProgressCallback | None' = None, checkpoint_callback: 'CheckpointCallback | None' = None, *, strategy: 'str | None' = None, batch_fit_mode: 'str | None' = None, history_read: 'bool' = True, history_write: 'bool' = True) -> 'ProjectFitResult'",
     "run_mcmc": "(project: 'XrrProject', dataset_id: 'str', candidate_id: 'str', config: 'McmcConfig', progress_callback: 'ProgressCallback | None' = None) -> 'XrrProject'",
-    "start_fit_job": "(project: 'XrrProject', checkpoint_path: 'str | Path | None' = None) -> 'OperationJob'",
-    "start_automatic_fit_job": "(project: 'XrrProject', import_batch_id: 'str | None' = None, checkpoint_path: 'str | Path | None' = None) -> 'OperationJob'",
+    "start_fit_job": "(project: 'XrrProject', checkpoint_path: 'str | Path | None' = None, *, strategy: 'str | None' = None, batch_fit_mode: 'str | None' = None, history_read: 'bool' = True, history_write: 'bool' = True) -> 'OperationJob'",
+    "start_automatic_fit_job": "(project: 'XrrProject', import_batch_id: 'str | None' = None, checkpoint_path: 'str | Path | None' = None, *, strategy: 'str | None' = None, batch_fit_mode: 'str | None' = None, history_read: 'bool' = True, history_write: 'bool' = True) -> 'OperationJob'",
     "start_mcmc_job": "(project: 'XrrProject', dataset_id: 'str', candidate_id: 'str', config: 'McmcConfig') -> 'OperationJob'",
     "export_result": "(result: 'XrrProject | ProjectFitResult', output_dir: 'str | Path', *, formats: 'Sequence[ExportFormat]' = (ExportFormat.XLSX, ExportFormat.JSON, ExportFormat.PNG)) -> 'ExportManifest'",
     "summarize_automatic_results": "(project: 'XrrProject', import_batch_id: 'str | None' = None) -> 'AutomaticResultSummary'",
@@ -257,7 +257,7 @@ def test_operation_job_has_only_one_concrete_process_owner() -> None:
     assert api.OperationJob is workers.OperationJob
     assert inspect.isclass(api.OperationJob)
     assert api.OperationJob.pid.fget is not None
-    for name in ("poll", "cancel", "force_stop", "close"):
+    for name in ("poll", "cancel", "force_stop", "close", "accept_fit_result"):
         assert callable(getattr(api.OperationJob, name))
 
 

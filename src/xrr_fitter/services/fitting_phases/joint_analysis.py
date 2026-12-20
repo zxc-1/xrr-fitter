@@ -7,7 +7,7 @@ from dataclasses import replace
 from functools import partial
 
 from xrr_fitter.model.analysis import FitResult
-from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
+from xrr_fitter.model.fitting import FitCheckpoint, FitProgress, final_summary
 
 from .common import PreparedDatasetFit
 
@@ -62,9 +62,9 @@ def _joint_checkpoints(
 
 
 def _joint_final_summary(searches: tuple[object, ...]):
-    summaries = tuple(
-        next(summary for summary in reversed(search.stage_summaries) if summary.stage == "E") for search in searches
-    )
+    summaries = tuple(final_summary(search.stage_summaries) for search in searches)
+    if not summaries or summaries[0] is None:
+        raise ValueError("joint final candidate history is missing")
     if any(summary != summaries[0] for summary in summaries[1:]):
         raise ValueError("joint Stage-E history is not aligned")
     return summaries[0]

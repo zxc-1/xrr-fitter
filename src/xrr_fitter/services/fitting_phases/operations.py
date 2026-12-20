@@ -43,6 +43,7 @@ def _compile_preflight_fit(
     evaluate_declared_initial: Callable,
     initial_joint_vector: Callable,
     evaluate_joint_vector: Callable,
+    custom_joint_start: Callable | None = None,
 ) -> None:
     seeds = _preflight_seeds(project)
     prepared = tuple(
@@ -62,7 +63,9 @@ def _compile_preflight_fit(
             project.sharing_rules,
             project.constraint_rules,
         )
-        initial = initial_joint_vector(joint)
+        initial = None if custom_joint_start is None else custom_joint_start(prepared, joint, project)
+        if initial is None:
+            initial = initial_joint_vector(joint)
         _require_valid_initial(evaluate_joint_vector(joint, initial))
 
 
@@ -88,6 +91,7 @@ def preflight_fit(
     evaluate_declared_initial: Callable,
     initial_joint_vector: Callable,
     evaluate_joint_vector: Callable,
+    custom_joint_start: Callable | None = None,
 ) -> FitReadiness:
     """Load and compile the complete declared fit without mutating the project."""
     if not project.datasets:
@@ -105,6 +109,7 @@ def preflight_fit(
             evaluate_declared_initial=evaluate_declared_initial,
             initial_joint_vector=initial_joint_vector,
             evaluate_joint_vector=evaluate_joint_vector,
+            custom_joint_start=custom_joint_start,
         )
     except (OSError, ValueError, TypeError, KeyError, EvaluationConstraintError) as error:
         return FitReadiness(False, str(error) or type(error).__name__)

@@ -16,6 +16,7 @@ from xrr_fitter.model.fitting import (
 )
 from xrr_fitter.model.provenance import residual_owner_sha256
 from xrr_fitter.model.search import evaluation_budget_exhausted
+from xrr_fitter.services.fit_strategy import effective_strategy
 from xrr_fitter.services.parallel import OrderedTaskRunner
 
 from .common import (
@@ -174,6 +175,8 @@ def _automatic_profile_recovery(
 
 
 def _with_checkpoint(prepared, search, completed_search_checkpoint):
+    if search.stage_summaries[-1].stage != "E":
+        return prepared
     checkpoint = completed_search_checkpoint(prepared.problem, search)
     return replace(prepared, updated_dataset=replace(prepared.updated_dataset, checkpoint=checkpoint))
 
@@ -217,6 +220,7 @@ def fit_automatic_prepared_dataset(
                 prepared.dataset_id,
                 prepared.problem,
                 prepared.updated_dataset.checkpoint,
+                strategy=effective_strategy(prepared.problem.config, True),
             ),
             cancelled=cancelled,
             progress=progress,
@@ -237,7 +241,8 @@ def fit_automatic_prepared_dataset(
         )
         fast_result = analyze(prepared, search)
         decision = assess_automatic_quality(prepared.problem, fast_result)
-        if decision.search_upgrade and not prepared.problem.config.skip_profiles:
+        global_search = search.stage_summaries[-1].stage == "E"
+        if global_search and decision.search_upgrade and not prepared.problem.config.skip_profiles:
             search = automatic_profile_recovery(
                 prepared,
                 search,
@@ -250,12 +255,11 @@ def fit_automatic_prepared_dataset(
         if search is not original_search:
             fast_result = analyze(prepared, search, previous_result=fast_result)
             decision = assess_automatic_quality(prepared.problem, fast_result)
-            if search.stage_summaries[-1].stage == "E":
-                prepared = _with_checkpoint(prepared, search, completed_search_checkpoint)
+            prepared = _with_checkpoint(prepared, search, completed_search_checkpoint)
         fast_result, decision = _with_profiles(
             prepared, search, fast_result, decision, analyze, assess_automatic_quality
         )
-        if count_recovery is not None:
+        if count_recovery is not None and search.stage_summaries[-1].stage in {"E", "multistart"}:
             revised = count_recovery(prepared, search, fast_result, decision.reasons, cancelled=cancelled)
             if revised is not None:
                 problem, search = revised

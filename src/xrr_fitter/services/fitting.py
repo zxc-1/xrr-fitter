@@ -27,11 +27,12 @@ from xrr_fitter.analysis.mcmc import (
 )
 from xrr_fitter.analysis.profile_paths import SPILL_ANGLE, spill_sampling
 from xrr_fitter.analysis.profiles import profile_parameter, recover_profile_basin
+from xrr_fitter.analysis.refinement_quality import search_reason
 from xrr_fitter.analysis.report import AnalysisRequest, uncertainty_seed
 from xrr_fitter.analysis.report import run_analysis as _run_analysis
 from xrr_fitter.analysis.residual_calibration import calibrate_residuals, qualify_poisson_bootstrap
 from xrr_fitter.analysis.roughness_profiles import JointRoughnessCoordinate, fixed_roughness_options
-from xrr_fitter.evaluation import cached_least_squares_callbacks, values_by_name
+from xrr_fitter.evaluation import cached_least_squares_callbacks, encode_physical_vector, values_by_name
 from xrr_fitter.fit.automatic import (
     continue_local_search,
 )
@@ -55,9 +56,10 @@ from xrr_fitter.fit.joint_evaluation import (
     joint_least_squares_loss,
     joint_least_squares_system,
 )
-from xrr_fitter.fit.joint_pipeline import JointFitRequest, run_joint_fit
+from xrr_fitter.fit.joint_pipeline import JointFitRequest, joint_refinements, run_joint_fit
 from xrr_fitter.fit.joint_problem import compile_joint_problem
 from xrr_fitter.fit.joint_sharing import (
+    custom_joint_start_vector,
     initial_joint_vector,
     scatter_joint_vector,
 )
@@ -75,9 +77,11 @@ from xrr_fitter.fit.pipeline import (
     FitSearchRequest,
     completed_search_checkpoint,
     continue_profile_basin,
+    extend_refinement,
     run_fit_search,
 )
 from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
+from xrr_fitter.io.fit_history import HistoryStore
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
 from xrr_fitter.model.joint_bootstrap_provenance import joint_bootstrap_owner_sha256
@@ -89,10 +93,12 @@ from xrr_fitter.model.parameters import (
 from xrr_fitter.model.project import DatasetProject, XrrProject
 from xrr_fitter.model.provenance import joint_residual_owner_sha256
 from xrr_fitter.services import bootstrap_ownership as _bootstrap_ownership
+from xrr_fitter.services.batch_routing import resolve_fit
 from xrr_fitter.services.datasets import (
     SERVICE_SEED_TREE_VERSION,
     service_seed_branches,
 )
+from xrr_fitter.services.fit_strategy import effective_strategy, joint_search_with_strategy, search_with_strategy
 from xrr_fitter.services.fitting_phases import automatic_dataset as _automatic
 from xrr_fitter.services.fitting_phases import base as _base
 from xrr_fitter.services.fitting_phases import joint_analysis as _joint_analysis
@@ -106,6 +112,7 @@ from xrr_fitter.services.fitting_phases.common import (
     PreparedDatasetFit,
     ProgressCallback,
 )
+from xrr_fitter.services.fitting_phases.joint_selection import _joint_member_quality_result
 from xrr_fitter.services.fitting_phases.parameter_sidecars import (
     _reconciled_priors as _reconciled_priors,
 )
@@ -114,6 +121,9 @@ from xrr_fitter.services.fitting_phases.parameter_sidecars import (
     _validate_parameter_priors,
 )
 from xrr_fitter.services.fitting_phases.sharing import automatic_sharing_rules
+from xrr_fitter.services.joint_history import custom_joint_vector
+from xrr_fitter.services.parallel import OrderedTaskRunner
+from xrr_fitter.services.recipe_execution import with_history
 
 # 暂停期间探针醒来查看的周期。取消要在这个量级内被听见，而不是等到下一个阶段边界。
 PAUSE_POLL_SECONDS = 0.05
@@ -183,10 +193,102 @@ def build_cancellation_probe(cancellation, pause, skip=None):
 
 
 def _run_skippable_search(run_search, request, *, cancelled=None, **kwargs):
-    if isinstance(cancelled, _WorkerCancellation):
+    if isinstance(cancelled, _WorkerCancellation) and getattr(request, "strategy", "global") == "global":
         with cancelled.search_scope() as probe:
             return run_search(request, cancelled=probe, **kwargs)
     return run_search(request, cancelled=cancelled, **kwargs)
+
+
+def _assess_refinement(request, search, *, progress=None, cancelled=None, task_runner=None):
+    if search.best_candidate is None:
+        return "retryable"
+    # A provisional quality check must not publish a finalizing/100% event.
+    probe = AnalysisRequest(request.dataset_id, request.problem, search, profile_names=(), bootstrap_enabled=False)
+    result = run_analysis(probe, cancelled=cancelled, task_runner=task_runner)
+    decision = assess_automatic_quality(request.problem, result)
+    return search_reason(decision, preview=request.problem.config.skip_profiles)
+
+
+def _run_single_search(request, *, initials=(), **options):
+    def run(stage, **kwargs):
+        if initials and stage.strategy == "local":
+            kwargs["initials"] = initials
+        return _run_skippable_search(run_fit_search, stage, **kwargs)
+
+    return search_with_strategy(request, run=run, extend=extend_refinement, assess=_assess_refinement, **options)
+
+
+def _assess_joint_refinement(problem, searches, *, cancelled):
+    if searches[0].best_candidate is None:
+        return ("retryable",)
+    priors = ((),) * len(searches)
+    results = _analyze_joint_searches(problem, searches, priors, cancelled=cancelled)
+    reasons = []
+    for member, key, result in zip(problem.problems, problem.dataset_ids, results, strict=True):
+        local = _joint_member_quality_result(result, key)
+        decision = assess_automatic_quality(member, local)
+        reasons.append(search_reason(decision, preview=member.config.skip_profiles))
+    return tuple(reasons)
+
+
+def _run_global_joint(request, **options):
+    with OrderedTaskRunner(request.problem.problems[0].config.local_workers) as runner:
+        return _run_skippable_search(run_joint_fit, request, task_runner=runner.run, **options)
+
+
+def _run_joint_search(request, *, automatic=False, **options):
+    config = request.problem.problems[0].config
+    strategy = effective_strategy(config, automatic)
+    if request.resume_checkpoints is not None or strategy == "global":
+        return _run_global_joint(request, **options)
+    if strategy == "local":
+        return run_joint_fit(request, strategy="local", **options)
+    stages = joint_refinements(request, progress=options.get("progress"), cancelled=options.get("cancelled"))
+    return joint_search_with_strategy(
+        request, stages=stages, assess=_assess_joint_refinement, run=_run_global_joint, **options
+    )
+
+
+def _encode_custom_joint_values(prepared, problem, values):
+    local_vectors = {
+        item.dataset_id: encode_physical_vector(item.problem, values[item.dataset_id]) for item in prepared
+    }
+    return custom_joint_start_vector(problem, local_vectors, initial_joint_vector(problem))
+
+
+def _custom_joint_start(prepared, problem):
+    current = {
+        item.dataset_id: values_by_name(item.problem, encode_physical_vector(item.problem, {})) for item in prepared
+    }
+    sources = {
+        item.dataset_id: {setting.name: setting.initial_source for setting in item.updated_dataset.parameter_settings}
+        for item in prepared
+    }
+    variables = tuple(
+        (
+            variable.name,
+            tuple((member.dataset_id, member.parameter_name) for member in variable.members),
+        )
+        for variable in problem.global_variables
+        if len(variable.members) > 1
+    )
+    return custom_joint_vector(
+        current,
+        sources,
+        variables,
+        encode=lambda values: _encode_custom_joint_values(prepared, problem, values),
+    )
+
+
+def _optional_custom_joint_start(prepared, problem, project=None):
+    config = project.fit_config if project is not None else prepared[0].problem.config
+    if config.batch_fit_mode != "custom-joint":
+        return None
+    if any(item.updated_dataset.checkpoint is not None for item in prepared):
+        return None
+    if effective_strategy(config, False) == "global":
+        return None
+    return _custom_joint_start(prepared, problem)
 
 
 def _reconciled_settings(
@@ -368,7 +470,7 @@ def fit_prepared_dataset(
         local_workers=local_workers,
         profile_names=profile_names,
         fit_search_request=FitSearchRequest,
-        run_fit_search=partial(_run_skippable_search, run_fit_search),
+        run_fit_search=partial(_run_single_search, initials=prepared.initials),
         recover_profile_basin=recover_profile_basin,
         continue_profile_basin=continue_profile_basin,
         analysis_request=AnalysisRequest,
@@ -414,7 +516,7 @@ def fit_automatic_prepared_dataset(
         checkpoint=checkpoint,
         local_workers=local_workers,
         fit_search_request=FitSearchRequest,
-        run_fit_search=partial(_run_skippable_search, run_fit_search),
+        run_fit_search=partial(_run_single_search, initials=prepared.initials),
         analysis_request=AnalysisRequest,
         run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,
@@ -687,7 +789,7 @@ def fit_automatic_joint_group(
         compile_joint_problem=compile_joint_problem,
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
-        run_joint_fit=partial(_run_skippable_search, run_joint_fit),
+        run_joint_fit=partial(_run_joint_search, automatic=True),
         continue_joint_search=continue_joint_search,
         assess_automatic_quality=assess_automatic_quality,
         # A profile request re-analyzes the same joint point; share its exact-owner cache.
@@ -716,13 +818,22 @@ def fit_joint_datasets(
         checkpoint=checkpoint,
         compile_joint_problem=compile_joint_problem,
         joint_fit_request=JointFitRequest,
-        run_joint_fit=partial(_run_skippable_search, run_joint_fit),
+        run_joint_fit=_run_joint_search,
         analyze_joint_searches=_analyze_joint_searches,
+        custom_joint_start=_optional_custom_joint_start,
     )
 
 
-def preflight_fit(project: XrrProject) -> FitReadiness:
+def preflight_fit(
+    project: XrrProject, *, strategy: str | None = None, batch_fit_mode: str | None = None
+) -> FitReadiness:
     """Load and compile the complete declared fit without mutating the project."""
+    try:
+        project, automatic = resolve_fit(project, strategy=strategy, batch_fit_mode=batch_fit_mode)
+    except ValueError as error:
+        return FitReadiness(False, str(error))
+    if automatic:
+        return preflight_automatic_fit(project)
     return _operations.preflight_fit(
         project,
         prepare_dataset_fit=prepare_dataset_fit,
@@ -731,6 +842,7 @@ def preflight_fit(project: XrrProject) -> FitReadiness:
         evaluate_declared_initial=evaluate_declared_initial,
         initial_joint_vector=initial_joint_vector,
         evaluate_joint_vector=evaluate_joint_vector,
+        custom_joint_start=_optional_custom_joint_start,
     )
 
 
@@ -744,8 +856,15 @@ def _automatic_dataset_ids(
 def preflight_automatic_fit(
     project: XrrProject,
     import_batch_id: str | None = None,
+    *,
+    strategy: str | None = None,
+    batch_fit_mode: str | None = None,
 ) -> FitReadiness:
     """Validate only runnable automatic datasets without mutating state."""
+    try:
+        project, _ = resolve_fit(project, automatic=True, strategy=strategy, batch_fit_mode=batch_fit_mode)
+    except ValueError as error:
+        return FitReadiness(False, str(error))
     return _operations.preflight_automatic_fit(
         project,
         import_batch_id,
@@ -760,16 +879,27 @@ def fit_automatically(
     import_batch_id: str | None = None,
     progress_callback: ProgressCallback | None = None,
     checkpoint_callback: CheckpointCallback | None = None,
+    *,
+    strategy: str | None = None,
+    batch_fit_mode: str | None = None,
+    history_read: bool = True,
+    history_write: bool = True,
 ) -> ProjectFitResult:
     """Run the persisted automatic route through the batch transaction."""
     from xrr_fitter.services.batch import fit_automatic_transaction
 
+    project, _ = resolve_fit(project, automatic=True, strategy=strategy, batch_fit_mode=batch_fit_mode)
     return _operations.fit_automatically(
         project,
         import_batch_id,
         progress_callback,
         checkpoint_callback,
-        fit_automatic_transaction=fit_automatic_transaction,
+        fit_automatic_transaction=with_history(
+            fit_automatic_transaction,
+            automatic=True,
+            store=HistoryStore.from_environment(read_enabled=history_read, write_enabled=history_write),
+            assess=assess_automatic_quality,
+        ),
         prepare_dataset_fit=prepare_dataset_fit,
         validate_parameter_priors=_validate_parameter_priors,
         evaluate_declared_initial=evaluate_declared_initial,
@@ -783,6 +913,9 @@ def _dispatch_project(
     progress_callback: ProgressCallback | None,
     checkpoint_callback: CheckpointCallback | None,
     cancelled: CancellationProbe | None,
+    *,
+    store=None,
+    pending=None,
 ) -> ProjectFitResult:
     from xrr_fitter.services.batch import fit_project_transaction
 
@@ -792,7 +925,9 @@ def _dispatch_project(
         checkpoint_callback,
         cancelled,
         preflight_fit=preflight_fit,
-        fit_project_transaction=fit_project_transaction,
+        fit_project_transaction=with_history(
+            fit_project_transaction, automatic=False, store=store, pending=pending, assess=assess_automatic_quality
+        ),
         prepare_dataset_fit=prepare_dataset_fit,
         fit_prepared_dataset=fit_prepared_dataset,
         fit_joint_datasets=fit_joint_datasets,
@@ -803,9 +938,30 @@ def fit_project(
     project: XrrProject,
     progress_callback: ProgressCallback | None = None,
     checkpoint_callback: CheckpointCallback | None = None,
+    *,
+    strategy: str | None = None,
+    batch_fit_mode: str | None = None,
+    history_read: bool = True,
+    history_write: bool = True,
 ) -> ProjectFitResult:
     """Dispatch a synchronous fit through the batch transaction owner."""
-    return _dispatch_project(project, progress_callback, checkpoint_callback, None)
+    project, automatic = resolve_fit(project, strategy=strategy, batch_fit_mode=batch_fit_mode)
+    if automatic:
+        return fit_automatically(
+            project,
+            None,
+            progress_callback,
+            checkpoint_callback,
+            history_read=history_read,
+            history_write=history_write,
+        )
+    return _dispatch_project(
+        project,
+        progress_callback,
+        checkpoint_callback,
+        None,
+        store=HistoryStore.from_environment(read_enabled=history_read, write_enabled=history_write),
+    )
 
 
 def _mcmc_problem(project: XrrProject, dataset_id: str):
@@ -876,12 +1032,17 @@ def fit_worker_handler(
     progress_callback: ProgressCallback | None,
     checkpoint_callback: CheckpointCallback | None,
     cancelled: CancellationProbe | None,
+    *,
+    store=None,
+    pending=None,
 ) -> ProjectFitResult:
     return _dispatch_project(
         project,
         progress_callback,
         checkpoint_callback,
         cancelled,
+        store=store,
+        pending=pending,
     )
 
 
@@ -891,6 +1052,9 @@ def automatic_worker_handler(
     progress_callback: ProgressCallback | None,
     checkpoint_callback: CheckpointCallback | None,
     cancelled: CancellationProbe | None,
+    *,
+    store=None,
+    pending=None,
 ) -> ProjectFitResult:
     from xrr_fitter.services.batch import fit_automatic_transaction
 
@@ -900,7 +1064,9 @@ def automatic_worker_handler(
         progress_callback,
         checkpoint_callback,
         cancelled,
-        fit_automatic_transaction=fit_automatic_transaction,
+        fit_automatic_transaction=with_history(
+            fit_automatic_transaction, automatic=True, store=store, pending=pending, assess=assess_automatic_quality
+        ),
         prepare_dataset_fit=prepare_dataset_fit,
         validate_parameter_priors=_validate_parameter_priors,
         evaluate_declared_initial=evaluate_declared_initial,
