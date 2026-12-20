@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtWidgets import QApplication, QToolButton
+from PySide6.QtWidgets import QApplication, QLabel, QToolButton
 from tests.gui.fit_feedback_cases import with_checkpoint
 from tests.gui.test_fit_progress import _FakeJob, _project
 from tests.gui.test_fit_route_is_named import _automatic
@@ -154,6 +154,17 @@ def test_explicit_auto_joint_uses_the_automatic_primary_route(qtbot, tmp_path) -
     qtbot.addWidget(window)
 
     assert window.fit_route_key() == "automatic"
+    assert window.findChild(QLabel, "batchModeStatus").text() == "自动联合"
+    assert window.findChild(QLabel, "inspectorLiveMetricsSubtitle").text() == "自动联合"
+
+
+def test_auto_joint_with_no_eligible_members_keeps_automatic_preflight(qtbot, tmp_path) -> None:
+    window = MainWindow(ProjectDocument(_project(tmp_path, count=2)))
+    qtbot.addWidget(window)
+    window.fit_panel.set_fit_intent(batch_fit_mode="auto-joint")
+
+    assert window.fit_route_key() == "automatic"
+    assert not window._fit_readiness().ready
 
 
 def test_selecting_auto_joint_uses_and_displays_automatic_strategy_even_in_expert_mode(qtbot, tmp_path) -> None:
@@ -180,6 +191,8 @@ def test_selecting_auto_joint_uses_and_displays_automatic_strategy_even_in_exper
     assert window.fit_panel._route == "automatic"
     assert window.fit_strategy_segment.value() == "global"
     assert window.fit_panel.strategy_selector.currentData() == "global"
+    assert window.fit_panel.start_button.isHidden() and not window.fit_panel.automatic_button.isHidden()
+    assert not window.batch_mode_action.isVisible()
 
 
 def test_batch_selector_change_does_not_pin_the_visible_default_strategy(qtbot, tmp_path) -> None:

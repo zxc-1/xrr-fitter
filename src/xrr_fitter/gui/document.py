@@ -298,8 +298,8 @@ class ProjectDocument(QObject):
     def _emit_undo_state(self) -> None:
         self.undo_state_changed.emit(self.can_undo, self.can_redo)
 
-    def new(self) -> None:
-        project = api.new_project()
+    def new(self, project: api.XrrProject | None = None) -> None:
+        project = api.new_project() if project is None else project
         validation = api.inspect_sources(project)
         self._precommit_project(project)
         self._project = project

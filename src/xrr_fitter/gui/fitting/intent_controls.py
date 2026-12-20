@@ -103,7 +103,18 @@ class IntentControls:
             }.items()
             if value is not None
         }
-        updated = api.set_fit_config(current, replace(current.fit_config, **updates))
+        updated = current
+        if batch_fit_mode is not None:
+            if batch_fit_mode == "custom-joint" and len(current.datasets) < 2:
+                message = "自定义联合拟合至少需要两个数据集"
+                self.panel._show_status(message, kind="warn")
+                self.panel.intent_rejected.emit(message)
+                self.sync()
+                return False
+            # Shared-parameter editing follows the project's layout, not the run override.
+            mode = "joint" if batch_fit_mode == "custom-joint" else "independent"
+            updated = api.set_batch_mode(current, mode)
+        updated = api.set_fit_config(updated, replace(current.fit_config, **updates))
         if updated is current:
             return True
         if not self.panel._confirm_intent_change("修改拟合意图", current, updated):

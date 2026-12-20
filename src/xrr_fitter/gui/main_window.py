@@ -474,7 +474,7 @@ class MainWindow(QMainWindow):
         if self.document.is_dirty and not discard_unsaved:
             raise RuntimeError("unsaved project changes require explicit discard")
         with self.autosave.discard_after_replacement():
-            self.document.new()
+            self.document.new(_new_gui_project())
 
     def open_project(
         self,
@@ -584,11 +584,9 @@ class MainWindow(QMainWindow):
 
     def _uses_automatic_fit(self) -> bool:
         project = self.document.project
-        if not self._could_fit_automatically():
-            return False
         if project.fit_config.batch_fit_mode == "auto-joint":
             return True
-        return not project.ui_state.expert_mode
+        return self._could_fit_automatically() and not project.ui_state.expert_mode
 
     def fit_route(self) -> tuple[str, str]:
         """Name the route 一键拟合 takes right now, with one line on what it does.

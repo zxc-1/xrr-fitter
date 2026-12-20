@@ -500,7 +500,7 @@ def _sync_mode_segment(window: QWidget, *, guided: bool) -> None:
 
 
 def _should_show_batch_mode(window: QWidget, *, welcome: bool, guided: bool) -> bool:
-    if welcome or guided:
+    if welcome or guided or window.document.project.fit_config.batch_fit_mode == "auto-joint":
         return False
     return _canvas_shows_reflectivity(window) or len(window.document.project.datasets) >= 2
 
@@ -1035,8 +1035,13 @@ def _connect_batch_segment(window: QWidget) -> None:
 
 
 def _connect_fit_intent_segment(window: QWidget) -> None:
-    window.fit_batch_mode_segment.chosen.connect(lambda value: window.fit_panel.set_fit_intent(batch_fit_mode=value))
-    window.fit_strategy_segment.chosen.connect(lambda value: window.fit_panel.set_fit_intent(strategy=value))
+    def choose(**selection: str) -> None:
+        if not window.fit_panel.set_fit_intent(**selection):
+            _sync_fit_intent_segment(window)
+
+    window.fit_batch_mode_segment.chosen.connect(lambda value: choose(batch_fit_mode=value))
+    window.fit_strategy_segment.chosen.connect(lambda value: choose(strategy=value))
+    window.fit_panel.intent_rejected.connect(lambda text: window.statusBar().showMessage(text, REFUSAL_MESSAGE_MS))
     window.document.project_changed.connect(lambda _project: _sync_fit_intent_segment(window))
     window.fit_panel.running_changed.connect(lambda running: window.fit_intent_group.setEnabled(not running))
     _sync_fit_intent_segment(window)
@@ -1399,7 +1404,9 @@ def _write_context(window: QWidget) -> None:
         dataset_label.setText(_active_dataset_text(window))
     batch_label = window.findChild(QLabel, "batchModeStatus")
     if batch_label is not None:
-        batch_label.setText(BATCH_MODE_TEXTS.get(window.document.project.batch_mode, ""))
+        project = window.document.project
+        text = BATCH_MODE_TEXTS.get(project.batch_mode, "")
+        batch_label.setText("自动联合" if project.fit_config.batch_fit_mode == "auto-joint" else text)
 
 
 def refresh_status(window: QWidget, readiness: object, running: str | None = None) -> None:

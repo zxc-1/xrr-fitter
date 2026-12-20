@@ -47,6 +47,7 @@ class FitPanel(QWidget):
     result_published = Signal(object)
     checkpoint_published = Signal(object)
     operation_failed = Signal(object)
+    intent_rejected = Signal(str)
     preview_available = Signal(object, object)
     # 停止与强制停止能不能按变了。菜单、命令栏那几枚是同一条命令的别的入口，跟着这一声改。
     stop_state_changed = Signal()
@@ -271,9 +272,6 @@ class FitPanel(QWidget):
 
     def _sync_fit_intent_controls(self) -> None:
         self.intent_controls.sync()
-
-    def _intent_selector_changed(self, *_args: object) -> None:
-        self.intent_controls._selector_changed(*_args)
 
     def set_fit_intent(self, *, strategy: str | None = None, batch_fit_mode: str | None = None) -> bool:
         return self.intent_controls.set_fit_intent(strategy=strategy, batch_fit_mode=batch_fit_mode)
@@ -535,6 +533,9 @@ class FitPanel(QWidget):
     def set_batch_mode(self, mode: str) -> bool:
         """Switch the batch mode; False when nothing changed or the reader kept their results."""
         current = self.document.project
+        if current.fit_config.batch_fit_mode is not None and mode in {"joint", "independent"}:
+            choice = "custom-joint" if mode == "joint" else "independent"
+            return choice != current.fit_config.batch_fit_mode and self.set_fit_intent(batch_fit_mode=choice)
         updated = api.set_batch_mode(current, mode)
         if updated is current or not self._may_drop_fit_work("切换批量模式", current, updated):
             return False
@@ -647,10 +648,14 @@ class FitPanel(QWidget):
 
     def _sync_mode_visibility(self, running: bool | None = None) -> None:
         # 跑起来之后两枚启动键都按不动，留在原位只是两块灰，还把真正要用的三个命令挤到一边。
-        # 专家两条路都要；未开高级选项时只露本次路线那一枚（``set_route``）。
+        # 只有独立和旧工程允许专家在两条启动路线之间选择。
         active = self.is_running if running is None else running
-        expert = self.document.project.ui_state.expert_mode
+        project = self.document.project
+        choice = project.fit_config.batch_fit_mode
+        expert = project.ui_state.expert_mode and choice in {None, "independent"}
         routed_by_table = self._route in {"manual", "joint"}
+        if choice in {"auto-joint", "custom-joint"}:
+            routed_by_table = choice == "custom-joint"
         self.start_button.setVisible((expert or routed_by_table) and not active)
         self.automatic_button.setVisible((expert or not routed_by_table) and not active)
 
@@ -676,6 +681,9 @@ class FitPanel(QWidget):
         self._sync_studio_buttons(active, can_request, skip_ok)
         self.force_button.setEnabled(active and not self._force_requested)
         self.noise_selector.setEnabled(not active)
+        self.batch_fit_mode_selector.setEnabled(not active)
+        self.strategy_selector.setEnabled(not active)
+        self.intent_controls.review_actions.setEnabled(not active)
         self.skip_profiles_check.setEnabled(not active)
         self._refresh_start_label()
         self.stop_state_changed.emit()

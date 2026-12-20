@@ -798,6 +798,8 @@ def _name_card_after_batch_mode(window, card: QWidget, name: str) -> None:
 
     def restate(project) -> None:
         text = labels.get(project.batch_mode, "")
+        if project.fit_config.batch_fit_mode == "auto-joint":
+            text = "自动联合"
         caption.setText(text)
         # ``titled_card`` 拿副标题当 tooltip，而这一句是 ``ElidingLabel``：换了可见文字
         # 不换 tooltip，被省略时读者悬停读到的就是上一个模式。
