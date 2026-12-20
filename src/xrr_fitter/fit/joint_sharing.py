@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from xrr_fitter.evaluation import encode_physical_vector
+from xrr_fitter.evaluation import encode_physical_vector, roughness_dynamic_uppers, values_by_name
 from xrr_fitter.fit.joint_constraints import apply_joint_constraints
 from xrr_fitter.fit.joint_roughness import (
     apply_shared_roughness,
@@ -174,6 +174,52 @@ def initial_joint_vector(problem: object) -> np.ndarray:
     apply_joint_constraints(problem, local, roughness=False)
     initialize_shared_roughness(problem, global_unit, local)
     return global_unit
+
+
+def _shared_custom_start(problem: object, variable: object, local_vectors: dict[str, np.ndarray]) -> float:
+    from xrr_fitter.fit.joint_roughness import _shared_physical_to_unit
+
+    layouts = []
+    for member in variable.members:
+        index = problem.dataset_ids.index(member.dataset_id)
+        local_problem = problem.problems[index]
+        vector = local_vectors[member.dataset_id]
+        definition = _definition(local_problem, member.parameter_name)
+        dynamic = roughness_dynamic_uppers(local_problem, vector)[member.parameter_name]
+        layouts.append((definition, min(definition.upper, dynamic)))
+    first = variable.members[0]
+    index = problem.dataset_ids.index(first.dataset_id)
+    physical = values_by_name(problem.problems[index], local_vectors[first.dataset_id])[first.parameter_name]
+    lower = max(definition.lower for definition, _upper in layouts)
+    upper = min(cap for _definition_value, cap in layouts)
+    if not lower <= physical <= upper:
+        members = ", ".join(f"{item.dataset_id}/{item.parameter_name}" for item in variable.members)
+        raise ValueError(
+            f"custom joint initial value outside shared bounds [{lower:g}, {upper:g}]: {variable.name} ({members})"
+        )
+    return _shared_physical_to_unit(layouts[0][0], physical, dynamic_upper=upper)
+
+
+def custom_joint_start_vector(
+    problem: object,
+    local_vectors: dict[str, np.ndarray],
+    initial: np.ndarray,
+) -> np.ndarray:
+    """Assemble local physical starts into one validated global vector."""
+    result = initial.copy()
+    for index, variable in enumerate(problem.global_variables):
+        member = variable.members[0]
+        local_problem = problem.problems[problem.dataset_ids.index(member.dataset_id)]
+        if variable.transform == "shared_roughness_physical":
+            result[index] = _shared_custom_start(problem, variable, local_vectors)
+            continue
+        coordinate_index = next(
+            local_index
+            for local_index, coordinate in enumerate(local_problem.variables)
+            if coordinate.name == member.parameter_name
+        )
+        result[index] = local_vectors[member.dataset_id][coordinate_index]
+    return _validated_global_unit(problem, result)
 
 
 def validated_joint_initial_vector(

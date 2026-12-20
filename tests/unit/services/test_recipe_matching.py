@@ -1,0 +1,142 @@
+from dataclasses import replace
+
+import pytest
+from tests.integration.test_automatic_publication_roundtrip import SINGLE_THICKNESS, _synthetic_project
+
+import xrr_fitter.api as api
+from xrr_fitter.services.fitting import prepare_dataset_fit, service_seed_branches
+from xrr_fitter.services.recipe_matching import fill_defaults, physical_signature, rank_current
+from xrr_fitter.services.recipe_snapshot import candidate_values, make_record
+
+
+def test_rank_uses_new_curve_and_stable_ties():
+    assert rank_current([("old", 1.2), ("b", 0.2), ("a", 0.2), ("bad", float("inf"))]) == ("a", "b", "old")
+
+
+def test_fill_defaults_preserves_user_thickness_and_lock():
+    current = {"mo": 28.0, "si": 42.0, "density": 1.0, "roughness": 4.0}
+    record = {"mo": 28.3, "si": 41.8, "density": 0.97, "roughness": 3.2}
+    result = fill_defaults(current, record, allowed={"density"})
+    assert result == {"mo": 28.0, "si": 42.0, "density": 0.97, "roughness": 4.0}
+    assert current["density"] == 1.0
+
+
+def test_fill_defaults_only_uses_default_sourced_values():
+    current = {"density": 1.0, "roughness": 4.0}
+    sources = {"density": "default", "roughness": "user"}
+    assert fill_defaults(current, {"density": 0.97, "roughness": 3.2}, allowed=set(current), sources=sources) == {
+        "density": 0.97,
+        "roughness": 4.0,
+    }
+
+
+def test_physical_signature_ignores_batch_and_free_thickness():
+    value = {"import_batch_id": "a", "parameters": {"t": 28.0}, "free_parameters": ["t"], "periods": 20}
+    assert physical_signature(value) == physical_signature(dict(value, import_batch_id="b", parameters={"t": 41.0}))
+    assert physical_signature(value) != physical_signature(dict(value, periods=21))
+
+
+def prepared_single(project):
+    name = project.datasets[0].dataset_id
+    return prepare_dataset_fit(project, name, service_seed_branches(project)[0][name])
+
+
+@pytest.fixture(scope="module")
+def fitted(tmp_path_factory):
+    project = _synthetic_project(tmp_path_factory.mktemp("recipe"), False)
+    dataset = project.datasets[0]
+    settings = tuple(replace(s, initial_source="default") for s in dataset.parameter_settings)
+    project = replace(project, datasets=(replace(dataset, parameter_settings=settings),))
+    outcome = api.fit_project(project, strategy="smart")
+    return prepared_single(outcome.updated_project), outcome.datasets[0].fit_result
+
+
+def test_single_result_with_owned_residuals_is_reusable_only_for_other_measurements(fitted):
+    prepared, result = fitted
+    record = make_record(prepared, result, run_id="trial", passed=True)
+    assert record is not None and record.trusted and record.evidence_complete
+    assert set(record.source_summary) == {"measurement_id"}
+    assert record.parameter_metadata[SINGLE_THICKNESS]["unit"] == prepared.problem.parameter_definitions[0].unit
+    assert candidate_values(replace(prepared, dataset_id="renamed"), (record,)) == ()
+    other = replace(record, source_summary={"measurement_id": "other"})
+    assert candidate_values(prepared, (other,)) == (
+        (record.record_id, {SINGLE_THICKNESS: pytest.approx(73.5, abs=0.1)}),
+    )
+
+
+def test_rejects_incomplete_unowned_and_joint_evidence(fitted):
+    prepared, result = fitted
+    report = result.uncertainty
+    (member,) = report.member_residuals
+    assert make_record(prepared, result, run_id="trial", passed=False) is None
+    assert (
+        make_record(prepared, replace(result, confidence=api.ConfidenceClass.UNTRUSTED), run_id="trial", passed=True)
+        is None
+    )
+    for invalid in (
+        replace(report, member_residuals=()),
+        replace(report, candidate_id="other"),
+        replace(report, member_residuals=(replace(member, owner_sha256="a" * 64),)),
+        replace(
+            report,
+            bootstrap_performed=False,
+            bootstrap_evidence=None,
+            bootstrap_intervals=(),
+            parameter_members=((api.ParameterReference("P1", SINGLE_THICKNESS),),),
+        ),
+    ):
+        assert make_record(prepared, replace(result, uncertainty=invalid), run_id="trial", passed=True) is None
+    preview = replace(prepared.problem, config=replace(prepared.problem.config, skip_profiles=True))
+    assert make_record(replace(prepared, problem=preview), result, run_id="trial", passed=True) is None
+
+
+@pytest.fixture(scope="module")
+def historical(fitted):
+    record = make_record(*fitted, run_id="trial", passed=True)
+    return replace(record, source_summary={"measurement_id": "other"})
+
+
+@pytest.mark.parametrize("source", [None, "user", "result"])
+def test_does_not_replace_unknown_or_explicit_values(fitted, historical, source):
+    prepared, _ = fitted
+    dataset = prepared.updated_dataset
+    settings = tuple(replace(s, initial_source=source) for s in dataset.parameter_settings)
+    assert (
+        candidate_values(
+            replace(prepared, updated_dataset=replace(dataset, parameter_settings=settings)), (historical,)
+        )
+        == ()
+    )
+
+
+def test_matching_rejects_ineligible_wrong_units_and_out_of_range(fitted, historical):
+    prepared, _ = fitted
+    for invalid in (
+        replace(historical, quality="review"),
+        replace(historical, excluded=True),
+        replace(historical, parameters={SINGLE_THICKNESS: 1e8}),
+        replace(historical, algorithm_version="old"),
+        replace(historical, parameter_metadata={SINGLE_THICKNESS: {"unit": "nm"}}),
+    ):
+        assert candidate_values(prepared, (invalid,)) == ()
+
+
+def test_matching_preserves_free_thickness_but_checks_beam_material_and_locks(fitted, historical):
+    prepared, _ = fitted
+    dataset = prepared.updated_dataset
+    changed = replace(dataset, beam=replace(dataset.beam, wavelength_a=1.2))
+    assert candidate_values(replace(prepared, updated_dataset=changed), (historical,)) == ()
+    structure = prepared.problem.structure
+    (layer,) = structure.components
+    material = api.MaterialSpec(layer.material.name, None, None, 22e-6 + 0j)
+    changed = replace(structure, components=(replace(layer, material=material),))
+    other = replace(prepared.problem, structure=changed)
+    assert candidate_values(replace(prepared, problem=other), (historical,)) == ()
+    settings = dataset.parameter_settings
+    changed = replace(
+        dataset, parameter_settings=(*settings[:-1], replace(settings[-1], freedom=api.ParameterFreedom.FIXED))
+    )
+    assert candidate_values(replace(prepared, updated_dataset=changed), (historical,)) == ()
+    changed = replace(structure, components=(replace(layer, thickness_a=72.0),))
+    other = replace(prepared.problem, structure=changed)
+    assert candidate_values(replace(prepared, problem=other), (historical,))
