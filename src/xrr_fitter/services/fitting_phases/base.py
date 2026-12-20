@@ -235,7 +235,7 @@ def _search_with_profile_recovery(
         task_runner=task_runner,
     )
     candidate = search.best_candidate
-    if candidate is None or search.terminated_early:
+    if candidate is None or search.terminated_early or prepared.problem.config.skip_profiles:
         return search
     objective = candidate_selection_objective(candidate)
     if progress is not None:

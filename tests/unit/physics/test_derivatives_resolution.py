@@ -19,68 +19,36 @@ def test_analytic_tangent_matches_centered_difference() -> None:
 
 
 @pytest.mark.parametrize("count", (0, 1, 2, 6))
-def test_compose_batches_periodic_tangent_product_rule(monkeypatch, count) -> None:
-    module = import_module("xrr_fitter.physics.derivatives")
-    rng = np.random.default_rng(20240607)
-
-    def complex_values(*shape: int) -> np.ndarray:
-        return rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
-
-    left = complex_values(20, 2, 2)
-    right = complex_values(20, 2, 2)
-    left_tangent = complex_values(20, 2, 2, count)
-    right_tangent = complex_values(20, 2, 2, count)
-    expected_matrix = np.empty_like(left)
-    expected_tangent = np.empty_like(left_tangent)
-    for row in range(2):
-        for column in range(2):
-            expected_matrix[:, row, column] = (
-                left[:, row, 0] * right[:, 0, column] + left[:, row, 1] * right[:, 1, column]
-            )
-            expected_tangent[:, row, column] = (
-                left_tangent[:, row, 0] * right[:, 0, column, None]
-                + left[:, row, 0, None] * right_tangent[:, 0, column]
-                + left_tangent[:, row, 1] * right[:, 1, column, None]
-                + left[:, row, 1, None] * right_tangent[:, 1, column]
-            )
-    expected = module._normalize(expected_matrix, expected_tangent)
-    # Keep the original contraction as a byte-level reference for solver trajectories.
-    reference = np.einsum("qijp,qjk->qikp", left_tangent, right, optimize=True)
-    reference += (left @ right_tangent.reshape(20, 2, 2 * count)).reshape(right_tangent.shape)
-    normalized = module._normalize(expected_matrix, reference)
-    calls: list[str] = []
-    original_einsum = np.einsum
-
-    def audited_einsum(subscripts, *operands, **kwargs):
-        calls.append(subscripts)
-        return original_einsum(subscripts, *operands, **kwargs)
-
-    monkeypatch.setattr(np, "einsum", audited_einsum)
-    actual = module._compose(left, left_tangent, right, right_tangent)
-
-    # A single column takes the matrix-vector route, with different rounding.
-    assert calls == (["qijp,qjk->qikp"] if count < 2 else [])
-    assert actual[1].tobytes() == normalized[1].tobytes()
-    np.testing.assert_allclose(actual[0], expected[0], rtol=1e-14, atol=1e-16)
-    np.testing.assert_allclose(actual[1], expected[1], rtol=1e-14, atol=1e-16)
+def test_periodic_jacobian_matches_expanded_across_parameter_counts(count: int) -> None:
+    repeats = 6
+    thickness = np.array([0] + [28, 42] * repeats + [0], float)
+    sld = np.array([0j] + [55e-6 + 1.4e-6j, 20e-6 + 0.2e-6j] * repeats + [24e-6 + 0.3e-6j])
+    roughness = np.array([2.5, 4] + [3, 4] * (repeats - 1) + [5], float)
+    expanded = SlabStack(thickness, sld, roughness)
+    periodic = SlabStack(thickness, sld, roughness, (PeriodicSpan(1, 2, repeats),))
+    q = np.linspace(0.01, 0.35, 40)
+    base_tangents = _tangents(expanded, q, count=max(count, 3))
+    tangents = tuple(arr[:, :count] for arr in base_tangents)
+    expected = parratt_reflectivity_jacobian(q, expanded, *tangents)
+    actual = parratt_reflectivity_jacobian(q, periodic, *tangents)
+    np.testing.assert_allclose(actual[0], expected[0], rtol=5e-12, atol=2e-14)
+    np.testing.assert_allclose(actual[1], expected[1], rtol=2e-9, atol=2e-10)
 
 
-def test_mobius_primal_and_tangent_share_one_scale_per_query(monkeypatch):
-    module = import_module("xrr_fitter.physics.derivatives")
-    matrix = np.array([[[1j, 2], [3, 4]], [[2e-80, 1j], [5j, 3]]])
-    tangent = np.broadcast_to(matrix[..., None], (2, 2, 2, 3)).copy()
-    calls = []
-    original = np.reciprocal
-
-    def reciprocal(values):
-        calls.append(values.shape)
-        return original(values)
-
-    monkeypatch.setattr(np, "reciprocal", reciprocal)
-    primal, derivative = module._normalize(matrix.copy(), tangent.copy())
-    assert calls == [(2,)]
-    np.testing.assert_array_equal(primal, matrix / np.array([4, 5])[:, None, None])
-    np.testing.assert_array_equal(derivative, tangent / np.array([4, 5])[:, None, None, None])
+def test_deep_absorbing_periodic_jacobian_stays_normalized_without_underflow_collapse() -> None:
+    repeats = 200
+    thickness = np.array([0] + [35.0, 45.0] * repeats + [0], float)
+    sld = np.array([0j] + [60e-6 + 8e-6j, 20e-6 + 2e-6j] * repeats + [24e-6 + 0.5e-6j])
+    roughness = np.array([2.0, 3.0] + [2.5, 3.0] * (repeats - 1) + [4.0], float)
+    expanded = SlabStack(thickness, sld, roughness)
+    periodic = SlabStack(thickness, sld, roughness, (PeriodicSpan(1, 2, repeats),))
+    q = np.geomspace(2e-3, 0.4, 60)
+    tangents = _tangents(expanded, q, count=3)
+    expected = parratt_reflectivity_jacobian(q, expanded, *tangents)
+    actual = parratt_reflectivity_jacobian(q, periodic, *tangents)
+    assert np.all(np.isfinite(actual[0])) and np.all(np.isfinite(actual[1]))
+    np.testing.assert_allclose(actual[0], expected[0], rtol=5e-11, atol=1e-14)
+    np.testing.assert_allclose(actual[1], expected[1], rtol=5e-8, atol=1e-10)
 
 
 def test_quadrature_jacobian_reuses_fine_tangent_values_for_order_selection() -> None:

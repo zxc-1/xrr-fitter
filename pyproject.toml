@@ -39,6 +39,10 @@ test = [
   "refnx @ git+https://github.com/refnx/refnx.git@3d3808f66a14a8200eba020f8dff53f4d1e059bc",
 ]
 
+[tool.setuptools.package-dir]
+"" = "src"
+tools = "tools"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["xrr_fitter*"]
@@ -46,6 +50,13 @@ namespaces = false
 
 [tool.setuptools.dynamic]
 version = {attr = "xrr_fitter.version.__version__"}
+
+[tool.setuptools.cmdclass]
+build_ext = "tools.c_extension_build.DeterministicBuildExt"
+
+[[tool.setuptools.ext-modules]]
+name = "xrr_fitter.physics._kernel"
+sources = ["src/xrr_fitter/physics/_kernel.c"]
 
 # Extra direct requirements needed to freeze the Windows standalone executable.
 # Deliberately not an optional-dependencies group: every extras group is injected

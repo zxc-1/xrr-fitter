@@ -186,6 +186,8 @@ FIT_RUNTIME_MODULE_TOKENS = {"executor", "ipc", "process", "queue", "worker"}
 # Frozen Windows builds need freeze_support() in every process entry point, so
 # both the GUI launcher and the headless CLI launcher carry the same exception.
 FREEZE_SUPPORT_ENTRY_POINTS = {"__main__", "cli.main"}
+KERNEL_MODULE = "physics._kernel"
+KERNEL_ALLOWED_IMPORTERS = {"physics.parratt"}
 
 
 @dataclass(frozen=True)
@@ -444,13 +446,20 @@ def _wildcard_violations(module: str, tree: ast.AST) -> list[RuleViolation]:
     ]
 
 
+def _kernel_violations(module: str, targets: set[str], node: ast.AST) -> list[RuleViolation]:
+    if KERNEL_MODULE in targets and module not in KERNEL_ALLOWED_IMPORTERS:
+        return [_violation("kernel-boundary", module, KERNEL_MODULE, node)]
+    return []
+
+
 def _module_violations(module: str, source: str, known_modules: set[str]) -> tuple[RuleViolation, ...]:
     tree = ast.parse(source, filename=module)
-    targets = _internal_targets(tree, module, known_modules)
+    targets = _internal_targets(tree, module, known_modules | {KERNEL_MODULE})
     violations = [
         *_package_violations(module, targets, tree),
         *_model_violations(module, targets, tree),
         *_services_violations(module, targets, tree),
+        *_kernel_violations(module, targets, tree),
         *_third_party_violations(module, tree),
         *_process_violations(module, tree),
         *_wildcard_violations(module, tree),

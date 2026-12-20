@@ -23,6 +23,7 @@ STALL_SECONDS = 300
 SLOW_SECONDS = 30
 STALL_STREAM = pytest.StashKey()
 PROGRESS_LOG = pytest.StashKey()
+LIVE_QT_WIDGETS = pytest.StashKey()
 
 
 class ProgressLog:
@@ -161,6 +162,26 @@ def pytest_runtest_protocol(item, nextitem):
         yield
     finally:
         progress.finish()
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_call(item):
+    yield
+    widgets = getattr(item, "qt_widgets", None)
+    if widgets:
+        item.stash[LIVE_QT_WIDGETS] = [live for ref, _ in widgets if (live := ref()) is not None]
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    yield
+    pinned = item.stash.get(LIVE_QT_WIDGETS, None)
+    if pinned:
+        from PySide6.QtCore import QCoreApplication, QEvent
+
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        pinned.clear()
 
 
 @pytest.fixture(scope="session", autouse=True)

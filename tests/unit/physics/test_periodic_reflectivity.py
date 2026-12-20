@@ -44,16 +44,14 @@ def _periodic(repeats: int = 20) -> tuple[SlabStack, SlabStack]:
     return SlabStack(thickness, sld, roughness, (PeriodicSpan(1, 2, repeats),)), SlabStack(thickness, sld, roughness)
 
 
-def test_periodic_optics_reuses_matching_layers_without_aliasing_different_interfaces():
-    from xrr_fitter.physics.parratt import _PeriodicOptics
-
-    periodic, _ = _periodic()
-    optics = _PeriodicOptics(np.linspace(0.01, 0.3, 100), periodic)
-    assert optics.kz_at(1) is optics.kz_at(3)
-    assert optics.interface_at(1) is optics.interface_at(3)
-    assert optics.interface_at(0) is not optics.interface_at(2)
-    assert optics.phase_at(1) is optics.phase_at(3)
-    assert optics.phase_at(1) is not optics.phase_at(2)
+def test_periodic_optics_preserves_distinct_top_interface_roughness():
+    periodic, expanded = _periodic()
+    q = np.linspace(0.05, 0.45, 100)
+    uniform_roughness = periodic.roughness_a.copy()
+    uniform_roughness[0] = uniform_roughness[2]
+    uniform = SlabStack(periodic.thickness_a, periodic.sld_a2, uniform_roughness, periodic.periodic_spans)
+    np.testing.assert_allclose(parratt_reflectivity(q, periodic), parratt_reflectivity(q, expanded), rtol=5e-12)
+    assert not np.allclose(parratt_reflectivity(q, periodic), parratt_reflectivity(q, uniform))
 
 
 def test_periodic_mobius_parratt_matches_expanded_recurrence() -> None:

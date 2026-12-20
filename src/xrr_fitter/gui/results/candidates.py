@@ -313,29 +313,28 @@ class CandidateList(QListWidget):
     ) -> None:
         """``adopted_id`` 缺省为推荐解：没存过选择时，导出用的就是它。"""
         adopted_id = recommended_id if adopted_id is None else adopted_id
-        blocker = QSignalBlocker(self)
-        self.clear()
-        selected_row = -1
-        ordered = _display_order(tuple(candidates), recommended_id)
-        best_obj = min(
-            (float(c.objective) for c in ordered if candidate_is_selectable(c)),
-            default=0.0,
-        )
-        twins = twin_rows(ordered)
-        for row, candidate in enumerate(ordered):
-            twin = None if twins[row] is None else ordered[twins[row]]
-            item = self._item(candidate, row, selected_id, recommended_id, adopted_id, confidence, twin, twins[row])
-            delta = (
-                f"ΔJ  {max(0.0, float(candidate.objective) - best_obj):.4f}"
-                if candidate_is_selectable(candidate)
-                else "未收敛"
+        with QSignalBlocker(self):
+            self.clear()
+            selected_row = -1
+            ordered = _display_order(tuple(candidates), recommended_id)
+            best_obj = min(
+                (float(c.objective) for c in ordered if candidate_is_selectable(c)),
+                default=0.0,
             )
-            item.setData(Qt.ItemDataRole.UserRole + 20, delta)
-            self.addItem(item)
-            if candidate.candidate_id == selected_id:
-                selected_row = row
-        self.setCurrentRow(selected_row)
-        del blocker
+            twins = twin_rows(ordered)
+            for row, candidate in enumerate(ordered):
+                twin = None if twins[row] is None else ordered[twins[row]]
+                item = self._item(candidate, row, selected_id, recommended_id, adopted_id, confidence, twin, twins[row])
+                delta = (
+                    f"ΔJ  {max(0.0, float(candidate.objective) - best_obj):.4f}"
+                    if candidate_is_selectable(candidate)
+                    else "未收敛"
+                )
+                item.setData(Qt.ItemDataRole.UserRole + 20, delta)
+                self.addItem(item)
+                if candidate.candidate_id == selected_id:
+                    selected_row = row
+            self.setCurrentRow(selected_row)
         # 行数变了高度就变了：这张列表按内容占高，不通知一次布局它还按上一份的行数占位。
         self.updateGeometry()
 
@@ -377,9 +376,8 @@ class CandidateList(QListWidget):
         return item
 
     def clear_candidates(self) -> None:
-        blocker = QSignalBlocker(self)
-        self.clear()
-        del blocker
+        with QSignalBlocker(self):
+            self.clear()
         self.updateGeometry()
 
     def candidate_count(self) -> int:

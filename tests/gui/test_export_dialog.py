@@ -323,6 +323,8 @@ def test_export_summary_dialog_uses_read_only_scrollable_text(qtbot) -> None:
     text = dialog.findChild(QPlainTextEdit, "exportSummaryText")
     buttons = dialog.findChild(QDialogButtonBox, "exportSummaryButtons")
 
+    from xrr_fitter.gui.dialog_template import widget_available_geometry
+
     assert isinstance(text, QPlainTextEdit)
     assert isinstance(buttons, QDialogButtonBox)
     dialog.show()
@@ -335,7 +337,7 @@ def test_export_summary_dialog_uses_read_only_scrollable_text(qtbot) -> None:
         text.toPlainText(),
         text.accessibleName(),
         text.verticalScrollBar().maximum() > 0,
-        dialog.height() <= dialog.screen().availableGeometry().height(),
+        dialog.height() <= widget_available_geometry(dialog).height(),
         bool(buttons.button(QDialogButtonBox.StandardButton.Close).accessibleName()),
     ) == ("导出完成", "导出完成", True, summary, "导出文件清单", True, True, True)
 

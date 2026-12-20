@@ -8,6 +8,7 @@ from dataclasses import replace
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -204,6 +205,7 @@ class FitPanel(QWidget):
         noise_row.addWidget(self.noise_selector, 1)
         layout.addLayout(noise_row)
         layout.addWidget(self.noise_requirements)
+        layout.addWidget(self.skip_profiles_check)
         layout.addWidget(self.route_label)
         layout.addWidget(self.command_bar)
         layout.addWidget(self.stop_help)
@@ -223,6 +225,11 @@ class FitPanel(QWidget):
         self.noise_requirements.setObjectName("noiseModelRequirements")
         self.noise_requirements.setWordWrap(True)
         self.noise_selector.currentIndexChanged.connect(self._noise_mode_selected)
+        self.skip_profiles_check = QCheckBox("快速预览（跳过似然剖面）")
+        self.skip_profiles_check.setObjectName("skipProfilesCheck")
+        self.skip_profiles_check.setAccessibleName("快速预览（跳过似然剖面）")
+        self.skip_profiles_check.setToolTip("跳过耗时的参数似然剖面扫描与盆地恢复，仅计算局部协方差估计")
+        self.skip_profiles_check.toggled.connect(self._skip_profiles_toggled)
 
     def _noise_mode_selected(self, _index: int) -> None:
         current = self.document.project
@@ -241,11 +248,20 @@ class FitPanel(QWidget):
         return not lost or dialogs.confirm_dropping_results(self, change, len(lost))
 
     def _sync_noise_selector(self) -> None:
-        mode = self.document.project.fit_config.noise_model
-        blocker = QSignalBlocker(self.noise_selector)
-        self.noise_selector.setCurrentIndex(self.noise_selector.findData(mode))
-        del blocker
+        fit_config = self.document.project.fit_config
+        mode = fit_config.noise_model
+        with QSignalBlocker(self.noise_selector):
+            self.noise_selector.setCurrentIndex(self.noise_selector.findData(mode))
+        with QSignalBlocker(self.skip_profiles_check):
+            self.skip_profiles_check.setChecked(fit_config.skip_profiles)
         self.noise_requirements.setText(NOISE_MODE_REQUIREMENTS[mode])
+
+    def _skip_profiles_toggled(self, checked: bool) -> None:
+        current = self.document.project
+        config = replace(current.fit_config, skip_profiles=bool(checked))
+        updated = api.set_fit_config(current, config)
+        if updated is not current:
+            self.document.replace_project(updated)
 
     def _connect_controller(self) -> None:
         self.controller.running_changed.connect(self._project_running_state)
@@ -613,6 +629,7 @@ class FitPanel(QWidget):
         self._sync_studio_buttons(active, can_request, skip_ok)
         self.force_button.setEnabled(active and not self._force_requested)
         self.noise_selector.setEnabled(not active)
+        self.skip_profiles_check.setEnabled(not active)
         self._refresh_start_label()
         self.stop_state_changed.emit()
 

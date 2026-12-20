@@ -56,6 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("robust_log", "gaussian", "poisson"),
         help="覆盖工程噪声模式；Gaussian 需要已知标准差，Poisson 声明输入为原始非负整数计数",
     )
+    fit.add_argument(
+        "--skip-profiles",
+        action="store_true",
+        help="跳过耗时的似然剖面扫描与盆地恢复（快速预览模式）",
+    )
     fit.add_argument("--output", help="把更新后的工程写到该路径")
     _add_progress_flag(fit)
 

@@ -44,6 +44,7 @@ from xrr_fitter.gui.dialog_template import (
     build_studio_modal_header,
     dialog_layout,
     style_dialog_buttons,
+    widget_available_geometry,
 )
 from xrr_fitter.gui.noise import NOISE_MODE_LABELS, NOISE_MODE_REQUIREMENTS
 from xrr_fitter.gui.sizing import CompactDoubleSpinBox, ContentSizedTable
@@ -246,7 +247,7 @@ class ImportDialog(QDialog):
 
     def sizeHint(self):
         hint = super().sizeHint()
-        hint.setWidth(min(960, int(self.screen().availableGeometry().width() * 0.9)))
+        hint.setWidth(min(960, int(widget_available_geometry(self).width() * 0.9)))
         hint.setHeight(min(max(hint.height(), 680), 776))
         return hint
 

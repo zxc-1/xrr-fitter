@@ -730,22 +730,21 @@ class DataPanel(QWidget):
         self.section_heading.setToolTip("联合拟合模式：多组曲线共享膜层结构" if joint else "数据集")
         self.count_badge.setText(str(len(self.document.project.datasets)))
         self.count_badge.setVisible(bool(self.document.project.datasets))
-        blocker = QSignalBlocker(self.tree)
-        self.tree.clear()
-        active_item = None
-        for row_index, dataset in enumerate(self.document.project.datasets):
-            item = self._tree_item(dataset, row_index=row_index)
-            self.tree.addTopLevelItem(item)
-            if dataset.dataset_id == self.active_dataset_id:
-                active_item = item
-        if active_item is not None:
-            # The selection highlight dims when the tree loses focus, so bold the
-            # active row's name to keep it identifiable no matter where focus went.
-            font = active_item.font(0)
-            font.setBold(True)
-            active_item.setFont(0, font)
-            self.tree.setCurrentItem(active_item)
-        del blocker
+        with QSignalBlocker(self.tree):
+            self.tree.clear()
+            active_item = None
+            for row_index, dataset in enumerate(self.document.project.datasets):
+                item = self._tree_item(dataset, row_index=row_index)
+                self.tree.addTopLevelItem(item)
+                if dataset.dataset_id == self.active_dataset_id:
+                    active_item = item
+            if active_item is not None:
+                # The selection highlight dims when the tree loses focus, so bold the
+                # active row's name to keep it identifiable no matter where focus went.
+                font = active_item.font(0)
+                font.setBold(True)
+                active_item.setFont(0, font)
+                self.tree.setCurrentItem(active_item)
         self.change_preset_button.setVisible(self.document.project.ui_state.expert_mode)
         self._refresh_summary()
         self.tree.doItemsLayout()
@@ -819,9 +818,8 @@ class DataPanel(QWidget):
         try:
             self.document.select_active_dataset(dataset_id)
         except Exception:
-            blocker = QSignalBlocker(self.tree)
-            self.tree.setCurrentItem(previous)
-            del blocker
+            with QSignalBlocker(self.tree):
+                self.tree.setCurrentItem(previous)
             return
         self.active_dataset_changed.emit(dataset_id)
 

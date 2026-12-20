@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -484,7 +484,30 @@ class GlyphIconEngine(QIconEngine):
         painter.drawPixmap(rect.topLeft(), pixmap)
 
     def clone(self) -> GlyphIconEngine:
-        return GlyphIconEngine(self._painter_fn, self._size)
+        cloned = GlyphIconEngine(self._painter_fn, self._size)
+        CLONED_GLYPH_ENGINES.append(cloned)
+        return cloned
+
+
+PLOT_ICON_CACHE: dict[tuple[str, int], QIcon] = {}
+CLONED_GLYPH_ENGINES: list[GlyphIconEngine] = []
+GLYPH_CLEANUP_APPS: set[int] = set()
+
+
+def _clear_glyph_caches() -> None:
+    PLOT_ICON_CACHE.clear()
+    CLONED_GLYPH_ENGINES.clear()
+
+
+def _register_glyph_cleanup() -> None:
+    app = QCoreApplication.instance()
+    if app is None:
+        return
+    app_id = id(app)
+    if app_id in GLYPH_CLEANUP_APPS:
+        return
+    GLYPH_CLEANUP_APPS.add(app_id)
+    app.aboutToQuit.connect(_clear_glyph_caches)
 
 
 def plot_icon(name: str, *, size: int = 20) -> QIcon:
@@ -497,4 +520,9 @@ def plot_icon(name: str, *, size: int = 20) -> QIcon:
     painter_fn = PAINTERS.get(name)
     if painter_fn is None:
         raise KeyError(f"no plot glyph for control: {name!r}")
-    return QIcon(GlyphIconEngine(painter_fn, size))
+    _register_glyph_cleanup()
+    key = (name, size)
+    cached = PLOT_ICON_CACHE.get(key)
+    if cached is None:
+        cached = PLOT_ICON_CACHE[key] = QIcon(GlyphIconEngine(painter_fn, size))
+    return QIcon(cached)

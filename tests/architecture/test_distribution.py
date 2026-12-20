@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import time
 import tomllib
@@ -242,13 +243,20 @@ def _project_requirements(project: dict[str, object]) -> tuple[Requirement, ...]
     return tuple(expected)
 
 
+def _declared_extensions() -> set[str]:
+    payload = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    ext_modules = payload.get("tool", {}).get("setuptools", {}).get("ext-modules", ())
+    suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+    return {f"{item['name'].replace('.', '/')}{suffix}" for item in ext_modules}
+
+
 def test_wheel_contains_only_package_and_exact_distribution_metadata(
     built_distributions,
 ) -> None:
     spec, inputs, wheel, _sdist, _second_wheel, _second_sdist = built_distributions
     expected_package = {
         path.as_posix().removeprefix("src/") for path in inputs if path.parts[:2] == ("src", "xrr_fitter")
-    }
+    } | _declared_extensions()
     observed = _wheel_files(wheel)
     assert observed == expected_package | _wheel_metadata()
     policy = spec["wheel_content_policy"]

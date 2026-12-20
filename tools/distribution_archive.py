@@ -7,6 +7,7 @@ import gzip
 import io
 import os
 import stat
+import sysconfig
 import tarfile
 import tempfile
 import tomllib
@@ -217,6 +218,13 @@ def _verify_wheel_entry_points(repository: Path, wheel: Path) -> None:
         raise ValueError("wheel entry point metadata does not exactly match pyproject.toml")
 
 
+def _declared_extension_members(repository: Path) -> set[str]:
+    payload = tomllib.loads((repository / "pyproject.toml").read_text(encoding="utf-8"))
+    ext_modules = payload.get("tool", {}).get("setuptools", {}).get("ext-modules", ())
+    suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+    return {f"{item['name'].replace('.', '/')}{suffix}" for item in ext_modules}
+
+
 def _verify_wheel_members(
     repository: Path,
     wheel: Path,
@@ -225,7 +233,7 @@ def _verify_wheel_members(
 ) -> None:
     expected_package = {
         path.as_posix().removeprefix("src/") for path in inputs if path.parts[:2] == ("src", "xrr_fitter")
-    }
+    } | _declared_extension_members(repository)
     observed = _wheel_members(wheel)
     if observed != expected_package | _wheel_metadata(repository):
         raise ValueError("wheel member allowlist drift")

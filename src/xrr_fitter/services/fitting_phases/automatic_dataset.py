@@ -179,7 +179,7 @@ def _with_checkpoint(prepared, search, completed_search_checkpoint):
 
 
 def _with_profiles(prepared, search, result, decision, analyze, assess):
-    if not decision.profile_names:
+    if not decision.profile_names or prepared.problem.config.skip_profiles:
         return result, decision
     profiled = analyze(prepared, search, previous_result=result, profile_names=decision.profile_names)
     return profiled, assess(prepared.problem, profiled)
@@ -237,7 +237,7 @@ def fit_automatic_prepared_dataset(
         )
         fast_result = analyze(prepared, search)
         decision = assess_automatic_quality(prepared.problem, fast_result)
-        if decision.search_upgrade:
+        if decision.search_upgrade and not prepared.problem.config.skip_profiles:
             search = automatic_profile_recovery(
                 prepared,
                 search,

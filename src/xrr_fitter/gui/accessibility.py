@@ -65,6 +65,11 @@ ACCESSIBILITY_SPECS = (
     AccessibilitySpec("importFolderButton", "导入文件夹", "选择 XRR 数据文件夹并确认批量导入设置"),
     AccessibilitySpec("datasetTree", "数据集列表", "使用键盘选择活动数据集"),
     AccessibilitySpec("initializeStructureButton", "初始化结构", "建立 Air、空层栈和 Si 基底"),
+    AccessibilitySpec(
+        "skipProfilesCheck",
+        "快速预览（跳过似然剖面）",
+        "跳过耗时的参数似然剖面扫描与盆地恢复，仅计算局部协方差估计",
+    ),
     AccessibilitySpec("startFitButton", "开始一键拟合", "运行当前项目的拟合工作流"),
     AccessibilitySpec("cancelFitButton", "取消拟合", "请求取消当前拟合"),
     AccessibilitySpec("forceStopFitButton", "强制停止拟合", "强制终止当前拟合进程"),
@@ -158,6 +163,7 @@ FOCUS_ORDER = (
     "analysisTabs",
     "expertModeToggle",
     "parameterTable",
+    "skipProfilesCheck",
     "startFitButton",
     "cancelFitButton",
     "forceStopFitButton",
@@ -266,14 +272,13 @@ def _configure_parameter_tables(root: QWidget) -> None:
     for table in _named_widgets(root, "parameterTable"):
         if not isinstance(table, QTableWidget):
             continue
-        blocker = QSignalBlocker(table)
-        table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        for row in range(table.rowCount()):
-            for column in NUMERIC_PARAMETER_COLUMNS:
-                item = table.item(row, column)
-                if item is not None:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        del blocker
+        with QSignalBlocker(table):
+            table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            for row in range(table.rowCount()):
+                for column in NUMERIC_PARAMETER_COLUMNS:
+                    item = table.item(row, column)
+                    if item is not None:
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
 
 def configure_accessibility(root: QWidget) -> tuple[QWidget, ...]:

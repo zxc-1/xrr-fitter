@@ -437,6 +437,8 @@ def _selected_profile_names(
 ) -> tuple[str, ...]:
     if requested is not None:
         return tuple(requested)
+    if getattr(getattr(problem, "config", None), "skip_profiles", False):
+        return ()
     preliminary = None
     if _evidence_focused_layout(problem):
         preliminary = build_uncertainty_report(

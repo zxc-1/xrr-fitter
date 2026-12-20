@@ -64,6 +64,7 @@ REASON_TEXTS = {
     "diagnostic_null_refit_failed": "零假设下的诊断重拟合失败",
     "joint_numerical_evidence_missing": "联合拟合缺少数值证据，未估计协方差",
     "excessive_fit_failures": "重采样拟合失败过多",
+    "profiles_skipped": "快速预览：已跳过似然剖面（仅提供协方差估计）",
 }
 
 # 一次运行为什么停下来。``requested`` 是读者按了停止，``force_stop`` 是 worker 被强制结束。

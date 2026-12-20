@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QComboBox, QDialog, QLabel
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QLabel
 from tests.support.model_cases import simple_structure
 
 import xrr_fitter.api as api
@@ -275,3 +275,25 @@ def test_gaussian_mask_editor_can_restore_negative_observations(qtbot, tmp_path)
     mask = panel.document.project.datasets[0].fit_mask
     assert mask[:3] == (True, True, True)
     assert mask[7] is False
+
+
+def test_gui_fit_panel_exposes_skip_profiles_checkbox_and_labels(qtbot, tmp_path):
+    from xrr_fitter.gui.accessibility import ACCESSIBILITY_SPECS, configure_accessibility
+    from xrr_fitter.gui.messages import reason_text
+    from xrr_fitter.gui.results.uncertainty import CLASSIFICATION_LABELS
+
+    panel = _panel(qtbot, _project(tmp_path))
+    configure_accessibility(panel)
+
+    checkbox = panel.findChild(QCheckBox, "skipProfilesCheck")
+    assert checkbox is not None
+    assert checkbox.isChecked() is False
+    assert any(spec.object_name == "skipProfilesCheck" for spec in ACCESSIBILITY_SPECS)
+
+    checkbox.setChecked(True)
+    assert panel.document.project.fit_config.skip_profiles is True
+    checkbox.setChecked(False)
+    assert panel.document.project.fit_config.skip_profiles is False
+
+    assert "profiles_skipped" in CLASSIFICATION_LABELS
+    assert "跳过似然剖面" in reason_text("profiles_skipped")

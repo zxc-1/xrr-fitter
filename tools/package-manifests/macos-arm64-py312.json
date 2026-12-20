@@ -1,7 +1,7 @@
 {
   "lock_sha256": "abd4cc9fab96eb5dff505ecdad6735329793ff2dc7862a2d4e0ee98b62e9dade",
   "pip_version": "26.2.2",
-  "pyproject_sha256": "f3cdcf557445d197a16ec68bf26692838147f0a632e9749c7c745e7fff1fe6bd",
+  "pyproject_sha256": "1f00d2fd624e84f84f8b7aeb33598dfe85790153beb2db88c85dac0b82804560",
   "python_version": "3.12",
   "schema": "xrr-package-manifest-v1",
   "target": "macos-arm64-py312",

@@ -192,7 +192,7 @@ def test_stage_a_replays_frozen_coarse_grid_selection_and_audit() -> None:
     )
     assert summary.candidate_ids == ("declared-baseline", "geometry-8", "geometry-9", "geometry-10:declared-nuisance")
     assert summary.best_objective == pytest.approx(
-        5.728299963651607,
+        5.728299963651593,
         rel=0.0,
         abs=1e-15,
     )

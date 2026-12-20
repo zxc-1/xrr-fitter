@@ -301,11 +301,28 @@ def _make_report_guard(
     return guard
 
 
+def _stage_kernel_extension(
+    root: Path,
+    report: Path,
+    report_identity: DirectoryIdentity,
+) -> str | None:
+    kernel_src = root / "src" / "xrr_fitter" / "physics" / "_kernel.c"
+    if not kernel_src.is_file():
+        return None
+    from c_extension_build import stage_kernel_tree
+
+    _ensure_cache_directory(report, report_identity, "ext")
+    ext_root = report / "ext"
+    stage_kernel_tree(root, ext_root)
+    return str(ext_root)
+
+
 def build_environment(
     repo_root: str | Path,
     report_dir: str | Path,
     *,
     expected_identity: DirectoryIdentity | None = None,
+    stage_extensions: bool = True,
 ) -> dict[str, str]:
     root = Path(repo_root).resolve()
     report = _resolve_output_path(report_dir, "report directory")
@@ -317,11 +334,15 @@ def build_environment(
     xdg = report / "xdg-cache"
     _ensure_cache_directory(report, report_identity, "mpl-cache")
     _ensure_cache_directory(report, report_identity, "xdg-cache")
+    ext_path = _stage_kernel_extension(root, report, report_identity) if stage_extensions else None
     environment = os.environ.copy()
     for name in tuple(environment):
-        if name.startswith("PYTEST_") or name == "PYTHONOPTIMIZE":
+        if name.startswith("PYTEST_") or name in {"PYTHONOPTIMIZE", "XRR_KERNEL_STAGE"}:
             environment.pop(name)
-    environment["PYTHONPATH"] = str(root / "src")
+    if ext_path is not None:
+        environment["XRR_KERNEL_STAGE"] = ext_path
+    python_paths = (str(root / "src"),) if ext_path is None else (str(root / "src"), ext_path)
+    environment["PYTHONPATH"] = os.pathsep.join(python_paths)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["MPLCONFIGDIR"] = str(mpl)
     environment["XDG_CACHE_HOME"] = str(xdg)
