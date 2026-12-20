@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from functools import partial
 
 import numpy as np
@@ -17,8 +17,10 @@ from xrr_fitter.fit.joint_evaluation import (
     joint_least_squares_loss,
     joint_least_squares_system,
 )
-from xrr_fitter.fit.joint_problem import compile_joint_problem
+from xrr_fitter.fit.joint_problem import JointFitProblem, compile_joint_problem
 from xrr_fitter.fit.local_search import SearchCancelled, evaluated_solver_point, least_squares_stop_reason
+from xrr_fitter.fit.population_map import population_objective
+from xrr_fitter.fit.tasking import TaskRunner
 from xrr_fitter.model.search import SearchEvidence
 
 
@@ -33,6 +35,17 @@ class SolvedJoint:
     population: np.ndarray | None = None
     population_energies: np.ndarray | None = None
     search_evidence: tuple[SearchEvidence, ...] = ()
+    evaluated_problem: JointFitProblem | None = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        for name in ("population", "population_energies"):
+            if (value := getattr(self, name)) is not None:
+                array = np.array(value, dtype=float, copy=True)
+                array.setflags(write=False)
+                object.__setattr__(self, name, array)
+
+    def __reduce__(self) -> tuple[object, tuple[object, ...]]:
+        return type(self), tuple(getattr(self, f.name) for f in fields(self) if f.name != "evaluated_problem")
 
 
 def poll(cancelled: Callable[[], bool] | None) -> None:
@@ -136,13 +149,14 @@ def refit_resampled_joint(problem, start, members, *, cancelled=None) -> np.ndar
 
 
 def solve_joint_global(
-    problem: object,
+    problem: JointFitProblem,
     start: np.ndarray,
     population: np.ndarray,
     *,
     seed: int,
     maxiter: int,
     cancelled: Callable[[], bool] | None,
+    task_runner: TaskRunner | None = None,
 ) -> SolvedJoint:
     """Run differential evolution in the compiled global layout."""
     unit = np.asarray(start, dtype=float)
@@ -159,20 +173,21 @@ def solve_joint_global(
     stagnation = GenerationStagnation()
     evaluations = 0
 
-    def objective(value: np.ndarray) -> float:
+    def score(value: np.ndarray) -> float:
+        return evaluate_joint_vector(problem, value, fit_only=True).objective
+
+    def commit(value: np.ndarray, cost: float) -> None:
         nonlocal evaluations
-        poll(cancelled)
-        result = evaluate_joint_vector(problem, value, fit_only=True)
-        stagnation.observe(value, result.objective)
+        stagnation.observe(value, cost)
         evaluations += 1
         if evaluations == len(members):
             stagnation.start_generations()
-        return result.objective
 
     def generation_finished(_unit: np.ndarray, convergence: float = 0.0) -> bool:
         poll(cancelled)
         return stagnation.finish_generation()
 
+    objective, workers = population_objective(score, commit, partial(poll, cancelled), task_runner)
     solved = differential_evolution(
         objective,
         [(0.0, 1.0)] * len(problem.global_variables),
@@ -184,17 +199,19 @@ def solve_joint_global(
         # Match the single-curve three-generation rule, not energy-spread convergence.
         tol=0.0,
         atol=-1.0,
-        workers=1,
+        workers=workers,
         callback=generation_finished,
     )
+    poll(cancelled)
     result_unit = np.array(solved.x, dtype=float, copy=True)
     return SolvedJoint(
         result_unit,
         evaluate_joint_vector(problem, result_unit),
         "three_generation_stagnation" if stagnation.stopped else str(solved.message),
         int(solved.nfev),
-        population=np.array(getattr(solved, "population", population), dtype=float, copy=True),
-        population_energies=np.array(getattr(solved, "population_energies", ()), dtype=float, copy=True),
+        population=solved.population,
+        population_energies=solved.population_energies,
+        evaluated_problem=problem if evaluations == solved.nfev >= len(members) else None,
     )
 
 

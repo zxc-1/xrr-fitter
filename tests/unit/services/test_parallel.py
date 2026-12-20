@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import CancelledError, Future
-from threading import Event, Thread, get_ident
+from threading import Barrier, Event, Thread, current_thread, get_ident
 
 import pytest
 
@@ -246,3 +246,94 @@ def test_single_worker_cancel_prevents_next_task_from_starting() -> None:
     assert second_started.is_set() is False
     assert len(outcome) == 1
     assert isinstance(outcome[0], CancelledError)
+
+
+@pytest.mark.parametrize("workers", (1, 2))
+def test_cancel_during_last_task_cannot_publish_a_success(workers):
+    from xrr_fitter.services.parallel import OrderedTaskRunner
+
+    completed = []
+    with OrderedTaskRunner(workers) as runner:
+        with pytest.raises(CancelledError):
+            runner.run((runner.cancel,), completed=lambda *args: completed.append(args))
+        assert completed == []
+        assert runner.run((lambda: 42,)) == (42,)
+
+
+def test_failure_drains_running_work_and_does_not_admit_queued_tasks():
+    from xrr_fitter.services.parallel import OrderedTaskRunner
+
+    started, failed, returned, drained = Event(), Event(), Event(), Event()
+    queued = []
+    error = ValueError("first failure")
+
+    def active():
+        started.set()
+        assert failed.wait(2)
+        if not returned.wait(0.1):
+            drained.set()
+        raise RuntimeError("later failure")
+
+    def fail():
+        assert started.wait(2)
+        failed.set()
+        raise error
+
+    with OrderedTaskRunner(2) as runner:
+        with pytest.raises(ValueError) as exc:
+            runner.run((active, fail, *(lambda: queued.append(True) for _ in range(12))))
+        returned.set()
+        assert drained.is_set()
+        assert exc.value is error
+        assert queued == []
+        assert runner.run((lambda: 1,)) == (1,)
+
+
+def test_dispatcher_polls_while_all_workers_are_busy_and_discards_interrupted_results():
+    from xrr_fitter.services.parallel import OrderedTaskRunner
+
+    caller = get_ident()
+    ready = (Event(), Event())
+    release = Event()
+    published = []
+
+    def work(index):
+        ready[index].set()
+        assert release.wait(2)
+        return index
+
+    def poll():
+        assert get_ident() == caller
+        if all(event.is_set() for event in ready):
+            release.set()
+            raise InterruptedError("stop this batch")
+
+    with OrderedTaskRunner(2) as runner:
+        with pytest.raises(InterruptedError, match="stop this batch"):
+            runner.run(
+                (lambda: work(0), lambda: work(1), lambda: work(2)),
+                completed=lambda *args: published.append(args),
+                poll=poll,
+            )
+        assert published == []
+        assert runner.run(()) == ()
+
+
+@pytest.mark.parametrize("workers", (4, 8))
+def test_runner_reuses_only_its_allotted_threads_rejects_reentry_and_joins_on_close(workers):
+    from xrr_fitter.services.parallel import OrderedTaskRunner
+
+    barrier = Barrier(workers, timeout=3)
+
+    def identify():
+        barrier.wait()
+        return current_thread()
+
+    with OrderedTaskRunner(workers) as runner:
+        assert runner.max_workers == workers
+        first = set(runner.run((identify,) * workers))
+        assert len(first) == workers
+        with pytest.raises(RuntimeError, match="already running"):
+            runner.run((lambda: runner.run(()),))
+        assert set(runner.run((identify,) * (workers * 2))) == first
+    assert all(not thread.is_alive() for thread in first)
