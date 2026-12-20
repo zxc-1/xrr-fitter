@@ -11,7 +11,7 @@ def test_strategy_tool_reexports_shared_metric_contract(load_tool_module):
     strategy = load_tool_module("benchmark_fit_strategy")
 
     assert strategy.BenchmarkSample.__module__.endswith("benchmark_fit_metrics")
-    assert strategy._joint_evidence.__module__.endswith("benchmark_fit_metrics")
+    assert strategy._sample_from_result.__module__.endswith("benchmark_fit_metrics")
     assert metrics.joint_evidence.__name__ == "joint_evidence"
 
 
@@ -181,7 +181,7 @@ def test_run_benchmark_measures_single_and_batch_with_isolated_fixtures(
 
 
 def test_stage_metrics_does_not_call_solver_nfev_forward_evaluations(load_tool_module):
-    module = load_tool_module("benchmark_fit_strategy")
+    module = load_tool_module("benchmark_fit_metrics")
     result = SimpleNamespace(
         updated_project=SimpleNamespace(
             datasets=(
@@ -194,7 +194,7 @@ def test_stage_metrics_does_not_call_solver_nfev_forward_evaluations(load_tool_m
         )
     )
 
-    assert module._stage_metrics(result) == (7, None)
+    assert module.stage_metrics(result) == (7, None)
 
 
 def test_run_one_forwards_real_route_strategy_and_batch_mode(load_tool_module, monkeypatch, tmp_path):
@@ -373,7 +373,7 @@ def test_auto_joint_counts_observed_members_and_only_accepted_denominator(load_t
 
 
 def test_joint_evidence_helpers_keep_accepted_and_progress_members_distinct(load_tool_module):
-    module = load_tool_module("benchmark_fit_strategy")
+    module = load_tool_module("benchmark_fit_metrics")
     datasets = (
         SimpleNamespace(dataset_id="P1", automation=SimpleNamespace(statistics_member=True)),
         SimpleNamespace(dataset_id="P2", automation=SimpleNamespace(statistics_member=False)),

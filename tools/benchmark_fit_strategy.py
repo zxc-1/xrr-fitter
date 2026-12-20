@@ -42,15 +42,8 @@ import xrr_fitter.api as api
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
-import benchmark_fit_metrics as _metrics  # noqa: E402
-
-BenchmarkSample = _metrics.BenchmarkSample
-validate_sample = _metrics.validate_sample
-_accepted_members = _metrics._accepted_members
-_progress_joint_members = _metrics._progress_joint_members
-_stage_metrics = _metrics.stage_metrics
-_joint_evidence = _metrics.joint_evidence
-_sample_from_result = _metrics.sample_from_result
+from benchmark_fit_metrics import BenchmarkSample, validate_sample  # noqa: E402
+from benchmark_fit_metrics import sample_from_result as _sample_from_result  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MASTER_SEED = 1701
