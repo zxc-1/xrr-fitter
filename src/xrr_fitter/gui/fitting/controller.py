@@ -36,6 +36,7 @@ class FitController(QObject):
     ) -> None:
         super().__init__(parent)
         self._job: object | None = None
+        self._history_options: dict[str, bool] = {}
         self._base_interval_ms = poll_interval_ms
         self._idle_interval_ms = idle_poll_interval_ms
         self._backoff_after = backoff_after_empty_polls
@@ -53,6 +54,16 @@ class FitController(QObject):
     def is_running(self) -> bool:
         return self._job is not None
 
+    def set_history_options(self, *, history_read: bool, history_write: bool) -> None:
+        """Keep document-local overrides separate from persisted fit intent and preflight."""
+        self._history_options = (
+            {} if history_read and history_write else {"history_read": history_read, "history_write": history_write}
+        )
+
+    def _history_kwargs(self) -> dict[str, bool]:
+        # Without a configured library the worker already disables both operations.
+        return self._history_options if api.fit_history_configured() else {}
+
     def start_fit(
         self,
         project: api.XrrProject,
@@ -67,7 +78,7 @@ class FitController(QObject):
             if value is not None
         }
         return self._begin(
-            lambda: api.start_fit_job(project, checkpoint_path, **intent),
+            lambda: api.start_fit_job(project, checkpoint_path, **intent, **self._history_kwargs()),
         )
 
     def start_automatic_fit(
@@ -90,6 +101,7 @@ class FitController(QObject):
                 import_batch_id,
                 checkpoint_path,
                 **intent,
+                **self._history_kwargs(),
             ),
         )
 

@@ -8,6 +8,31 @@ from xrr_fitter.io.fit_history import HistoryStore
 from xrr_fitter.model.fit_history import FitHistoryRecord
 
 
+def fit_history_configured() -> bool:
+    """Check explicit configuration only, without probing or creating a directory."""
+    return HistoryStore.from_environment().root is not None
+
+
+def list_fit_history(*, signature: str | None = None) -> tuple[FitHistoryRecord, ...]:
+    """Inspect anonymous matching evidence, including records excluded from reuse."""
+    return HistoryStore.from_environment(write_enabled=False).read(signature=signature)
+
+
+def exclude_fit_history(record_id: str) -> bool:
+    """Permanently exclude one local record, including all its joint members."""
+    return HistoryStore.from_environment().exclude(record_id)
+
+
+def delete_fit_history(record_id: str, *, confirmed: bool = False) -> bool:
+    """Delete one local record only after explicit confirmation of its scope."""
+    return HistoryStore.from_environment().delete(record_id, confirmed=confirmed)
+
+
+def rebuild_fit_history_index() -> int:
+    """Rebuild the local signature index and return the number of indexed records."""
+    return HistoryStore.from_environment().rebuild_index()
+
+
 def eligible(*, status, quality, trusted, evidence_complete, preview, excluded) -> bool:
     return (
         status == "complete"
@@ -34,8 +59,9 @@ def publish(store: HistoryStore, record: FitHistoryRecord) -> bool:
     return store.publish(record)
 
 
-def qualified(store: HistoryStore) -> tuple[FitHistoryRecord, ...]:
-    return tuple(record for record in store.read() if eligible(**_eligibility(record)))
+def qualified(store: HistoryStore, *, signature: str | None = None) -> tuple[FitHistoryRecord, ...]:
+    records = store.read() if signature is None else store.read(signature=signature)
+    return tuple(record for record in records if eligible(**_eligibility(record)))
 
 
 def _eligibility(record: FitHistoryRecord) -> dict[str, object]:

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
 import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.structure.editor import StructureEditor
+from xrr_fitter.gui.structure.periodic_template_dialog import PeriodicTemplateDialog, template_targets
+from xrr_fitter.gui.studio_icons import studio_icon
 
 RETIRED_TEMPLATE = "结构改动后这些设定不再指向同一层，已移除：{items}。可在「编辑 ▸ 撤销」恢复。"
 
@@ -74,6 +76,11 @@ class StructurePanel(QWidget):
         # 建议动作，不是本屏那枚实心 primary（名额归命令栏的一键拟合）：低饱和底 + 左强调条。
         theme.mark_suggested(self.initialize_button)
         self.initialize_button.clicked.connect(self._initialize_default_structure)
+        self.template_button = QPushButton("应用周期模板…")
+        self.template_button.setObjectName("bindPeriodicTemplateButton")
+        self.template_button.setAccessibleName("将当前周期模板应用到其他测点")
+        self.template_button.setIcon(studio_icon("link", role="body", size=16))
+        self.template_button.clicked.connect(self._choose_template_targets)
         self.editor = StructureEditor(
             self.set_structure,
             self.accept_current_oxide,
@@ -96,6 +103,7 @@ class StructurePanel(QWidget):
         layout.setSpacing(theme.SPACE_SM)
         layout.addWidget(heading)
         layout.addWidget(self.initialize_button)
+        layout.addWidget(self.template_button, 0, Qt.AlignmentFlag.AlignRight)
         layout.addWidget(self.editor)
         layout.addWidget(self.relationship_notice)
         document.project_changed.connect(self._refresh)
@@ -119,6 +127,25 @@ class StructurePanel(QWidget):
         self._announce_retired(current, updated)
         persisted = self._dataset(updated, dataset_id).structure
         self.structure_changed.emit(dataset_id, persisted)
+        return True
+
+    def _choose_template_targets(self) -> None:
+        current = self.document.project
+        source = self._dataset(current, self._require_active_dataset_id())
+        dialog = PeriodicTemplateDialog(source, template_targets(current, source), self.bind_periodic_template, self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def bind_periodic_template(self, dataset_ids: tuple[str, ...]) -> bool:
+        current = self.document.project
+        updated = api.bind_periodic_template(current, dataset_ids, self._require_active_dataset_id())
+        if updated is current:
+            return False
+        self.document.replace_project(updated)
+        self._announce_retired(current, updated)
+        for before, after in zip(current.datasets, updated.datasets, strict=True):
+            if before.structure != after.structure:
+                self.structure_changed.emit(after.dataset_id, after.structure)
         return True
 
     def _announce_retired(self, before: api.XrrProject, after: api.XrrProject) -> None:
@@ -224,10 +251,12 @@ class StructurePanel(QWidget):
         dataset_id = self.active_dataset_id
         if dataset_id is None:
             self.initialize_button.hide()
+            self.template_button.hide()
             self._loaded_dataset_id = None
             self.editor.clear()
             return
         dataset = self._dataset(self.document.project, dataset_id)
+        self.template_button.setVisible(bool(template_targets(self.document.project, dataset)))
         if dataset.structure is None:
             self.initialize_button.show()
             self.initialize_button.setEnabled(True)

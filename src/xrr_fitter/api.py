@@ -29,6 +29,7 @@ from xrr_fitter.model.automation import (
 )
 from xrr_fitter.model.data import AngleConventionEvidence, BeamSpec, DataColumnMapping, PreparedData
 from xrr_fitter.model.export import DEFAULT_FORMATS, ExportFormat, ExportManifest, ExportPlan
+from xrr_fitter.model.fit_history import FitHistoryRecord
 from xrr_fitter.model.fitting import FitConfig, FitProgress
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.operations import (
@@ -88,6 +89,13 @@ from xrr_fitter.services.datasets import (
     set_instrument as _set_instrument,
 )
 from xrr_fitter.services.exports import describe_export_plan, export_result
+from xrr_fitter.services.fit_history import (
+    delete_fit_history,
+    exclude_fit_history,
+    fit_history_configured,
+    list_fit_history,
+    rebuild_fit_history_index,
+)
 from xrr_fitter.services.fitting import (
     _reconcile_parameter_sidecars,
     fit_automatically,
@@ -111,6 +119,7 @@ from xrr_fitter.services.parameters import (
     validate_parameter_settings,
     validate_sharing_rules,
 )
+from xrr_fitter.services.periodic_templates import bind_periodic_template
 from xrr_fitter.services.projects import (
     clear_fit_results,
     describe_joint_layout,
@@ -190,6 +199,7 @@ __all__ = (
     "ExportManifest",
     "ExportPlan",
     "FitConfig",
+    "FitHistoryRecord",
     "FitProgress",
     "FitReadiness",
     "FitResult",
@@ -239,18 +249,23 @@ __all__ = (
     "accept_source_update",
     "add_dataset",
     "analyze_structure",
+    "bind_periodic_template",
     "clear_fit_results",
+    "delete_fit_history",
     "describe_export_plan",
     "describe_joint_layout",
     "describe_parameters",
     "detect_angle_convention",
     "detect_wavelength",
+    "exclude_fit_history",
     "export_result",
+    "fit_history_configured",
     "fit_project",
     "fit_automatically",
     "import_data",
     "import_dataset_batch",
     "inspect_sources",
+    "list_fit_history",
     "load_project",
     "new_project",
     "nominal_reflectivity",
@@ -258,6 +273,7 @@ __all__ = (
     "preflight_automatic_fit",
     "preview_import_batch",
     "preview_source_update",
+    "rebuild_fit_history_index",
     "record_oxide_decision",
     "remove_dataset",
     "run_mcmc",
