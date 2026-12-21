@@ -76,6 +76,7 @@ def test_project_and_dataset_serialization_field_order_is_stable() -> None:
         "ui_state",
         "measurement_preset",
         "base_directory",
+        "refinement_restart",
     ]
     assert [field.name for field in fields(DatasetProject)] == [
         "dataset_id",
