@@ -11,10 +11,9 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
+from xrr_fitter.io.history_snapshot import SCHEMA_VERSION, encode_record, hydrate_record, snapshot_path
 from xrr_fitter.io.project_codec import atomic_replace_bytes
 from xrr_fitter.model.fit_history import FitHistoryRecord
-
-SCHEMA_VERSION = 1
 
 
 def _canonical(value: object) -> bytes:
@@ -35,15 +34,15 @@ def _staged(path: Path, encoded: bytes) -> Iterator[str]:
         Path(temporary).unlink(missing_ok=True)
 
 
-def _publish_once(path: Path, encoded: bytes) -> bool:
-    with _staged(path, encoded) as temporary:
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            if path.is_symlink() or path.read_bytes() != encoded:
-                raise ValueError("history idempotency collision") from None
-            return False
-        return True
+def _publish_once(staging: ExitStack, path: Path, encoded: bytes) -> bool:
+    temporary = staging.enter_context(_staged(path, encoded))
+    try:
+        os.link(temporary, path)
+    except FileExistsError:
+        if path.is_symlink() or path.read_bytes() != encoded:
+            raise ValueError("history idempotency collision") from None
+        return False
+    return True
 
 
 def _checked(path: Path) -> Path:
@@ -93,14 +92,21 @@ def _revocation(path: Path) -> Path:
     return _checked(_checked(path.parent.parent / "revoked") / path.stem)
 
 
-def _publish_record(path: Path, ref: Path, digest: bytes, encoded: bytes) -> bool:
-    # Only the final link makes a whole record (including every joint member)
-    # visible. An interrupted attempt can reuse identical, uncommitted metadata.
-    with ExitStack() as rollback:
+def _publish_record(path: Path, record: FitHistoryRecord) -> bool:
+    ref = _reference(path, record)
+    payload, snapshot_ref, snapshot = encode_record(record.to_dict())
+    payload["integrity"] = sha256(_canonical(payload)).hexdigest()
+    digest = payload["integrity"].encode("ascii")
+    encoded = _canonical(payload) + b"\n"
+    # The final link commits the entire group. Unlink staging files only after
+    # commit or rollback, so cleanup errors cannot detach a visible receipt.
+    with ExitStack() as staging, ExitStack() as rollback:
+        if _publish_once(staging, snapshot_path(path.parent.parent, snapshot_ref), snapshot):
+            rollback.callback(_remove_unreferenced_snapshot, path.parent, snapshot_ref)
         for target, data in ((_receipt(path), digest), (ref, _reference_data(ref, digest))):
-            if _publish_once(target, data):
+            if _publish_once(staging, target, data):
                 rollback.callback(target.unlink)
-        created = _publish_once(path, encoded)
+        created = _publish_once(staging, path, encoded)
         rollback.pop_all()
         return created
 
@@ -148,7 +154,7 @@ def _reject_constant(token: str):
     raise ValueError(f"invalid history number: {token}")
 
 
-def _read_envelope(path: Path) -> tuple[object, str]:
+def _read_envelope(path: Path) -> tuple[int, dict, str]:
     try:
         value = json.loads(_checked(path).read_text(encoding="utf-8"), parse_constant=_reject_constant)
     except (OSError, ValueError) as exc:
@@ -156,14 +162,42 @@ def _read_envelope(path: Path) -> tuple[object, str]:
     if (
         not isinstance(value, dict)
         or type(value.get("schema_version")) is not int
-        or value.get("schema_version") != SCHEMA_VERSION
+        or value.get("schema_version") not in (1, SCHEMA_VERSION)
     ):
         raise ValueError(f"unsupported history schema or malformed record: {path}")
     supplied = value.pop("integrity", None)
     expected = sha256(_canonical(value)).hexdigest()
     if supplied != expected:
         raise ValueError(f"history record integrity check failed: {path}")
-    return value.get("record"), expected
+    return value["schema_version"], value, expected
+
+
+def _remove_unreferenced_snapshot(directory: Path, reference: str) -> None:
+    # The caller holds the writer lock. Excluded runs still own their snapshots,
+    # even though they no longer appear in the derived signature index.
+    if _checked(directory).exists():
+        for path in directory.iterdir():
+            if path.suffix != ".json":
+                continue
+            version, envelope, _ = _read_envelope(path)
+            if version == SCHEMA_VERSION and envelope.get("snapshot_ref") == reference:
+                return
+    snapshot_path(directory.parent, reference).unlink(missing_ok=True)
+
+
+def _delete_record(path: Path) -> None:
+    version, envelope, _ = _read_envelope(path)
+    if version == 1:
+        path.unlink()
+        return
+    # A failed last-owner cleanup must be retryable without undoing revocation.
+    with _staged(path, path.read_bytes()) as backup:
+        path.unlink()
+        try:
+            _remove_unreferenced_snapshot(path.parent, envelope["snapshot_ref"])
+        except (OSError, ValueError):
+            os.link(backup, path)
+            raise
 
 
 class HistoryStore:
@@ -194,18 +228,15 @@ class HistoryStore:
         if not self.write_enabled or not isinstance(record, FitHistoryRecord):
             return False
         path = self._path_for(record)
-        payload = {"schema_version": SCHEMA_VERSION, "record": record.to_dict()}
-        payload["integrity"] = sha256(_canonical(payload)).hexdigest()
-        encoded = _canonical(payload) + b"\n"
         with _writer(path.parent.parent):
             if _revocation(path).exists():
                 return False
             if _checked(path).exists():
-                if path.read_bytes() != encoded:
+                # Nested tuples (e.g. period candidates) round-trip as JSON arrays.
+                if _canonical(self._read_path(path).to_dict()) != _canonical(record.to_dict()):
                     raise ValueError("history idempotency collision")
-                _verify_receipt(_receipt(path), payload["integrity"])
                 return False
-            return _publish_record(path, _reference(path, record), payload["integrity"].encode("ascii"), encoded)
+            return _publish_record(path, record)
 
     def read(self, *, signature: str | None = None) -> tuple[FitHistoryRecord, ...]:
         if not self.read_enabled:
@@ -265,7 +296,7 @@ class HistoryStore:
                 os.replace(_receipt(path), revoked)
             removed = _remove_references(path)
             if delete:
-                path.unlink()
+                _delete_record(path)
             return delete or not record.excluded or removed
 
     def rebuild_index(self) -> int:
@@ -294,10 +325,13 @@ class HistoryStore:
         return expected
 
     def _read_path(self, path: Path) -> FitHistoryRecord:
-        value, expected = _read_envelope(path)
+        version, envelope, expected = _read_envelope(path)
         revoked = _revocation(path)
         excluded = revoked.exists()
         _verify_receipt(revoked if excluded else _receipt(path), expected)
+        value = envelope.get("record")
+        if version == SCHEMA_VERSION:
+            value = hydrate_record(path.parent.parent, value, envelope.get("snapshot_ref"))
         record = FitHistoryRecord.from_dict(value)
         if path != self._path_for(record):
             raise ValueError("history record identity mismatch")

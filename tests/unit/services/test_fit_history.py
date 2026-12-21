@@ -60,8 +60,8 @@ def test_history_round_trip_is_atomic_and_rejects_tampered_json(tmp_path, monkey
     assert len(store.read()) == 2
     assert not tuple(tmp_path.glob("records/*.tmp"))
     payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["record"]["parameters"]["mo.thickness"] = 999.0
-    path.write_text(json.dumps(payload), encoding="utf-8")
+    snapshot = tmp_path / "snapshots" / f"{payload['snapshot_ref']}.json"
+    snapshot.write_text('{"parameters":{"mo.thickness":999}}', encoding="utf-8")
     with pytest.raises(ValueError, match="integrity"):
         store.read()
 
@@ -79,11 +79,27 @@ def test_external_json_cannot_grant_itself_reuse_even_with_recomputed_checksum(t
     (path,) = tmp_path.glob("records/*.json")
     data = json.loads(path.read_bytes())
     del data["integrity"]
-    data["record"]["parameters"]["a"] = 2.0
+    data["snapshot_ref"] = "f" * 64
     data["integrity"] = sha256(_canonical(data)).hexdigest()
     path.write_bytes(_canonical(data))
     with pytest.raises(ValueError, match="receipt"):
         qualified(store)
+
+
+def test_republishing_nested_tuple_features_compares_persisted_json(tmp_path):
+    from dataclasses import replace
+
+    from tests.unit.services.test_history_storage import history_record
+
+    from xrr_fitter.io.fit_history import HistoryStore
+
+    row = replace(history_record(), matching_features={"period_candidates": (71.25, 72.0)})
+    assert HistoryStore(tmp_path).publish(row)
+    reopened = HistoryStore(tmp_path)
+    assert not reopened.publish(row)
+    assert not reopened.publish(reopened.read()[0])
+    with pytest.raises(ValueError, match="collision"):
+        reopened.publish(replace(row, matching_features={"period_candidates": (72.0,)}))
 
 
 def test_history_read_write_disabled_without_explicit_directory(monkeypatch, tmp_path):
