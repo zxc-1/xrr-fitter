@@ -93,6 +93,10 @@ def _frozen_fields(fitted: api.FitResult):
     if execution.history_id is not None:
         fields["history_id"] = execution.history_id
         fields["history_initials"] = dict(execution.history_initials)
+    if execution.history_alternatives:
+        fields["history_alternatives"] = [
+            {"history_id": key, "initials": dict(values)} for key, values in execution.history_alternatives
+        ]
     return fields
 
 
@@ -144,9 +148,12 @@ def _execution_fields(item, trace):
 
 
 def _search_fields(result, item, dataset, context, trace):
+    execution = item.fit_result.execution
+    preview = context["preview"] if execution is None or execution.preview is None else execution.preview
     fields = {
         **context,
-        "status": _status(result, item, dataset, context["preview"]),
+        "preview": preview,
+        "status": _status(result, item, dataset, preview),
         "reasons": _reasons(result, item, dataset),
         "job_warnings": result.warning_messages,
         **_execution_fields(item, trace),
@@ -154,7 +161,7 @@ def _search_fields(result, item, dataset, context, trace):
     }
     if result.mode == "automatic":
         fields["automatic_status"] = dataset.automation.status.value
-        fields["statistics_member"] = dataset.automation.statistics_member
+        fields["statistics_member"] = not preview and dataset.automation.statistics_member
     return fields
 
 
@@ -198,6 +205,9 @@ def _history_text(summary):
     if "history_id" in summary:
         yield f"历史匿名 ID={summary['history_id']}"
         yield "补值=" + ", ".join(f"{name}={value:.9g}" for name, value in summary["history_initials"].items())
+    for row in summary.get("history_alternatives", ()):
+        values = ", ".join(f"{key}={value:.9g}" for key, value in row["initials"].items())
+        yield f"复验候选 ID={row['history_id']}，补值={values}"
     if "history_rejections" in summary:
         yield "历史拒绝原因=" + "；".join(summary["history_rejections"])
     if "job_history_rejections" in summary:

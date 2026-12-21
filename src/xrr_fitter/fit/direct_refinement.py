@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from functools import partial
+from itertools import chain
 
 import numpy as np
 
@@ -71,11 +72,21 @@ def multistart_summary(candidates):
     )
 
 
-def cross_check(problem, dataset_id, first, *, cancelled=None, progress=None, task_runner=None):
+def cross_check(
+    problem,
+    dataset_id,
+    first,
+    *,
+    additional=(),
+    tried_starts=(),
+    cancelled=None,
+    progress=None,
+    task_runner=None,
+):
     """Keep the first solution in scope without allocating its work twice."""
+    starts = _unique_cross_check_starts(problem, first, additional, tried_starts=tried_starts)
     tasks = tuple(
-        partial(refine_start, problem, start, index=i, cancelled=cancelled)
-        for i, start in enumerate(additional_starts(problem, first.unit_vector), 1)
+        partial(refine_start, problem, start, index=i, cancelled=cancelled) for i, start in enumerate(starts, 1)
     )
     _poll(cancelled)
     added = run_tasks(tasks, task_runner, poll=partial(_poll, cancelled))
@@ -98,3 +109,23 @@ def cross_check(problem, dataset_id, first, *, cancelled=None, progress=None, ta
             )
         )
     return StageOutcome(added, summary)
+
+
+def _unique_cross_check_starts(problem, first, additional, *, tried_starts=()):
+    maximum = min(3, max(0, problem.config.final_seed_count - 1))
+    if not maximum:
+        return ()
+    selected = []
+    seen = {np.asarray(first.unit_vector, dtype=float).tobytes()}
+    seen.update(np.asarray(start, dtype=float).tobytes() for start in tried_starts)
+    proposals = chain(additional, additional_starts(problem, first.unit_vector))
+    for proposal in proposals:
+        vector = np.asarray(proposal, dtype=float)
+        identity = vector.tobytes()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        selected.append(vector)
+        if len(selected) >= maximum:
+            break
+    return tuple(selected)

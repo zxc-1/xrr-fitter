@@ -26,6 +26,24 @@ def test_structural_automatic_result_guard_keeps_existing_acceptance():
     assert publication._automatic_fit_parts(result) == (prepared, result.fit_result, True, None)
 
 
+def test_preview_never_inherits_an_upstream_pass():
+    from xrr_fitter.model.automation import AutomaticStatus
+    from xrr_fitter.model.fitting import FitConfig
+
+    current = dataset_project("sample")
+    problem = SimpleNamespace(config=replace(FitConfig.fast(101), skip_profiles=True))
+    prepared = SimpleNamespace(updated_dataset=current, problem=problem)
+    result = SimpleNamespace(prepared=prepared, fit_result=final_fit_result(), passed=True, reason=None)
+    publish = _publication()._automatic_result_dataset
+    trial, _ = publish(current, prepared, result, refining=True)
+    assert trial.automation.status is AutomaticStatus.REFINING
+    published, _ = publish(current, prepared, result, refining=False)
+    assert published.automation.status is AutomaticStatus.REVIEW
+    assert not published.automation.statistics_member
+    assert "profiles_skipped" in published.automation.reason
+    assert published.last_valid_result is result.fit_result
+
+
 @pytest.mark.parametrize("passed", [None, 0, 1, "yes"])
 def test_structural_automatic_result_guard_rejects_non_boolean_quality(passed):
     publication = _publication()

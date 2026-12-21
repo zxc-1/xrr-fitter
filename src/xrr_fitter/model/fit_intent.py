@@ -7,6 +7,7 @@ from re import fullmatch
 STRATEGIES = ("local", "smart", "global")
 BATCH_FIT_MODES = ("independent", "auto-joint", "custom-joint")
 SEARCH_STAGES = ("local", "multistart", "A", "B", "C", "D", "E")
+HistoryAlternatives = tuple[tuple[str, tuple[tuple[str, float], ...]], ...]
 FIT_INTENTS = {
     "manual_strategy": STRATEGIES,
     "automatic_strategy": STRATEGIES,
@@ -45,6 +46,31 @@ def _check_inputs(sources, initials):
     for name, value in initials:
         if declarations.get(name) != "default" or not _finite_number(value):
             raise ValueError("history requires finite default initial values")
+
+
+def _check_alternative_scope(execution, alternatives):
+    if execution.strategy != "smart" or "multistart" not in execution.executed_stages:
+        raise ValueError("history alternatives require a smart multistart")
+    if not execution.history_id or len(alternatives) > 2:
+        raise ValueError("invalid history alternatives for fit execution")
+
+
+def _checked_alternatives(execution) -> HistoryAlternatives:
+    alternatives = tuple((key, _pairs(values)) for key, values in execution.history_alternatives)
+    if not alternatives:
+        return ()
+    _check_alternative_scope(execution, alternatives)
+    identifiers = {execution.history_id}
+    vectors = {tuple(sorted(execution.history_initials))}
+    for identifier, initials in alternatives:
+        _check_record(identifier, initials)
+        _check_inputs(execution.declared_sources, initials)
+        vector = tuple(sorted(initials))
+        if not initials or identifier in identifiers or vector in vectors:
+            raise ValueError("history alternatives must be distinct")
+        identifiers.add(identifier)
+        vectors.add(vector)
+    return alternatives
 
 
 def _finite_number(value):
@@ -118,8 +144,12 @@ class FitExecution:
     history_id: str | None = None
     history_initials: tuple[tuple[str, float], ...] = ()
     replay: FitReplay | None = None
+    preview: bool | None = None
+    history_alternatives: HistoryAlternatives = ()
 
     def __post_init__(self):
+        if self.preview is not None and not isinstance(self.preview, bool):
+            raise ValueError("invalid fit execution preview flag")
         if self.replay is not None and not isinstance(self.replay, FitReplay):
             raise ValueError("invalid execution replay")
         if self.strategy not in STRATEGIES or not isinstance(self.automatic, bool):
@@ -131,3 +161,4 @@ class FitExecution:
         object.__setattr__(self, "history_initials", _pairs(self.history_initials))
         _check_record(self.history_id, self.history_initials)
         _check_inputs(self.declared_sources, self.history_initials)
+        object.__setattr__(self, "history_alternatives", _checked_alternatives(self))

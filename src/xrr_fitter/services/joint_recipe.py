@@ -62,7 +62,9 @@ class JointRecipe:
         identifier, changes, vector = selected
         for key, updates in changes.items():
             if updates:
-                self.rows[key] = replace(self.rows[key], initials=tuple(updates.items()), history_id=identifier)
+                self.rows[key] = replace(
+                    self.rows[key], initials=tuple(updates.items()), history_id=identifier, history_alternatives=()
+                )
         warnings.append(f"采用联合历史 {identifier}，本次目标值 {baseline.objective:.9g} -> {best:.9g}")
         return vector
 

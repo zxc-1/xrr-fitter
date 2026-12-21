@@ -18,6 +18,8 @@ def eligible_member(dataset, result, automatic):
 
 
 def finished(result):
+    if result.execution is not None and result.execution.preview:
+        return False
     best = result.best_candidate
     stage = final_summary(result.stage_summaries)
     return (

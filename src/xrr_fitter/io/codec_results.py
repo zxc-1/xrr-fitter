@@ -360,6 +360,12 @@ def execution_to_dict(value: FitExecution) -> dict[str, object]:
     }
     if value.history_id is not None:
         payload.update(history_id=value.history_id, history_initials=dict(value.history_initials))
+    if value.history_alternatives:
+        payload["history_alternatives"] = [
+            {"history_id": key, "initials": dict(values)} for key, values in value.history_alternatives
+        ]
+    if value.preview is not None:
+        payload["preview"] = value.preview
     if replay := value.replay:
         payload.update(
             version=2,
@@ -388,9 +394,20 @@ def _replay_from_dict(item):
     return FitReplay(**values)
 
 
+def _history_alternatives(item):
+    for value in _sequence(item.get("history_alternatives", []), "history alternatives"):
+        row = _mapping(value, {"history_id", "initials"}, "history alternative")
+        if not isinstance(row["initials"], dict) or not isinstance(row["history_id"], str):
+            raise ProjectSchemaError("invalid history alternative")
+        yield row["history_id"], tuple(row["initials"].items())
+
+
 def _execution_from_dict(raw) -> FitExecution:
     required = {"version", "strategy", "batch_fit_mode", "automatic", "executed_stages", "declared_sources"}
-    item = _mapping(raw, required, "fit execution", {"history_id", "history_initials", "replay"})
+    optional = {"history_id", "history_initials", "history_alternatives", "replay", "preview"}
+    item = _mapping(raw, required, "fit execution", optional)
+    if "preview" in item and not isinstance(item["preview"], bool):
+        raise ProjectSchemaError("fit execution preview must be boolean")
     sources, initials = item["declared_sources"], item.get("history_initials", {})
     if not isinstance(sources, dict) or not isinstance(initials, dict):
         raise ProjectSchemaError("execution parameter mappings must be JSON objects")
@@ -405,6 +422,8 @@ def _execution_from_dict(raw) -> FitExecution:
         item.get("history_id"),
         tuple(initials.items()),
         _replay_from_dict(item),
+        preview=item.get("preview"),
+        history_alternatives=tuple(_history_alternatives(item)),
     )
 
 

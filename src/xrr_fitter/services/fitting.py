@@ -44,6 +44,7 @@ from xrr_fitter.fit.count_refinement import (
     restore_count_weights as _restore_count_weights,
 )
 from xrr_fitter.fit.diagnostic_refit import refit_diagnostic_joint, refit_diagnostic_single
+from xrr_fitter.fit.feature_starts import resolved_film_hint
 from xrr_fitter.fit.initialization import structure_evidence
 from xrr_fitter.fit.joint_candidates import (
     consensus_joint_vector,
@@ -81,6 +82,8 @@ from xrr_fitter.fit.pipeline import (
     run_fit_search,
 )
 from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
+from xrr_fitter.fit.smart_starts import smart_physical_starts
+from xrr_fitter.fit.stage_comparison import joint_scores, single_scores
 from xrr_fitter.io.fit_history import HistoryStore
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
@@ -110,6 +113,7 @@ from xrr_fitter.services.fitting_phases import joint_analysis as _joint_analysis
 from xrr_fitter.services.fitting_phases import joint_execution as _joint_execution
 from xrr_fitter.services.fitting_phases import operations as _operations
 from xrr_fitter.services.fitting_phases import parameter_sidecars as _sidecars
+from xrr_fitter.services.fitting_phases import smart_starts as _smart_starts
 from xrr_fitter.services.fitting_phases.common import (
     AutomaticPreparedResult,
     CancellationProbe,
@@ -214,16 +218,38 @@ def _assess_refinement(request, search, *, progress=None, cancelled=None, task_r
     return search_reason(decision, preview=request.problem.config.skip_profiles)
 
 
-def _run_single_search(request, *, initials=(), multistart_once=False, checkpoint=None, **options):
-    def run(stage, **kwargs):
-        if initials and stage.strategy == "local":
-            kwargs["initials"] = initials
-        return _run_skippable_search(run_fit_search, stage, **kwargs)
+def _user_initial_names(prepared):
+    return _smart_starts.user_initial_names(prepared)
 
-    if multistart_once:
-        return run_local_multistart_once(request, run=run, extend=extend_refinement, **options)
-    return search_with_strategy(
-        request, run=run, extend=extend_refinement, assess=_assess_refinement, checkpoint=checkpoint, **options
+
+def _run_single_search(
+    request,
+    *,
+    initials=(),
+    protected_initial_names=(),
+    history_hit=False,
+    history_alternatives=(),
+    multistart_once=False,
+    checkpoint=None,
+    **options,
+):
+    return _smart_starts.run_single_search(
+        request,
+        initials=initials,
+        protected_initial_names=protected_initial_names,
+        history_hit=history_hit,
+        history_alternatives=history_alternatives,
+        multistart_once=multistart_once,
+        checkpoint=checkpoint,
+        run_skippable_search=_run_skippable_search,
+        run_fit_search=run_fit_search,
+        extend_refinement=extend_refinement,
+        smart_physical_starts=smart_physical_starts,
+        run_local_multistart_once=run_local_multistart_once,
+        search_with_strategy=partial(search_with_strategy, compare_results=single_scores),
+        assess_refinement=_assess_refinement,
+        values_by_name=values_by_name,
+        **options,
     )
 
 
@@ -262,7 +288,12 @@ def _run_joint_search(request, *, automatic=False, joint_history=None, prefits=(
         return run_joint_fit(request, strategy="multistart" if multistart_once else "local", **options)
     stages = joint_refinements(request, progress=options.get("progress"), cancelled=options.get("cancelled"))
     return joint_search_with_strategy(
-        request, stages=stages, assess=_assess_joint_refinement, run=_run_global_joint, **options
+        request,
+        stages=stages,
+        assess=_assess_joint_refinement,
+        run=_run_global_joint,
+        compare_results=joint_scores,
+        **options,
     )
 
 
@@ -446,7 +477,11 @@ def _compile_dataset(
         compile_fit_problem=compile_fit_problem,
         structure_evidence=structure_evidence,
     )
-    return replace(prepared, problem=_restore_count_weights(prepared.problem, prepared.updated_dataset))
+    return replace(
+        prepared,
+        problem=_restore_count_weights(prepared.problem, prepared.updated_dataset),
+        film_hint=resolved_film_hint,
+    )
 
 
 def prepare_dataset_fit(
@@ -488,7 +523,14 @@ def fit_prepared_dataset(
         local_workers=local_workers,
         profile_names=profile_names,
         fit_search_request=FitSearchRequest,
-        run_fit_search=partial(_run_single_search, initials=prepared.initials, multistart_once=multistart_once),
+        run_fit_search=partial(
+            _run_single_search,
+            initials=prepared.initials,
+            protected_initial_names=_user_initial_names(prepared),
+            history_hit=prepared.history_id is not None,
+            history_alternatives=prepared.history_alternatives,
+            multistart_once=multistart_once,
+        ),
         recover_profile_basin=recover_profile_basin,
         continue_profile_basin=continue_profile_basin,
         analysis_request=AnalysisRequest,
@@ -537,7 +579,13 @@ def fit_automatic_prepared_dataset(
         checkpoint=checkpoint,
         local_workers=local_workers,
         fit_search_request=FitSearchRequest,
-        run_fit_search=partial(_run_single_search, initials=prepared.initials),
+        run_fit_search=partial(
+            _run_single_search,
+            initials=prepared.initials,
+            protected_initial_names=_user_initial_names(prepared),
+            history_hit=prepared.history_id is not None,
+            history_alternatives=prepared.history_alternatives,
+        ),
         analysis_request=AnalysisRequest,
         run_analysis=run_analysis,
         assess_automatic_quality=assess_automatic_quality,

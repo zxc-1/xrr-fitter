@@ -30,6 +30,19 @@ def test_independent_members_never_merge_on_identical_group_ids():
         assert dict(value.layer_statistics_counts) == {"component.0": 1}
 
 
+def test_execution_preview_overrides_stale_passed_statistics():
+    row = _row("P1", mode="independent")
+    result = row.last_valid_result
+    provisional = replace(result, execution=replace(result.execution, preview=True))
+    row = replace(row, last_valid_result=provisional)
+    summary = summarize_automatic_results(project(row))
+    assert not summary.datasets[0].statistics_member
+    assert not summary.uniformity
+    counts = _statistics(row)["P1"]
+    assert counts.passed_count == 0 and not counts.statistics_member
+    assert dict(counts.layer_statistics_counts) == {"component.0": 0}
+
+
 def test_routing_or_isolation_without_a_joint_projection_is_not_execution():
     prefit = _row("P1", role=AutomaticRole.JOINT, passed=False)
     isolated = _row("P2", role=AutomaticRole.ISOLATED_RETRY, passed=False)

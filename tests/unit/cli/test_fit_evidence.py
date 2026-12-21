@@ -80,6 +80,36 @@ def test_explicit_cancel_without_publications_has_a_job_terminal_not_a_spurious_
     assert "dataset_id" not in row
 
 
+def test_cli_reports_frozen_history_cross_checks_in_order(capsys):
+    execution = FitExecution(
+        "smart",
+        "independent",
+        False,
+        ("local", "multistart"),
+        (("t", "default"),),
+        "c" * 32,
+        (("t", 45.0),),
+        preview=True,
+        history_alternatives=(("b" * 32, (("t", 44.0),)), ("a" * 32, (("t", 43.0),))),
+    )
+    fitted = replace(final_fit_result(), execution=execution)
+    value = project(dataset_project(result=fitted))
+    result = api.ProjectFitResult("independent", (DatasetFitResult("curve", fitted),), (), value)
+    result = _explicit(result, manual_strategy="smart", skip_profiles=False)
+    row = _summary(result, capsys)
+    assert row["preview"] is True
+    assert row["status"] == "review"
+    reasons = result.datasets[0].residual_review_reasons
+    assert reasons and set(reasons) <= set(row["reasons"])
+    assert row["history_alternatives"] == [
+        {"history_id": "b" * 32, "initials": {"t": 44.0}},
+        {"history_id": "a" * 32, "initials": {"t": 43.0}},
+    ]
+    commands._print_fit_summaries(result, as_json=False)
+    text = capsys.readouterr().out
+    assert text.index("b" * 32) < text.index("a" * 32)
+
+
 def _history_warning_summary(capsys, *messages):
     result = _explicit(_published_result(api.AutomaticStatus.REVIEW), automatic_strategy="local")
     return _summary(replace(result, warnings=messages), capsys)

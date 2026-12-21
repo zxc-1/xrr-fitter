@@ -100,6 +100,7 @@ def _record_request_is_valid(
         and bool(run_id)
         and passed is True
         and not prepared.problem.config.skip_profiles
+        and not (result.execution is not None and result.execution.preview)
         and result.confidence is ConfidenceClass.TRUSTED
         and _result_complete(prepared, result)
     )
@@ -166,7 +167,6 @@ def candidate_values_with_rejections(
     current_measurement = _measurement_id(prepared)
     allowed, bounds = _candidate_layout(prepared)
     current_features = _current_features(prepared)
-    ranked = {}
     by_values = {}
     rejected: dict[str, int] = {}
     for record in records:
@@ -186,8 +186,31 @@ def candidate_values_with_rejections(
     ranked = sorted(by_values.values(), key=lambda item: item[0])
     if len(ranked) > MAX_CANDIDATES:
         rejected["candidate_limit"] = len(ranked) - MAX_CANDIDATES
+        ranked = _diversify_cutoff(prepared, ranked)
     candidates = tuple((identifier, values) for _, identifier, values in ranked[:MAX_CANDIDATES])
     return candidates, dict(sorted(rejected.items()))
+
+
+def _diversify_cutoff(prepared, ranked):
+    """Split the last equal-coverage bucket between dispersion and fringe ranks."""
+    evidence = prepared.updated_dataset.structure_evidence
+    if prepared.film_hint is None or evidence is None:
+        return ranked
+    hint = prepared.film_hint(prepared.problem, evidence.peak_positions_a)
+    if hint is None:
+        return ranked
+    return _interleave_film_matches(ranked, *hint)
+
+
+def _interleave_film_matches(ranked, name, mode):
+    cutoff = ranked[MAX_CANDIDATES - 1][0][0]
+    higher = [row for row in ranked[:MAX_CANDIDATES] if row[0][0] < cutoff]
+    tied = [row for row in ranked if row[0][0] == cutoff]
+    # No extra model calls: a peak can only nominate existing admissible vectors.
+    slots = (MAX_CANDIDATES - len(higher)) // 2
+    closest = sorted(tied, key=lambda row: abs(row[2][name] - mode))[:slots]
+    chosen = {row[2][name] for row in closest}
+    return [*higher, *closest, *(row for row in tied if row[2][name] not in chosen)]
 
 
 def _record_rejection(record, signature, measurement_id, prepared, current_features):

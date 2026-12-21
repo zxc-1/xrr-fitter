@@ -51,6 +51,23 @@ def _objective(problem, values):
     return evaluation.objective if evaluation.valid else float("inf")
 
 
+def _better_starts(problem, candidates, baseline, declared):
+    ranked, rejected = [], []
+    for identifier, values in candidates:
+        initials = tuple((key, value) for key, value in values.items() if value != declared[key])
+        if not initials:
+            rejected.append(f"{identifier}: 与声明起点相同")
+            continue
+        try:
+            score = _objective(problem, values)
+        except (EvaluationConstraintError, PhysicalValueError, ExpandedSlabLimitError) as error:
+            rejected.append(f"{identifier}: {error}")
+            continue
+        if score < baseline:
+            ranked.append((score, identifier, initials))
+    return sorted(ranked), rejected
+
+
 def select_start(prepared, records):
     candidates, rejected_counts = candidate_values_with_rejections(prepared, records)
     rejection_message = _rejection_message(rejected_counts)
@@ -58,25 +75,20 @@ def select_start(prepared, records):
         return prepared, "; ".join(filter(None, ("历史未命中", rejection_message)))
     problem = prepared.problem
     baseline = _objective(problem, {})
-    best, selected, rejected = baseline, None, []
-    for identifier, values in sorted(candidates):
-        try:
-            score = _objective(problem, values)
-        except (EvaluationConstraintError, PhysicalValueError, ExpandedSlabLimitError) as error:
-            rejected.append(f"{identifier}: {error}")
-            continue
-        if score < best:
-            best, selected = score, (identifier, values)
-    if selected is None:
-        return prepared, "; ".join(["历史候选未改善本次目标值，使用声明初值", rejection_message, *rejected])
-    identifier, values = selected
     declared = {d.name: d.initial for d in problem.parameter_definitions}
-    initials = tuple((key, value) for key, value in values.items() if value != declared[key])
+    ranked, rejected = _better_starts(problem, candidates, baseline, declared)
+    counts = f"命中 {len(candidates)}，精评 {len(candidates) - len(rejected)}，改善 {len(ranked)}"
+    details = tuple(filter(None, (rejection_message, *rejected)))
+    if not ranked:
+        return prepared, "; ".join((f"历史候选未改善本次目标值，使用声明初值（{counts}）", *details))
+    best, identifier, initials = ranked[0]
+    # Leave room for the declaration after the first historical solve.
+    limit = min(2, max(0, problem.config.final_seed_count - 2))
+    alternatives = tuple((key, values) for _, key, values in ranked[1 : 1 + limit])
     changes = ", ".join(f"{name}: {declared[name]:.9g} -> {value:.9g}" for name, value in initials)
-    message = f"采用历史 {identifier}，本次目标值 {baseline:.9g} -> {best:.9g}，{changes}"
-    return replace(prepared, initials=initials, history_id=identifier), "; ".join(
-        [message, rejection_message, *rejected]
-    )
+    message = f"采用历史 {identifier}（{counts}），本次目标值 {baseline:.9g} -> {best:.9g}，{changes}"
+    chosen = replace(prepared, initials=initials, history_id=identifier, history_alternatives=alternatives)
+    return chosen, "; ".join((message, *details))
 
 
 def _rejection_message(counts):

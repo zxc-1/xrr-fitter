@@ -145,6 +145,9 @@ def _automatic_fit_parts(result: AutomaticPreparedResult) -> tuple[PreparedDatas
         raise TypeError("automatic fit must return AutomaticPreparedResult")
     if not isinstance(passed, bool):
         raise TypeError("automatic fit result passed flag must be bool")
+    problem = getattr(prepared, "problem", None)
+    if passed and problem is not None and problem.config.skip_profiles:
+        return prepared, fit_result, False, "profiles_skipped"
     return prepared, fit_result, passed, reason
 
 

@@ -197,6 +197,12 @@ def test_rejects_incomplete_unowned_and_joint_evidence(fitted):
     assert make_record(replace(prepared, problem=preview), result, run_id="trial", passed=True) is None
 
 
+def test_frozen_preview_is_never_a_formal_history_source(fitted):
+    prepared, result = fitted
+    preview = replace(result, execution=replace(result.execution, preview=True))
+    assert make_record(prepared, preview, run_id="trial", passed=True) is None
+
+
 @pytest.fixture(scope="module")
 def historical(fitted):
     record = make_record(*fitted, run_id="trial", passed=True)

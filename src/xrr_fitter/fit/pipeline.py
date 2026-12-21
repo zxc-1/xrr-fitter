@@ -273,7 +273,16 @@ def _stage_outcome(
     )
 
 
-def extend_refinement(request, search, *, cancelled=None, progress=None, task_runner=None):
+def extend_refinement(
+    request,
+    search,
+    *,
+    additional_starts=(),
+    tried_starts=(),
+    cancelled=None,
+    progress=None,
+    task_runner=None,
+):
     _require_owned_result(request.problem, search)
     if len(search.candidates) != 1 or search.stage_summaries[-1].stage != "local":
         raise ValueError("multistart requires one completed local refinement")
@@ -283,6 +292,8 @@ def extend_refinement(request, search, *, cancelled=None, progress=None, task_ru
         request.problem,
         request.dataset_id,
         search.candidates[0],
+        additional=additional_starts,
+        tried_starts=tried_starts,
         cancelled=cancelled,
         progress=progress,
         task_runner=task_runner,

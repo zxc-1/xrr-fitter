@@ -52,7 +52,38 @@ def _objectives(run):
     return [d.fit_result.best_candidate.objective for d in run.datasets]
 
 
-@pytest.mark.parametrize("cause", ["missing", "history", "source", "version"])
+def test_resume_refuses_relabelled_preview(snapshot):
+    task, _ = snapshot
+    payload = project_to_dict(task)
+    evidence = payload["datasets"][0]["checkpoint"]["execution"]
+    assert evidence["preview"] is False
+    evidence["preview"] = True
+    with pytest.raises(ValueError, match="checkpoint execution"):
+        api.fit_project(project_from_dict(payload))
+
+
+@pytest.mark.parametrize("cause", ["local_only", "same_vector", "bad_id", "same_id"])
+def test_history_cross_checks_require_distinct_smart_multistart_evidence(cause):
+    from xrr_fitter.model.fit_intent import FitExecution
+
+    initial = (("t", 42.0),)
+    alternate = initial if cause == "same_vector" else (("t", 43.0),)
+    key = {"bad_id": "bogus", "same_id": "a" * 32}.get(cause, "b" * 32)
+    stages = ("local",) if cause == "local_only" else ("local", "multistart")
+    with pytest.raises(ValueError, match="history"):
+        FitExecution(
+            "smart",
+            "independent",
+            False,
+            stages,
+            (("t", "default"),),
+            "a" * 32,
+            initial,
+            history_alternatives=((key, alternate),),
+        )
+
+
+@pytest.mark.parametrize("cause", ["missing", "history", "source", "version", "extra_start"])
 def test_resume_refuses_damaged_start_or_wrong_owner(snapshot, cause):
     task, _ = snapshot
     value = project_to_dict(task)
@@ -64,6 +95,10 @@ def test_resume_refuses_damaged_start_or_wrong_owner(snapshot, cause):
         checkpoint["execution"]["history_initials"][SINGLE_THICKNESS] += 1
     elif cause == "version":
         checkpoint["execution"]["version"] = 99
+    elif cause == "extra_start":
+        checkpoint["execution"]["history_alternatives"] = [
+            {"history_id": "a" * 32, "initials": {SINGLE_THICKNESS: 72.0}}
+        ]
     else:
         next(s for s in dataset["parameter_settings"] if s["name"] == SINGLE_THICKNESS)["initial_source"] = "user"
     with pytest.raises(ValueError, match="checkpoint|execution"):

@@ -72,8 +72,10 @@ class ExportStatistics:
 def statistics_fields(context) -> dict[str, object]:
     statistics = context.statistics
     if statistics is None:
+        execution = context.result.execution
         return {
-            "statistics_member": context.result.execution.automatic
+            "statistics_member": execution.automatic
+            and not execution.preview
             and context.dataset.automation.statistics_member
             and context.selected is context.result.best_candidate,
             "joint_member": False,

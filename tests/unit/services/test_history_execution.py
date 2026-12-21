@@ -99,6 +99,42 @@ def test_preview_and_disabled_history_leave_no_files(tmp_path, history):
     assert not history.exists()
 
 
+def _nearby_records(tmp_path, history):
+    api.fit_project(_project(tmp_path / "first"), strategy="smart", history_read=False)
+    store = HistoryStore(history)
+    (record,) = store.read()
+    for index, thickness in enumerate((72.5, 72.0, 90.0), 1):
+        alternative = replace(
+            record,
+            record_id=f"{index:032x}",
+            run_id=f"nearby-{index}",
+            source_summary={"measurement_id": f"other-{index}"},
+            parameters={**record.parameters, SINGLE_THICKNESS: thickness},
+        )
+        assert store.publish(alternative)
+    return record
+
+
+def test_smart_checks_ranked_history_and_declaration_within_fixed_budget(tmp_path, history, monkeypatch):
+    record = _nearby_records(tmp_path, history)
+    target = _project(tmp_path / "second", shift=True)
+    starts = _starts(monkeypatch)
+    run = api.fit_project(target, strategy="smart", history_write=False)
+    assert starts == pytest.approx([record.parameters[SINGLE_THICKNESS], 70.0, 72.5, 72.0])
+    assert any("精评 4" in warning for warning in run.warnings)
+    saved = tmp_path / "saved.xrrproj.json"
+    api.save_project(run.updated_project, saved)
+    frozen = api.load_project(saved).datasets[0].last_valid_result.execution
+    assert frozen.history_alternatives == (
+        (f"{1:032x}", ((SINGLE_THICKNESS, 72.5),)),
+        (f"{2:032x}", ((SINGLE_THICKNESS, 72.0),)),
+    )
+    starts.clear()
+    local = api.fit_project(target, strategy="local", history_write=False)
+    assert starts == pytest.approx([record.parameters[SINGLE_THICKNESS]])
+    assert not local.datasets[0].fit_result.execution.history_alternatives
+
+
 def test_history_read_and_write_failures_do_not_discard_fit(tmp_path, history):
     project = _project(tmp_path / "first")
     (history / "records").mkdir(parents=True)

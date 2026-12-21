@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from xrr_fitter.model.analysis import FitResult
+from xrr_fitter.model.fit_intent import HistoryAlternatives
 from xrr_fitter.model.fitting import FitEvaluationContext, FitProgress
 from xrr_fitter.model.project import DatasetProject, XrrProject
 
@@ -39,6 +40,10 @@ class PreparedDatasetFit:
     problem: FitEvaluationContext
     initials: tuple[tuple[str, float], ...] = ()
     history_id: str | None = None
+    history_alternatives: HistoryAlternatives = ()
+    film_hint: Callable[[FitEvaluationContext, tuple[float, ...]], tuple[str, float] | None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True, slots=True)

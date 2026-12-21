@@ -193,7 +193,7 @@ def _passed(dataset: DatasetProject, candidate: FitCandidate | None) -> bool:
         dataset.automation.status is AutomaticStatus.PASSED
         and candidate is not None
         and candidate is result.best_candidate
-        and (result.execution is None or result.execution.automatic)
+        and (result.execution is None or (result.execution.automatic and not result.execution.preview))
     )
 
 

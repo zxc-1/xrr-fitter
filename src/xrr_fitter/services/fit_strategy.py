@@ -1,8 +1,11 @@
 """Search intent and finite transitions between full-grid search stages."""
 
+from collections.abc import Callable
 from dataclasses import replace
+from math import isfinite
 
 from xrr_fitter.model.fitting import FitConfig, candidate_selection_objective
+from xrr_fitter.model.progress import search_terminated_early
 
 
 def effective_strategy(config: FitConfig, automatic: bool) -> str:
@@ -33,11 +36,23 @@ def next_action(strategy: str, stage: str, reason: str) -> str:
     return "review"
 
 
-def _prefer_earlier(first, global_search):
-    if global_search.skipped_stages or first.best_candidate is None:
+def _primary(result):
+    return result[0] if isinstance(result, tuple) else result
+
+
+def _prefer_earlier(first, global_search, problem, compare_results):
+    previous, current = _primary(first), _primary(global_search)
+    # An interrupted global run owns its incomplete evidence and checkpoint.
+    if search_terminated_early(current.skipped_stages) or previous.best_candidate is None:
         return False
-    other = global_search.best_candidate
-    return other is None or candidate_selection_objective(first.best_candidate) < candidate_selection_objective(other)
+    if current.best_candidate is None:
+        return True
+    if compare_results is None:
+        return candidate_selection_objective(previous.best_candidate) <= candidate_selection_objective(
+            current.best_candidate
+        )
+    earlier, later = compare_results(problem, first, global_search)
+    return isfinite(earlier) and earlier <= later
 
 
 def _needs_joint_search(reasons, stage):
@@ -47,7 +62,16 @@ def _needs_joint_search(reasons, stage):
     return any(next_action("smart", stage, reason) == target for reason in reasons)
 
 
-def joint_search_with_strategy(request, *, stages, assess, run, checkpoint=None, **options):
+def joint_search_with_strategy(
+    request,
+    *,
+    stages,
+    assess,
+    run,
+    compare_results: Callable[[object, object, object], tuple[float, float]],
+    checkpoint=None,
+    **options,
+):
     """Keep each member attached to the same joint winner, including on regression."""
     for results in stages:
         if not request.problem.global_variables:
@@ -57,14 +81,23 @@ def joint_search_with_strategy(request, *, stages, assess, run, checkpoint=None,
         if not _needs_joint_search(reasons, stage):
             return results
     deep = run(request, checkpoint=checkpoint, **options)
-    if not _prefer_earlier(results[0], deep[0]):
+    if not _prefer_earlier(results, deep, request.problem, compare_results):
         return deep
     if checkpoint is not None:
         checkpoint((None,) * len(results))
     return results
 
 
-def search_with_strategy(request, *, run, extend, assess, checkpoint=None, **options):
+def search_with_strategy(
+    request,
+    *,
+    run,
+    extend,
+    assess,
+    compare_results: Callable[[object, object, object], tuple[float, float]] | None = None,
+    checkpoint=None,
+    **options,
+):
     """Assess only completed solves. Global resume never reselects a local start."""
     if request.strategy != "smart":
         return run(request, checkpoint=checkpoint, **options)
@@ -83,7 +116,7 @@ def search_with_strategy(request, *, run, extend, assess, checkpoint=None, **opt
     if next_action("smart", "multistart", reason) != "global":
         return search
     deep = run(global_request, checkpoint=checkpoint, **options)
-    if not _prefer_earlier(search, deep):
+    if not _prefer_earlier(search, deep, request.problem, compare_results):
         return deep
     if checkpoint is not None:
         checkpoint(None)

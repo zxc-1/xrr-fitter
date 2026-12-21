@@ -137,6 +137,35 @@ def _resolvable_films(problem: FitEvaluationContext, unresolved: set[str]) -> li
     return [layer for index, layer in components if f"component.{index}.thickness_a" not in unresolved]
 
 
+def _resolved_film_modes(problem, limits, supported):
+    declared = {item.name: item.initial for item in problem.parameter_definitions}
+    unresolved = _unresolved_thickness_names(problem, declared)
+    if limits.name in unresolved:
+        return ()
+    qz, observed = signal_feature_view(problem.data)
+    modes = _refracted_peaks(problem, qz, observed, unresolved)
+    if not modes:
+        return ()
+    resolution = 2.0 * np.pi / float(np.ptp(qz))
+    return tuple(
+        float(mode)
+        for mode in modes
+        if max(resolution, limits.lower) <= mode <= limits.upper
+        and any(abs(mode - peak) <= resolution for peak in supported)
+    )
+
+
+def resolved_film_hint(problem: FitEvaluationContext, supported: tuple[float, ...]) -> tuple[str, float] | None:
+    """Rank existing fits only when one free film can own a supported spectral mode."""
+    if not supported or problem.constraint_rules or len(problem.variables) != 1:
+        return None
+    axis = problem.variables[0]
+    if axis.name not in _ordinary_thickness_names(problem):
+        return None
+    matches = _resolved_film_modes(problem, problem.parameter_definitions[axis.parameter_index], supported)
+    return (axis.name, matches[0]) if len(matches) == 1 else None
+
+
 def native_interface_start(problem, baseline, defaults):
     """Challenge a buried-interface basin after resolving the primary films.
 

@@ -57,6 +57,34 @@ def _reopen(project, tmp_path):
     return api.load_project(path)
 
 
+def test_preview_stays_provisional_after_reopen_and_export(tmp_path, monkeypatch):
+    monkeypatch.setenv("XRR_HISTORY_DIR", str(tmp_path / "history"))
+    source = _history_project(tmp_path / "input")
+    preview = api.set_fit_config(source, replace(source.fit_config, skip_profiles=True))
+    events = []
+    result = api.fit_project(preview, strategy="local", progress_callback=events.append)
+    assert next(e for e in events if e.stage == "local").preview_model_normalized is not None
+    loaded = _reopen(result.updated_project, tmp_path)
+    fitted = loaded.datasets[0].last_valid_result
+    assert fitted.execution.preview is True
+    assert not fitted.uncertainty.profiles
+    assert not loaded.datasets[0].automation.statistics_member
+    assert not api.list_fit_history()
+    _assert_exported_preview(loaded, tmp_path)
+    formal = api.set_fit_config(loaded, replace(loaded.fit_config, skip_profiles=False))
+    assert formal.datasets[0].last_valid_result is None
+    published = api.fit_project(formal, strategy="local")
+    assert published.datasets[0].fit_result.execution.preview is False
+
+
+def _assert_exported_preview(loaded, tmp_path):
+    manifest = api.export_result(loaded, tmp_path / "exports", formats=TRACE_FORMATS)
+    paths = trace.dataset_paths(manifest, 0)
+    info = json.loads(paths["fit_result.json"].read_bytes())["run_info"]["fit_execution"]
+    assert info["preview"] is True and info["statistics_member"] is False
+    trace.assert_execution_views(info, paths, manifest, 0)
+
+
 def test_export_history_reopens_without_store_and_only_identifies_anonymous_start(tmp_path, monkeypatch):
     history = tmp_path / "private-history-marker"
     monkeypatch.setenv("XRR_HISTORY_DIR", str(history))

@@ -32,7 +32,15 @@ def _report_members(project, dataset, report):
     return tuple(d for d in project.datasets if d.dataset_id in keys) or (dataset,)
 
 
-def _replay(project, dataset, state, evidence, seed):
+def _optional_identity(evidence):
+    # Preserve replay hashes for projects that predate these fields.
+    if evidence.preview is not None:
+        yield evidence.preview
+    if evidence.history_alternatives:
+        yield tuple((key, dict(values)) for key, values in evidence.history_alternatives)
+
+
+def _replay_inputs(project, dataset, state, evidence):
     group = _members(project, dataset, state)
     members = tuple(d.dataset_id for d in group)
     roles = tuple(d.automation.role.value if evidence.automatic else "manual" for d in group)
@@ -40,13 +48,13 @@ def _replay(project, dataset, state, evidence, seed):
     shared = getattr(getattr(state, "uncertainty", None), "parameter_members", None)
     sharing = _identity_sha256((project.sharing_rules, project.constraint_rules, layout, shared))
     ids = tuple(c.candidate_id for c in state.candidates)
-    # JSON sorts mapping keys; declaration order and candidate order are independent.
     inputs = tuple((d.dataset_id, d.parameter_settings, d.automation.import_batch_id) for d in group)
-    prefit = None
-    if layout and evidence.automatic and dataset.last_valid_result is not None:
-        result = dataset.last_valid_result
-        best = result.best_candidate
-        prefit = (result.region_weights, best.candidate_id, best.parameters, best.objective) if best else None
+    return members, roles, layout, sharing, ids, inputs
+
+
+def _replay_owner(project, dataset, state, evidence, seed):
+    members, roles, layout, sharing, ids, inputs = _replay_inputs(project, dataset, state, evidence)
+    prefit = _prefit_identity(dataset, evidence, layout)
     owner = _identity_sha256(
         (
             dataset.dataset_id,
@@ -66,8 +74,22 @@ def _replay(project, dataset, state, evidence, seed):
             getattr(state, "stage", None),
             state.child_seeds,
             prefit,
+            *_optional_identity(evidence),
         )
     )
+    return members, roles, ids, sharing, owner
+
+
+def _prefit_identity(dataset, evidence, layout):
+    if not (layout and evidence.automatic and dataset.last_valid_result is not None):
+        return None
+    result = dataset.last_valid_result
+    best = result.best_candidate
+    return None if best is None else (result.region_weights, best.candidate_id, best.parameters, best.objective)
+
+
+def _replay(project, dataset, state, evidence, seed):
+    members, roles, ids, sharing, owner = _replay_owner(project, dataset, state, evidence, seed)
     return FitReplay(seed, members, roles, ids, sharing, owner)
 
 
@@ -98,6 +120,8 @@ class ExecutionLog:
             raise ValueError("checkpoint execution evidence is missing")
         if (value.automatic, value.strategy, value.batch_fit_mode) != (self.automatic, self.strategy, self.batch):
             raise ValueError("checkpoint execution does not match this entry point")
+        if value.preview is not None and value.preview != project.fit_config.skip_profiles:
+            raise ValueError("checkpoint execution preview setting changed")
         if value.replay != _replay(project, dataset, checkpoint, value, value.replay.seed):
             raise ValueError("checkpoint execution owner, members or initial values changed")
         self.resumed[dataset.dataset_id] = value
@@ -117,15 +141,25 @@ class ExecutionLog:
         key = prepared.dataset_id
         self.seeds[key] = prepared.problem.config.master_seed
         if frozen := self.resumed.get(key):
-            self.starts[key] = frozen.declared_sources, frozen.history_id, frozen.history_initials
+            self.starts[key] = (
+                frozen.declared_sources,
+                frozen.history_id,
+                frozen.history_initials,
+                frozen.history_alternatives,
+            )
         else:
-            self.starts[key] = _sources(prepared.updated_dataset), prepared.history_id, prepared.initials
+            self.starts[key] = (
+                _sources(prepared.updated_dataset),
+                prepared.history_id,
+                prepared.initials,
+                prepared.history_alternatives,
+            )
 
     def _evidence(self, project, dataset, state):
         key = dataset.dataset_id
         if self.observed and key in self.observed:
             self.record_start(self.observed[key])
-        sources, history_id, initials = self.starts[key]
+        sources, history_id, initials, alternatives = self.starts[key]
         stages = tuple(self.stages.get(key, ()))
         if state is dataset.checkpoint:
             stages = _checkpoint_stages(state, stages)
@@ -137,6 +171,8 @@ class ExecutionLog:
             declared_sources=sources,
             history_id=history_id,
             history_initials=initials,
+            preview=project.fit_config.skip_profiles,
+            history_alternatives=alternatives if self.strategy == "smart" and "multistart" in stages else (),
         )
         return replace(value, replay=_replay(project, dataset, state, value, self.seeds[key]))
 
