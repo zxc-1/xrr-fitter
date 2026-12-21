@@ -31,6 +31,7 @@ from xrr_fitter.gui.parameters.table import (
     VALUE_COLUMNS,
     ParameterTable,
 )
+from xrr_fitter.gui.parameters.temporary_bounds import TemporaryBoundsController
 from xrr_fitter.gui.studio_widgets import ToggleSwitch
 
 # Wash of the error color behind a cell whose entered bound is self-inconsistent.
@@ -135,6 +136,16 @@ class ParametersPanel(QWidget):
         self.status_label.setObjectName("parameterStatus")
         self.status_label.setProperty("mutedText", True)
         self.status_label.setWordWrap(True)
+        self._temporary_bounds_controller = TemporaryBoundsController(
+            document,
+            lambda: self._definitions,
+            self._dataset,
+            self._commit_settings,
+            self.status_label.setText,
+        )
+        bound_actions = self._temporary_bounds_controller.create_actions(
+            self, self.open_temporary_bounds_dialog, self.restore_temporary_bounds
+        )
         tabs = QTabWidget()
         tabs.setObjectName("parameterTabs")
         tabs.addTab(self.parameter_table, "参数")
@@ -145,6 +156,7 @@ class ParametersPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme.SPACE_SM)
         layout.addWidget(self.expert_toggle)
+        layout.addLayout(bound_actions)
         # ``disposition`` 不在这个面板的布局里：设计稿帧③ 把三档与两枚徽标画在右栏「参数化」
         # 那一段（HTML 711-720），而这张表在画布列的「参数总览」卡里。它仍归这个面板所有——
         # 接线、锁定回写都在这里——只是由 ``window_layout`` 挂到右栏那一段去。
@@ -162,6 +174,7 @@ class ParametersPanel(QWidget):
         self.parameter_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.parameter_table.customContextMenuRequested.connect(self._show_row_context_menu)
         document.project_changed.connect(self._refresh)
+        document.document_replaced.connect(self._clear_temporary_bounds)
         self._refresh()
 
     @property
@@ -243,6 +256,25 @@ class ParametersPanel(QWidget):
             upper=values[2],
             freedom=freedom,
         )
+
+    def temporary_bounds_preview(self, percent: float) -> tuple[tuple[str, str, float, float, float, bool], ...]:
+        """Return eligible structure rows and their clipped temporary windows."""
+        return self._temporary_bounds_controller.preview(percent)
+
+    def apply_temporary_bounds(self, percent: float = 5.0) -> bool:
+        return self._temporary_bounds_controller.apply(percent, self.temporary_bounds_preview)
+
+    def has_temporary_bounds(self) -> bool:
+        return self._temporary_bounds_controller.has_changes()
+
+    def restore_temporary_bounds(self) -> bool:
+        return self._temporary_bounds_controller.restore()
+
+    def open_temporary_bounds_dialog(self) -> None:
+        self._temporary_bounds_controller.open_dialog(self)
+
+    def _clear_temporary_bounds(self) -> None:
+        self._temporary_bounds_controller.clear()
 
     def set_expert_mode(self, enabled: bool) -> bool:
         current = self.document.project
@@ -598,6 +630,7 @@ class ParametersPanel(QWidget):
             captions=self._component_captions(dataset_id),
             freedom=self._freedom_map(dataset_id),
             intervals=self._range_intervals(dataset_id),
+            initial_sources=self._initial_source_map(dataset_id),
             densities=bulk_densities(self._dataset(dataset_id).structure),
         )
         # The row count is legible from the table itself, so the status line
@@ -625,6 +658,9 @@ class ParametersPanel(QWidget):
             for setting in self._dataset(dataset_id).parameter_settings
             if setting.freedom is api.ParameterFreedom.RANGE_ONLY
         }
+
+    def _initial_source_map(self, dataset_id: str) -> dict[str, str | None]:
+        return {setting.name: setting.initial_source for setting in self._dataset(dataset_id).parameter_settings}
 
     def _component_captions(self, dataset_id: str) -> dict[str, str]:
         return component_captions(self._dataset(dataset_id).structure)

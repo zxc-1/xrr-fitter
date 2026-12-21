@@ -34,6 +34,17 @@ def _setting(panel, name=NAME):
     return next(item for item in panel.document.project.datasets[0].parameter_settings if item.name == name)
 
 
+@pytest.mark.parametrize(
+    ("source", "label"),
+    [(None, "来源未知"), ("default", "软件默认"), ("user", "用户输入"), ("result", "拟合结果")],
+)
+def test_initial_cell_exposes_persisted_source(qtbot, tmp_path, source, label):
+    panel = _with_setting(qtbot, tmp_path, replace(DEFAULT, initial_source=source))
+    table = panel.parameter_table
+    cell = table.item(table.row_names.index(NAME), 1)
+    assert f"初值来源：{label}" in cell.toolTip()
+
+
 def _edit(qtbot, panel, text, key=Qt.Key.Key_Return):
     panel.resize(820, 480)
     panel.show()
