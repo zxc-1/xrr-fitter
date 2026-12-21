@@ -166,6 +166,31 @@ def _compatible_automatic_rules(
     return tuple(rule for rule in rules if len({bounds[member] for member in rule.members}) == 1)
 
 
+def automatic_split_reason(prepared, group_id):
+    if len(prepared) == 1:
+        return "同批相容测点只有一个，独立拟合"
+    rules = automatic_sharing_rules(prepared, group_id, share_roughness=True)
+    rules = tuple(rule for rule in rules if len({m.dataset_id for m in rule.members}) > 1)
+    if not rules:
+        return "无可共享的相容自由参数，独立拟合"
+    return _explicit_conflict(prepared, rules)
+
+
+def _explicit_conflict(prepared, rules):
+    explicit = {
+        ParameterReference(item.dataset_id, setting.name): setting.initial
+        for item in prepared
+        for setting in item.updated_dataset.parameter_settings
+        if setting.initial_source == "user"
+    }
+    for rule in rules:
+        members = [m for m in rule.members if m in explicit]
+        if len({explicit[m] for m in members}) > 1:
+            details = ", ".join(f"{m.dataset_id}/{m.parameter_name}={explicit[m]:g}" for m in members)
+            return f"共享量手填值冲突，保留独立拟合：{details}"
+    return None
+
+
 def automatic_sharing_rules(
     prepared: tuple[PreparedDatasetFit, ...],
     fit_group_id: str,

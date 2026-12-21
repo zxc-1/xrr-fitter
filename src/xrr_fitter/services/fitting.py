@@ -236,9 +236,17 @@ def _run_global_joint(request, **options):
         return _run_skippable_search(run_joint_fit, request, task_runner=runner.run, **options)
 
 
-def _run_joint_search(request, *, automatic=False, **options):
+def _run_joint_search(request, *, automatic=False, joint_history=None, prefits=(), **options):
     config = request.problem.problems[0].config
     strategy = effective_strategy(config, automatic)
+    if joint_history is not None:
+        request = joint_history.prepare(
+            request,
+            prefits={p.prepared.dataset_id: p.fit_result.best_candidate for p in prefits},
+            evaluate=evaluate_joint_vector,
+            vectors=joint_candidate_vectors,
+            encode=_encode_custom_joint_values,
+        )
     if request.resume_checkpoints is not None or strategy == "global":
         return _run_global_joint(request, **options)
     if strategy == "local":
@@ -773,6 +781,7 @@ def fit_automatic_joint_group(
     prefits: tuple[AutomaticPreparedResult, ...],
     fit_group_id: str,
     *,
+    joint_history=None,
     progress: ProgressCallback | None = None,
     cancelled: CancellationProbe | None = None,
     checkpoint: Callable[[tuple[FitCheckpoint, ...]], None] | None = None,
@@ -789,7 +798,7 @@ def fit_automatic_joint_group(
         compile_joint_problem=compile_joint_problem,
         consensus_joint_vector=consensus_joint_vector,
         joint_fit_request=JointFitRequest,
-        run_joint_fit=partial(_run_joint_search, automatic=True),
+        run_joint_fit=partial(_run_joint_search, automatic=True, joint_history=joint_history, prefits=prefits),
         continue_joint_search=continue_joint_search,
         assess_automatic_quality=assess_automatic_quality,
         # A profile request re-analyzes the same joint point; share its exact-owner cache.
@@ -804,6 +813,7 @@ def fit_joint_datasets(
     sharing_rules: tuple,
     constraint_rules: tuple = (),
     *,
+    joint_history=None,
     progress: ProgressCallback | None = None,
     cancelled: CancellationProbe | None = None,
     checkpoint: Callable[[tuple[FitCheckpoint, ...]], None] | None = None,
@@ -818,7 +828,7 @@ def fit_joint_datasets(
         checkpoint=checkpoint,
         compile_joint_problem=compile_joint_problem,
         joint_fit_request=JointFitRequest,
-        run_joint_fit=_run_joint_search,
+        run_joint_fit=partial(_run_joint_search, joint_history=joint_history),
         analyze_joint_searches=_analyze_joint_searches,
         custom_joint_start=_optional_custom_joint_start,
     )

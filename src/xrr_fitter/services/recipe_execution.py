@@ -15,7 +15,9 @@ from xrr_fitter.model.parameters import PhysicalValueError
 from xrr_fitter.model.structure import ExpandedSlabLimitError
 from xrr_fitter.services.fit_execution import ExecutionLog
 from xrr_fitter.services.fit_history import publish, qualified
-from xrr_fitter.services.recipe_snapshot import candidate_values, make_record
+from xrr_fitter.services.fitting_phases.common import AutomaticPreparedResult
+from xrr_fitter.services.joint_recipe import JointHistory
+from xrr_fitter.services.recipe_snapshot import _candidate_layout, _record_signature, candidate_values, make_record
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,40 @@ def _read(store, warnings):
         return None
 
 
+class FirstPiece:
+    """Choose donors in input order, then score the in-memory recipe on each recipient."""
+
+    def __init__(self, rows, assess, run_id, warnings):
+        self.rows = rows
+        self.assess = assess
+        self.run_id = run_id
+        self.warnings = warnings
+
+    def waves(self, runnable):
+        groups = {}
+        for index, row in enumerate(runnable):
+            item = row.prepared
+            if item.history_id is None and _candidate_layout(item)[0]:
+                groups.setdefault(_record_signature(item)[0], []).append(index)
+        return {group[0]: group[1:] for group in groups.values() if len(group) > 1}
+
+    def donate(self, item, outcome, recipients):
+        if outcome is None:
+            return
+        if isinstance(outcome, AutomaticPreparedResult):
+            if not outcome.passed:
+                return
+            item, outcome = outcome.prepared, outcome.fit_result
+        decision = self.assess(item.problem, outcome)
+        record = make_record(item, outcome, run_id=self.run_id, passed=decision.passed)
+        if record is None:
+            return
+        for recipient in recipients:
+            chosen, message = select_start(recipient, (record,))
+            self.rows[recipient.dataset_id] = chosen
+            self.warnings.append(f"{recipient.dataset_id}: 首片 {item.dataset_id}，{message}")
+
+
 def _accepted(result, row, prepared):
     if prepared is None or row.fit_result.best_candidate is None:
         return False
@@ -88,8 +124,8 @@ def _accepted(result, row, prepared):
     )
 
 
-def _archive(result, prepared_rows, assess):
-    run_id = uuid4().hex
+def _archive(result, prepared_rows, assess, joint, run_id):
+    yield from joint.archive(result, run_id, assess)
     for row in result.datasets:
         prepared = prepared_rows.get(row.dataset_id)
         if not _accepted(result, row, prepared):
@@ -100,19 +136,19 @@ def _archive(result, prepared_rows, assess):
             yield row.dataset_id, record
 
 
-def _finish(result, prepared_rows, store, assess, warnings, pending):
+def _finish(result, prepared_rows, store, assess, warnings, pending, joint, run_id):
     if warnings:
         result = replace(result, warnings=(*result.warnings, *warnings))
     if not store.write_enabled or result.updated_project.fit_config.skip_profiles or result.cancelled:
         return result
-    archive = tuple(_archive(result, prepared_rows, assess))
+    archive = tuple(_archive(result, prepared_rows, assess, joint, run_id))
     if pending is not None:
         pending.extend(archive)
         return result
     return PendingFit(result, archive).publish(store)
 
 
-def _record_execution(project, *args, transaction, automatic, prepare_dataset, **options):
+def _record_execution(project, *args, transaction, automatic, prepare_dataset, observed=None, **options):
     if not any(getattr(project.fit_config, key) is not None for key in FIT_INTENTS):
         return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
     # Automatic transactions take an import batch id before the progress callback.
@@ -125,27 +161,40 @@ def _record_execution(project, *args, transaction, automatic, prepare_dataset, *
         return prepared
 
     result = transaction(project, *scope, log, checkpoint, cancelled, prepare_dataset=prepare, **options)
+    for item in (observed or {}).values():
+        log.record_start(item)
     return log.attach(result)
 
 
 def _run(project, *args, transaction, store, automatic, assess, prepare_dataset, pending, **options):
-    if project.batch_mode == "joint" or any(d.checkpoint is not None for d in project.datasets):
+    if any(d.checkpoint is not None for d in project.datasets):
         return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
     warnings = []
     prepared_rows = {}
     read = store.read_enabled and project.fit_config.effective_strategy(automatic) != "global"
     records = _read(store, warnings) if read else None
+    joint = JointHistory(prepared_rows, records, warnings)
+    options["fit_joint"] = partial(options["fit_joint"], joint_history=joint)
+    run_id = uuid4().hex
+    config = project.fit_config
+    if (
+        records is not None
+        and config.batch_fit_mode == "independent"
+        and not config.skip_profiles
+        and config.effective_strategy(automatic) == "smart"
+    ):
+        options["first_piece"] = FirstPiece(prepared_rows, assess, run_id, warnings)
 
     def prepare(*values):
         prepared = prepare_dataset(*values)
-        if records is not None:
+        if records is not None and (automatic or project.batch_mode != "joint"):
             prepared, message = select_start(prepared, records)
             warnings.append(f"{prepared.dataset_id}: {message}")
         prepared_rows[prepared.dataset_id] = prepared
         return prepared
 
-    result = transaction(project, *args, prepare_dataset=prepare, **options)
-    return _finish(result, prepared_rows, store, assess, warnings, pending)
+    result = transaction(project, *args, prepare_dataset=prepare, observed=prepared_rows, **options)
+    return _finish(result, prepared_rows, store, assess, warnings, pending, joint, run_id)
 
 
 def with_history(transaction, *, automatic, store, assess, pending=None):

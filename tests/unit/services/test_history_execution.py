@@ -127,3 +127,59 @@ def test_failed_write_has_a_visible_warning_and_keeps_result(tmp_path, history, 
 def test_history_flags_require_booleans(tmp_path, history):
     with pytest.raises(TypeError, match="history_read"):
         api.fit_project(_project(tmp_path / "first"), history_read="yes")
+
+
+def _batch(tmp_path):
+    project = _project(tmp_path / "first")
+    first = project.datasets[0]
+    second = _project(tmp_path / "second", shift=True).datasets[0]
+    second = replace(second, dataset_id="second", automation=first.automation)
+    return replace(project, datasets=(first, second), fit_config=replace(project.fit_config, local_workers=2))
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_first_trusted_piece_can_seed_same_batch_in_memory(tmp_path, history, automatic):
+    project = _batch(tmp_path)
+    fit = api.fit_automatically if automatic else api.fit_project
+    result = fit(project, strategy="smart", batch_fit_mode="independent", history_write=False)
+    first, second = (row.fit_result for row in result.datasets)
+    assert first.confidence is api.ConfidenceClass.TRUSTED
+    assert first.execution.history_id is None
+    assert second.execution.history_id is not None
+    _assert_donation(first, second, result)
+    assert not history.exists()
+
+
+def _assert_donation(first, second, result):
+    expected = next(p.value for p in first.best_candidate.parameters if p.name == SINGLE_THICKNESS)
+    assert dict(second.execution.history_initials) == {SINGLE_THICKNESS: expected}
+    assert any("首片" in message for message in result.warnings)
+
+
+def test_numerical_failure_of_donor_does_not_block_recipients(tmp_path, history, monkeypatch):
+    project = _batch(tmp_path)
+    original = direct_refinement.solve_local
+
+    def fail_first(problem, start, **kwargs):
+        monkeypatch.setattr(direct_refinement, "solve_local", original)
+        raise ValueError("failed first piece")
+
+    monkeypatch.setattr(direct_refinement, "solve_local", fail_first)
+    result = api.fit_project(project, strategy="smart", batch_fit_mode="independent", history_write=False)
+    first, second = (row.fit_result for row in result.datasets)
+    assert first.best_candidate is None
+    assert second.best_candidate.valid
+    assert second.execution.history_id is None
+
+
+@pytest.mark.parametrize(
+    "strategy,read,preview", [("local", True, False), ("smart", False, False), ("smart", True, True)]
+)
+def test_independent_batch_does_not_wait_for_ineligible_first_piece(tmp_path, history, strategy, read, preview):
+    project = _batch(tmp_path)
+    project = replace(project, fit_config=replace(project.fit_config, skip_profiles=preview))
+    result = api.fit_project(
+        project, batch_fit_mode="independent", strategy=strategy, history_write=False, history_read=read
+    )
+    assert all(row.fit_result.execution.history_id is None for row in result.datasets)
+    assert not any("首片" in message for message in result.warnings)
