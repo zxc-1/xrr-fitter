@@ -88,3 +88,17 @@ def search_with_strategy(request, *, run, extend, assess, checkpoint=None, **opt
     if checkpoint is not None:
         checkpoint(None)
     return search
+
+
+def run_local_multistart_once(request, *, run, extend, cancelled=None, progress=None, task_runner=None):
+    """Run one local refinement and its bounded multistart cross-check.
+
+    This is a one-off operation: it does not assess for or launch global search,
+    and it does not create a saved strategy or checkpoint.
+    """
+    local = replace(request, strategy="local")
+    options = {"cancelled": cancelled, "progress": progress, "task_runner": task_runner}
+    search = run(local, **options)
+    if not request.problem.variables:
+        return search
+    return extend(local, search, **options)

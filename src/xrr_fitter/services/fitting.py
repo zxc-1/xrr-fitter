@@ -98,7 +98,12 @@ from xrr_fitter.services.datasets import (
     SERVICE_SEED_TREE_VERSION,
     service_seed_branches,
 )
-from xrr_fitter.services.fit_strategy import effective_strategy, joint_search_with_strategy, search_with_strategy
+from xrr_fitter.services.fit_strategy import (
+    effective_strategy,
+    joint_search_with_strategy,
+    run_local_multistart_once,
+    search_with_strategy,
+)
 from xrr_fitter.services.fitting_phases import automatic_dataset as _automatic
 from xrr_fitter.services.fitting_phases import base as _base
 from xrr_fitter.services.fitting_phases import joint_analysis as _joint_analysis
@@ -209,13 +214,17 @@ def _assess_refinement(request, search, *, progress=None, cancelled=None, task_r
     return search_reason(decision, preview=request.problem.config.skip_profiles)
 
 
-def _run_single_search(request, *, initials=(), **options):
+def _run_single_search(request, *, initials=(), multistart_once=False, checkpoint=None, **options):
     def run(stage, **kwargs):
         if initials and stage.strategy == "local":
             kwargs["initials"] = initials
         return _run_skippable_search(run_fit_search, stage, **kwargs)
 
-    return search_with_strategy(request, run=run, extend=extend_refinement, assess=_assess_refinement, **options)
+    if multistart_once:
+        return run_local_multistart_once(request, run=run, extend=extend_refinement, **options)
+    return search_with_strategy(
+        request, run=run, extend=extend_refinement, assess=_assess_refinement, checkpoint=checkpoint, **options
+    )
 
 
 def _assess_joint_refinement(problem, searches, *, cancelled):
@@ -236,7 +245,7 @@ def _run_global_joint(request, **options):
         return _run_skippable_search(run_joint_fit, request, task_runner=runner.run, **options)
 
 
-def _run_joint_search(request, *, automatic=False, joint_history=None, prefits=(), **options):
+def _run_joint_search(request, *, automatic=False, joint_history=None, prefits=(), multistart_once=False, **options):
     config = request.problem.problems[0].config
     strategy = effective_strategy(config, automatic)
     if joint_history is not None:
@@ -250,7 +259,7 @@ def _run_joint_search(request, *, automatic=False, joint_history=None, prefits=(
     if request.resume_checkpoints is not None or strategy == "global":
         return _run_global_joint(request, **options)
     if strategy == "local":
-        return run_joint_fit(request, strategy="local", **options)
+        return run_joint_fit(request, strategy="multistart" if multistart_once else "local", **options)
     stages = joint_refinements(request, progress=options.get("progress"), cancelled=options.get("cancelled"))
     return joint_search_with_strategy(
         request, stages=stages, assess=_assess_joint_refinement, run=_run_global_joint, **options
@@ -463,6 +472,7 @@ def validate_project_bootstrap_ownership(project: XrrProject) -> None:
 def fit_prepared_dataset(
     prepared: PreparedDatasetFit,
     *,
+    multistart_once: bool = False,
     progress: ProgressCallback | None = None,
     cancelled: CancellationProbe | None = None,
     checkpoint: Callable[[FitCheckpoint], None] | None = None,
@@ -478,7 +488,7 @@ def fit_prepared_dataset(
         local_workers=local_workers,
         profile_names=profile_names,
         fit_search_request=FitSearchRequest,
-        run_fit_search=partial(_run_single_search, initials=prepared.initials),
+        run_fit_search=partial(_run_single_search, initials=prepared.initials, multistart_once=multistart_once),
         recover_profile_basin=recover_profile_basin,
         continue_profile_basin=continue_profile_basin,
         analysis_request=AnalysisRequest,
@@ -827,6 +837,7 @@ def fit_joint_datasets(
     constraint_rules: tuple = (),
     *,
     joint_history=None,
+    multistart_once: bool = False,
     progress: ProgressCallback | None = None,
     cancelled: CancellationProbe | None = None,
     checkpoint: Callable[[tuple[FitCheckpoint, ...]], None] | None = None,
@@ -841,7 +852,7 @@ def fit_joint_datasets(
         checkpoint=checkpoint,
         compile_joint_problem=compile_joint_problem,
         joint_fit_request=JointFitRequest,
-        run_joint_fit=partial(_run_joint_search, joint_history=joint_history),
+        run_joint_fit=partial(_run_joint_search, joint_history=joint_history, multistart_once=multistart_once),
         analyze_joint_searches=_analyze_joint_searches,
         custom_joint_start=_optional_custom_joint_start,
     )
@@ -939,6 +950,7 @@ def _dispatch_project(
     *,
     store=None,
     pending=None,
+    multistart_once=False,
 ) -> ProjectFitResult:
     from xrr_fitter.services.batch import fit_project_transaction
 
@@ -952,8 +964,10 @@ def _dispatch_project(
             fit_project_transaction, automatic=False, store=store, pending=pending, assess=assess_automatic_quality
         ),
         prepare_dataset_fit=prepare_dataset_fit,
-        fit_prepared_dataset=fit_prepared_dataset,
-        fit_joint_datasets=fit_joint_datasets,
+        fit_prepared_dataset=partial(fit_prepared_dataset, multistart_once=True)
+        if multistart_once
+        else fit_prepared_dataset,
+        fit_joint_datasets=partial(fit_joint_datasets, multistart_once=True) if multistart_once else fit_joint_datasets,
     )
 
 
@@ -1058,6 +1072,7 @@ def fit_worker_handler(
     *,
     store=None,
     pending=None,
+    multistart_once=False,
 ) -> ProjectFitResult:
     return _dispatch_project(
         project,
@@ -1066,6 +1081,7 @@ def fit_worker_handler(
         cancelled,
         store=store,
         pending=pending,
+        multistart_once=multistart_once,
     )
 
 

@@ -71,12 +71,15 @@ class FitController(QObject):
         *,
         strategy: str | None = None,
         batch_fit_mode: str | None = None,
+        multistart_once: bool = False,
     ) -> bool:
         intent = {
             key: value
             for key, value in {"strategy": strategy, "batch_fit_mode": batch_fit_mode}.items()
             if value is not None
         }
+        if multistart_once:
+            intent["multistart_once"] = True
         return self._begin(
             lambda: api.start_fit_job(project, checkpoint_path, **intent, **self._history_kwargs()),
         )

@@ -59,11 +59,80 @@ def test_worse_global_never_leaves_a_checkpoint_for_a_different_winner():
     assert saved == ["global", None]
 
 
+def test_one_shot_local_multistart_never_assesses_or_starts_global(monkeypatch):
+    from tests.unit.fit.test_local_solver import _problem
+
+    from xrr_fitter.fit.pipeline import FitSearchRequest
+    from xrr_fitter.services.fit_strategy import run_local_multistart_once
+
+    request = FitSearchRequest("a", _problem(), strategy="global")
+    local = SimpleNamespace(stage="local")
+    checked = SimpleNamespace(stage="multistart")
+    calls = []
+
+    def run(stage_request, **options):
+        calls.append(("run", stage_request.strategy, options))
+        return local
+
+    def extend(stage_request, result, **options):
+        calls.append(("extend", stage_request.strategy, result, options))
+        return checked
+
+    from xrr_fitter.fit import pipeline
+
+    monkeypatch.setattr(pipeline, "run_fit_search", run)
+    monkeypatch.setattr(pipeline, "extend_refinement", extend)
+
+    def cancel():
+        return False
+
+    result = run_local_multistart_once(
+        request, run=pipeline.run_fit_search, extend=pipeline.extend_refinement, cancelled=cancel
+    )
+
+    assert result is checked
+    assert calls == [
+        ("run", "local", {"cancelled": cancel, "progress": None, "task_runner": None}),
+        ("extend", "local", local, {"cancelled": cancel, "progress": None, "task_runner": None}),
+    ]
+
+
 def test_manual_strategy_override_runs_only_local(tmp_path):
     project = _fast_single_project(tmp_path, skip_profiles=True)
     fitted = api.fit_project(project, strategy="local")
     assert [s.stage for s in fitted.datasets[0].fit_result.stage_summaries] == ["local", "uncertainty"]
     assert project.fit_config.manual_strategy is None
+
+
+@pytest.mark.parametrize("joint", [False, True])
+def test_manual_worker_multistart_is_one_off(tmp_path, monkeypatch, joint):
+    from queue import Queue
+    from threading import Event
+
+    from tests.unit.services.test_skip_profiles import _joint_skip_project
+
+    from xrr_fitter.services import workers
+
+    project = _joint_skip_project(tmp_path) if joint else _fast_single_project(tmp_path, skip_profiles=True)
+    monkeypatch.setattr(workers, "_start", lambda worker, request: (worker, request))
+    worker, request = api.start_fit_job(project, strategy="local", multistart_once=True)
+    events = Queue()
+    worker(request, events, Event())
+    messages = list(events.queue)
+    assert [kind for kind, _ in messages if kind != "progress"] == ["fit_result", "stopped"], messages[-2:]
+    outcome = messages[-2][1].result
+    assert len(outcome.datasets) == len(project.datasets), outcome.warnings
+    assert outcome.updated_project.fit_config.manual_strategy == "local"
+    for item in outcome.datasets:
+        assert item.fit_result.execution.executed_stages[:2] == ("local", "multistart")
+        assert not set("ABCDE").intersection(item.fit_result.execution.executed_stages)
+
+
+@pytest.mark.parametrize("intent", [{"strategy": "global"}, {"strategy": "smart"}, {"batch_fit_mode": "auto-joint"}])
+def test_manual_worker_multistart_rejects_incompatible_intent(tmp_path, intent):
+    project = _fast_single_project(tmp_path, skip_profiles=True)
+    with pytest.raises(ValueError, match="multistart_once"):
+        api.start_fit_job(project, multistart_once=True, **intent)
 
 
 def test_automatic_local_keeps_preview_for_review(tmp_path):

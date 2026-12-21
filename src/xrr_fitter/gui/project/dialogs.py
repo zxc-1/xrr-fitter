@@ -143,14 +143,17 @@ def dropping_results_box(parent: QWidget, change: str, count: int) -> QMessageBo
     return box
 
 
-def confirm_dropping_results(parent: QWidget, change: str, count: int) -> bool:
+def confirm_dropping_results(parent: QWidget, change: str, count: int, *, impact: str = "") -> bool:
     """Ask before a settings switch that clears every dataset's fit work.
 
     Only the two whole-project switches ask (噪声模式, 批量模式): one click there
     throws away every result and checkpoint at once. Edits to one layer or range
     stay a single step and say what they cleared afterwards instead.
     """
-    return _answered_role(dropping_results_box(parent, change, count)) == QMessageBox.ButtonRole.DestructiveRole
+    box = dropping_results_box(parent, change, count)
+    if impact:
+        box.setInformativeText(f"{impact}\n{box.informativeText()}")
+    return _answered_role(box) == QMessageBox.ButtonRole.DestructiveRole
 
 
 def stop_for_exit_box(parent: QWidget) -> QMessageBox:

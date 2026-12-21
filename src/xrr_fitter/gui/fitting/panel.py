@@ -267,8 +267,8 @@ class FitPanel(QWidget):
         lost = dropped_fit_work(current, updated)
         return not lost or dialogs.confirm_dropping_results(self, change, len(lost))
 
-    def _confirm_intent_change(self, change: str, current: api.XrrProject, updated: api.XrrProject) -> bool:
-        return self._may_drop_fit_work(change, current, updated)
+    def _confirm_intent_change(self, change, current, config):
+        return self.intent_controls.confirm_change(change, current, config)
 
     def _sync_fit_intent_controls(self) -> None:
         self.intent_controls.sync()
@@ -373,7 +373,7 @@ class FitPanel(QWidget):
     def status_text(self) -> str:
         return self.status_label.text()
 
-    def start_fit(self, _checked: bool = False, checkpoint_path=None) -> bool:
+    def start_fit(self, _checked: bool = False, checkpoint_path=None, *, multistart_once: bool = False) -> bool:
         kwargs = api_intent_kwargs(
             self.document.project.fit_config,
             automatic=False,
@@ -388,6 +388,8 @@ class FitPanel(QWidget):
         layout = self._joint_layout()
         members = tuple(dataset.dataset_id for dataset in self.document.project.datasets)
         self._prepare_run(members, layout, "manual" if layout is None else "joint")
+        if multistart_once:
+            kwargs["multistart_once"] = True
         return self.controller.start_fit(self.document.project, checkpoint_path, **kwargs)
 
     def _toggle_pause(self) -> None:
@@ -469,6 +471,7 @@ class FitPanel(QWidget):
         return self.controller.start_automatic_fit(self.document.project, import_batch_id, checkpoint_path, **kwargs)
 
     def _prepare_run(self, members: tuple[str, ...], layout: object | None, route: str) -> None:
+        self.review_actions.hide()
         self._preview_last_emit = None
         self._drop_pending_preview()
         self._checkpoint_saved = False
@@ -565,6 +568,10 @@ class FitPanel(QWidget):
         result = self.controller.accept_fit_result(result)
         feedback = fit_result_feedback(result)
         self._show_status(feedback.text, kind=feedback.kind)
+        if not feedback.completed or any(
+            row.fit_result.confidence != api.ConfidenceClass.TRUSTED for row in result.datasets
+        ):
+            self.intent_controls.show_failure_actions()
         if feedback.completed:
             self.progress_view.mark_completed()
         self.result_published.emit(result)

@@ -63,6 +63,10 @@ def _joint_prefix(prepared):
     return _joint_checkpoints(prepared)
 
 
+def _resuming_material_retry(prefix, problem, initial_rules):
+    return prefix is not None and problem.sharing_rules != initial_rules
+
+
 def _qualified_joint_refinement(
     prepared: tuple[PreparedDatasetFit, ...],
     prefits: tuple[AutomaticPreparedResult, ...],
@@ -122,7 +126,7 @@ def _qualified_joint_refinement(
     material_rules = _material_only_rules(initial_rules)
     if _joint_search_terminated(joint_results) or _joint_winner_unavailable(joint_results):
         return joint_prepared, joint_results, decisions, material_rules
-    already_retried = prefix is not None and problem.sharing_rules != initial_rules
+    already_retried = _resuming_material_retry(prefix, problem, initial_rules)
     if not already_retried and _joint_result_conflicts(
         joint_prepared,
         prefits,

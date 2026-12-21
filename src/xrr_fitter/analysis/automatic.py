@@ -8,7 +8,7 @@ import numpy as np
 
 from xrr_fitter.analysis.bootstrap_samples import bootstrap_failure_blocks
 from xrr_fitter.analysis.boundaries import ZERO_NUISANCE_NAMES, advisory_boundary_hits
-from xrr_fitter.analysis.classification import converged_numerical_witness
+from xrr_fitter.analysis.budget_quality import unstable_budget_limit
 from xrr_fitter.analysis.count_sensitivity import count_weighting_concerns
 from xrr_fitter.analysis.profile_paths import (
     SPILL_ANGLE,
@@ -25,8 +25,7 @@ from xrr_fitter.analysis.roughness_quality import (
     roughness_profile_names,
 )
 from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
-from xrr_fitter.model.fitting import FitEvaluationContext, candidate_selection_objective, final_summary
-from xrr_fitter.model.search import evaluation_budget_exhausted
+from xrr_fitter.model.fitting import FitEvaluationContext
 
 SEARCH_UPGRADE_EVIDENCE = frozenset(
     {
@@ -372,34 +371,6 @@ def _missing_report_decision(evidence: tuple[str, ...]) -> AutomaticQualityDecis
     return _failed_decision("missing quality report")
 
 
-def _unstable_budget_limit(result):
-    best = result.best_candidate
-    if not evaluation_budget_exhausted(best.stop_reason):
-        return False
-    if result.uncertainty.parameter_members is not None:
-        # A matching local projection cannot certify the other joint dimensions.
-        return "optimizer_budget_exhausted_stable" not in result.classification_evidence
-    candidates = _final_candidates(result)
-    winner = next((i for i, item in enumerate(candidates) if item.candidate_id == best.candidate_id), None)
-    return winner is None or not _converged_witness(candidates, winner)
-
-
-def _final_candidates(result):
-    summary = final_summary(result.stage_summaries)
-    final_ids = summary.candidate_ids if summary else ()
-    return tuple(item for item in result.candidates if item.candidate_id in final_ids)
-
-
-def _converged_witness(candidates, winner):
-    return converged_numerical_witness(
-        tuple(item.unit_vector for item in candidates),
-        tuple(candidate_selection_objective(item) for item in candidates),
-        tuple(item.valid for item in candidates),
-        tuple(item.stop_reason for item in candidates),
-        winner,
-    )
-
-
 def assess_automatic_quality(
     problem: object,
     result: object,
@@ -433,7 +404,7 @@ def assess_automatic_quality(
     profiles = _with_layer_profiles(names, profiles, uncertain, report, reasons, profile_limit)
     profiles = _with_spill_profile(problem, names, profiles, report, profile_limit)
     reasons.extend("unresolved parameter uncertainty: " + name for name in uncertain)
-    budget_exhausted = _unstable_budget_limit(result)
+    budget_exhausted = unstable_budget_limit(result)
     if budget_exhausted:
         reasons.append("optimizer evaluation budget exhausted")
     if not reasons:

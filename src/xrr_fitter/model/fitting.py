@@ -34,9 +34,19 @@ state fail at the value boundary rather than later inside a solver.
 
 Selection is a persisted contract rather than an incidental ``min`` call.
 Archived invalid and early-eliminated candidates remain addressable, while only
-the final published Stage-E scope may own ``best_index``. Joint fitting can use
+the final published full-grid ensemble may own ``best_index``. Joint fitting can use
 ``ranking_objective`` for its shared objective without rewriting each dataset's
 local physical objective.
+
+For the global route the terminal ensemble is still Stage E. Direct refinement
+instead owns a local or multistart ensemble. A multistart can retain its first
+candidate from the local stage without charging that solve twice. The last
+ensemble, not the last diagnostic stage, determines the selectable IDs.
+
+An execution record freezes the starting values used by the worker. A replay
+binds those values to the ordered member list, shared variables and candidates
+of the same run. This is distinct from a resume boundary: a local stage may
+publish its evidence but does not create a resumable global search prefix.
 
 Candidate arrays retain the full data axis and the expanded SLD reporting axis.
 Invalid physical evaluations use explicit reason and objective conventions but

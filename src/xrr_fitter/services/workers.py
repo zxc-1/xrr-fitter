@@ -40,6 +40,7 @@ class _FitJobRequest:
     project: XrrProject
     checkpoint_path: str | None
     store: HistoryStore
+    multistart_once: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +100,7 @@ def _run_fit_worker(request: _FitJobRequest, queue, cancellation, pause=None, sk
             _probe(cancellation, pause, skip),
             store=request.store,
             pending=pending,
+            multistart_once=request.multistart_once,
         )
         if result.cancelled:
             _put(queue, "cancelled", "requested")
@@ -423,15 +425,24 @@ def start_fit_job(
     batch_fit_mode: str | None = None,
     history_read: bool = True,
     history_write: bool = True,
+    multistart_once: bool = False,
 ) -> OperationJob:
     project, automatic = resolve_fit(project, strategy=strategy, batch_fit_mode=batch_fit_mode)
+    if not isinstance(multistart_once, bool):
+        raise TypeError("multistart_once must be a bool")
+    if multistart_once and (
+        automatic
+        or project.fit_config.effective_strategy(False) != "local"
+        or any(dataset.checkpoint is not None for dataset in project.datasets)
+    ):
+        raise ValueError("multistart_once requires a fresh manual local fit")
     if automatic:
         return start_automatic_fit_job(
             project, checkpoint_path=checkpoint_path, history_read=history_read, history_write=history_write
         )
     path = None if checkpoint_path is None else str(checkpoint_path)
     store = HistoryStore.from_environment(read_enabled=history_read, write_enabled=history_write)
-    return _start(_run_fit_worker, _FitJobRequest(project, path, store))
+    return _start(_run_fit_worker, _FitJobRequest(project, path, store, multistart_once))
 
 
 def start_automatic_fit_job(

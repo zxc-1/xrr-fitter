@@ -58,6 +58,16 @@ def _pairs(items):
     return pairs
 
 
+def _execution_digest(digest):
+    if not isinstance(digest, str) or not fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("invalid execution digest")
+
+
+def _execution_seed(seed):
+    if type(seed) is not int or seed < 0:
+        raise ValueError("invalid execution seed")
+
+
 def _stages(items):
     stages = tuple(items)
     if not set(stages).issubset(SEARCH_STAGES):
@@ -86,16 +96,14 @@ class FitReplay:
     owner_sha256: str
 
     def __post_init__(self):
-        if type(self.seed) is not int or self.seed < 0:
-            raise ValueError("invalid execution seed")
+        _execution_seed(self.seed)
         object.__setattr__(self, "members", _names(self.members))
         object.__setattr__(self, "roles", _names(self.roles, unique=False))
         object.__setattr__(self, "candidate_ids", _names(self.candidate_ids))
         if not self.members or len(self.roles) != len(self.members):
             raise ValueError("invalid execution members")
-        for digest in (self.sharing_sha256, self.owner_sha256):
-            if not isinstance(digest, str) or not fullmatch(r"[0-9a-f]{64}", digest):
-                raise ValueError("invalid execution digest")
+        _execution_digest(self.sharing_sha256)
+        _execution_digest(self.owner_sha256)
 
 
 @dataclass(frozen=True, slots=True)

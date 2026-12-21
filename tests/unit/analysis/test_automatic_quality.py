@@ -6,6 +6,13 @@ import pytest
 from xrr_fitter.analysis.automatic import assess_automatic_quality
 
 
+def _optimizer_evidence(candidate_id, seed, stop_reason):
+    from xrr_fitter.model.search import SearchAllocation, SearchEvidence
+
+    allocation = SearchAllocation(candidate_id, candidate_id, 0, 4, 2)
+    return SearchEvidence(candidate_id, seed, (), (allocation,), stop_reason)
+
+
 def _problem(
     names: tuple[str, ...],
     definition_names: tuple[str, ...] | None = None,
@@ -279,17 +286,34 @@ def test_budget_exhaustion_requests_search_recovery_and_quality_review(stop_reas
 )
 def test_budget_limit_is_advisory_only_with_a_converged_numerical_witness(distance, objective, passed):
     result = _result(stop_reason="max_nfev")
+    result.best_candidate.search_evidence = (_optimizer_evidence("E-0", 10, "max_nfev"),)
     other = SimpleNamespace(**vars(result.best_candidate))
     other.candidate_id = "E-1"
     other.stop_reason = "`gtol` termination condition is satisfied."
     other.unit_vector = np.array([0.5 + distance])
     other.objective = objective
+    other.search_evidence = (_optimizer_evidence("E-1", 11, other.stop_reason),)
     result.candidates = (*result.candidates, other)
 
     decision = assess_automatic_quality(*_reported(_problem(("component.0.thickness_a",)), result))
 
     assert decision.passed is passed
     assert decision.search_upgrade is not passed
+
+
+def test_budget_limit_rejects_a_copied_candidate_as_a_converged_witness():
+    result = _result(stop_reason="max_nfev")
+    copied = SimpleNamespace(**vars(result.best_candidate))
+    copied.candidate_id = "E-1"
+    copied.stop_reason = "`gtol` termination condition is satisfied."
+    copied.unit_vector = np.array([0.5 + 1e-10])
+    copied.objective = 0.01 + 1e-12
+    result.candidates = (*result.candidates, copied)
+
+    decision = assess_automatic_quality(*_reported(_problem(("component.0.thickness_a",)), result))
+
+    assert decision.passed is False
+    assert decision.search_upgrade is True
 
 
 def test_prior_conflicts_are_informational_for_automatic_quality() -> None:

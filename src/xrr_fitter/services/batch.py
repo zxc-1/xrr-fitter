@@ -42,10 +42,9 @@ from xrr_fitter.services.batch_publication import (
     _warnings,
 )
 from xrr_fitter.services.batch_routing import automatic_group_id as _automatic_group_id
-from xrr_fitter.services.batch_routing import automatic_physical_signature
+from xrr_fitter.services.batch_routing import automatic_physical_signature, split_automatic_routes
 from xrr_fitter.services.datasets import ServiceSeedBranches
 from xrr_fitter.services.fitting_phases.common import AutomaticPreparedResult, PreparedDatasetFit
-from xrr_fitter.services.fitting_phases.sharing import automatic_split_reason
 from xrr_fitter.services.parallel import OrderedTaskRunner
 
 _SeedBranches = Callable[[XrrProject], ServiceSeedBranches]
@@ -885,31 +884,6 @@ def _automatic_transaction_result(
     return ProjectFitResult("automatic", values, _warnings(values), working, was_cancelled)
 
 
-def _split_automatic_routes(working, rows):
-    if working.fit_config.batch_fit_mode != "auto-joint":
-        return working, rows, ()
-    grouped = {}
-    for row in rows:
-        if row.prepared is not None:
-            grouped.setdefault(row.fit_group_id, []).append(row)
-    replacements = {}
-    warnings = []
-    for group_id, members in grouped.items():
-        reason = automatic_split_reason(tuple(row.prepared for row in members), group_id)
-        if not reason:
-            continue
-        warnings.append(f"{group_id}: {reason}")
-        for row in members:
-            key = _automatic_group_id(group_id, row.original.dataset_id)
-            dataset = row.prepared.updated_dataset
-            state = replace(dataset.automation, fit_group_id=key, role=AutomaticRole.SINGLE)
-            prepared = replace(row.prepared, updated_dataset=replace(dataset, automation=state))
-            original = replace(row.original, automation=state)
-            working = _replace_dataset(working, row.index, original)
-            replacements[row.index] = replace(row, original=original, fit_group_id=key, group_size=1, prepared=prepared)
-    return working, tuple(replacements.get(row.index, row) for row in rows), tuple(warnings)
-
-
 def _execute_automatic_transaction(
     project: XrrProject,
     import_batch_id: str | None,
@@ -945,7 +919,7 @@ def _execute_automatic_transaction(
         seeds,
         prepare_dataset,
     )
-    working, rows, route_warnings = _split_automatic_routes(working, rows)
+    working, rows, route_warnings = split_automatic_routes(working, rows)
     published: dict[int, DatasetFitResult] = {}
     working = _publish_automatic_preparation_failures(
         working,

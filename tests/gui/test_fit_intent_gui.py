@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtWidgets import QApplication, QLabel, QToolButton
-from tests.gui.fit_feedback_cases import with_checkpoint
+from tests.gui.fit_feedback_cases import manual_case, with_checkpoint
 from tests.gui.test_fit_progress import _FakeJob, _project
 from tests.gui.test_fit_route_is_named import _automatic
 
@@ -131,7 +131,7 @@ def test_fit_strategy_segment_follows_automatic_route_strategy(qtbot, tmp_path) 
     assert window.fit_strategy_segment.value() == "global"
 
 
-def test_local_failure_hides_unimplemented_multistart_action(qtbot, tmp_path) -> None:
+def test_local_failure_multistart_runs_once_without_changing_intent(qtbot, tmp_path, monkeypatch) -> None:
     project = _project(tmp_path)
     project = replace(project, fit_config=replace(project.fit_config, strategy_defaults="v1"))
     panel = FitPanel(ProjectDocument(project))
@@ -139,9 +139,18 @@ def test_local_failure_hides_unimplemented_multistart_action(qtbot, tmp_path) ->
 
     panel._show_failure(api.OperationError("ValueError", "no eligible candidate", "trace"))
 
-    assert panel.review_multistart_button.isHidden()
+    assert not panel.review_multistart_button.isHidden()
     assert not panel.review_adjust_button.isHidden()
     assert not panel.review_global_button.isHidden()
+    calls = []
+    monkeypatch.setattr(api, "start_fit_job", lambda *args, **kwargs: calls.append(kwargs) or _FakeJob())
+    try:
+        panel.review_multistart_button.click()
+        assert calls == [{"multistart_once": True}]
+        assert panel.review_actions.isHidden()
+        assert panel.document.project is project
+    finally:
+        panel.controller._finish()
 
 
 def test_explicit_auto_joint_uses_the_automatic_primary_route(qtbot, tmp_path) -> None:
@@ -250,6 +259,8 @@ def test_checkpoint_blocks_intent_change_without_confirmation(qtbot, tmp_path, m
     qtbot.addWidget(panel)
 
     asked = []
+    monkeypatch.setattr(api, "set_fit_config", lambda *_args: asked.append("modified before consent"))
+    monkeypatch.setattr(api, "set_batch_mode", lambda *_args: asked.append("modified before consent"))
     monkeypatch.setattr(
         panel,
         "_confirm_intent_change",
@@ -261,6 +272,18 @@ def test_checkpoint_blocks_intent_change_without_confirmation(qtbot, tmp_path, m
     assert panel.document.project.fit_config.batch_fit_mode is None
 
 
+def test_local_untrusted_result_offers_review_without_worker_error(qtbot, tmp_path, monkeypatch):
+    initial, outcome = manual_case(tmp_path, api.ConfidenceClass.UNTRUSTED)
+    config = replace(initial.fit_config, manual_strategy="local")
+    panel = FitPanel(ProjectDocument(replace(initial, fit_config=config)))
+    qtbot.addWidget(panel)
+    updated = replace(outcome.updated_project, fit_config=config)
+    monkeypatch.setattr(panel.controller, "accept_fit_result", lambda result: result)
+    panel._publish_fit_result(replace(outcome, updated_project=updated))
+    assert not panel.review_actions.isHidden()
+    assert "复核" in panel.status_text()
+
+
 def test_local_failure_offers_only_supported_review_actions(qtbot, tmp_path) -> None:
     project = _project(tmp_path)
     project = replace(project, fit_config=replace(project.fit_config, strategy_defaults="v1"))
@@ -270,7 +293,7 @@ def test_local_failure_offers_only_supported_review_actions(qtbot, tmp_path) -> 
     panel._show_failure(api.OperationError("ValueError", "no eligible candidate", "trace"))
 
     assert not panel.review_adjust_button.isHidden()
-    assert panel.review_multistart_button.isHidden()
+    assert not panel.review_multistart_button.isHidden()
     assert not panel.review_global_button.isHidden()
     assert "no eligible candidate" in panel.status_text()
 

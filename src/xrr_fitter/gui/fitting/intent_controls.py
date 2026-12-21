@@ -5,11 +5,22 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 import xrr_fitter.api as api
 from xrr_fitter.gui.fit_intent import BATCH_FIT_MODE_SPECS, STRATEGY_SPECS, effective_gui_intent
 from xrr_fitter.gui.fitting.history import FitHistoryDialog
+from xrr_fitter.gui.project import dialogs
 from xrr_fitter.gui.studio_icons import studio_icon
 from xrr_fitter.gui.wrapping import wrapping_row
 
@@ -53,9 +64,9 @@ class IntentControls:
         review_layout.addWidget(self.review_adjust_button)
         review_layout.addWidget(self.review_multistart_button)
         review_layout.addWidget(self.review_global_button)
-        self.review_multistart_button.hide()
+        self.review_multistart_button.clicked.connect(lambda: self.panel.start_fit(multistart_once=True))
         self.review_actions.hide()
-        self.review_adjust_button.clicked.connect(lambda: self.panel._show_status("请调整参数后重新运行", kind="warn"))
+        self.review_adjust_button.clicked.connect(self.adjust_parameters)
         self.review_global_button.clicked.connect(lambda: self.choose_review_strategy("global"))
 
     def _build_history_controls(self, parent: QWidget) -> None:
@@ -133,8 +144,14 @@ class IntentControls:
         with QSignalBlocker(self.batch_fit_mode_selector), QSignalBlocker(self.strategy_selector):
             self.batch_fit_mode_selector.setCurrentIndex(self.batch_fit_mode_selector.findData(intent.batch_fit_mode))
             self.strategy_selector.setCurrentIndex(self.strategy_selector.findData(intent.strategy))
-        prefix = "原设置：" if project.fit_config.batch_fit_mode is None else ""
-        text = f"{prefix}{self.batch_fit_mode_selector.currentText()} · {self.strategy_selector.currentText()}"
+        mode = self.batch_fit_mode_selector.currentText()
+        if project.fit_config.batch_fit_mode is None:
+            mode = {
+                "independent": "原设置将逐条拟合",
+                "auto-joint": "原设置将自动组队",
+                "custom-joint": "原设置将按规则联合",
+            }[intent.batch_fit_mode]
+        text = f"{mode} · {self.strategy_selector.currentText()}"
         self.intent_label.setText(text)
         self.intent_label.setToolTip(text)
 
@@ -150,6 +167,15 @@ class IntentControls:
 
     def set_fit_intent(self, *, strategy: str | None = None, batch_fit_mode: str | None = None) -> bool:
         current = self.panel.document.project
+        if batch_fit_mode == "custom-joint" and len(current.datasets) < 2:
+            message = "自定义联合拟合至少需要两个数据集"
+            self.panel._show_status(message, kind="warn")
+            self.panel.intent_rejected.emit(message)
+            self.sync()
+            return False
+        return self._apply_change(current, strategy, batch_fit_mode)
+
+    def _apply_change(self, current, strategy, batch_fit_mode):
         strategy_field = "automatic_strategy" if self.panel._route == "automatic" else "manual_strategy"
         updates = {
             key: value
@@ -159,26 +185,95 @@ class IntentControls:
             }.items()
             if value is not None
         }
-        updated = current
-        if batch_fit_mode is not None:
-            if batch_fit_mode == "custom-joint" and len(current.datasets) < 2:
-                message = "自定义联合拟合至少需要两个数据集"
-                self.panel._show_status(message, kind="warn")
-                self.panel.intent_rejected.emit(message)
-                self.sync()
-                return False
-            # Shared-parameter editing follows the project's layout, not the run override.
-            mode = "joint" if batch_fit_mode == "custom-joint" else "independent"
-            updated = api.set_batch_mode(current, mode)
-        updated = api.set_fit_config(updated, replace(current.fit_config, **updates))
-        if updated is current:
+        config = replace(current.fit_config, **updates)
+        mode = (
+            current.batch_mode
+            if batch_fit_mode is None
+            else ("joint" if batch_fit_mode == "custom-joint" else "independent")
+        )
+        if config == current.fit_config and mode == current.batch_mode:
             return True
-        if not self.panel._confirm_intent_change("修改拟合意图", current, updated):
+        restart = self.panel.has_resumable_checkpoint()
+        if not self.panel._confirm_intent_change("修改拟合意图", current, config):
             self.sync()
             return False
+        updated = api.set_fit_config(api.set_batch_mode(current, mode), config)
         self.panel.document.replace_project(updated)
         self.sync()
+        self.review_actions.hide()
+        if restart:
+            self.start_current_route()
         return True
+
+    @staticmethod
+    def _intent_impact(current):
+        details = []
+        for dataset in current.datasets:
+            if dataset.checkpoint is None and dataset.last_valid_result is None:
+                continue
+            group = dataset.automation.fit_group_id or current.batch_mode
+            state = "结果" if dataset.last_valid_result is not None else ""
+            if dataset.checkpoint is not None:
+                state += f" 检查点 {dataset.checkpoint.stage}"
+            details.append(f"{dataset.dataset_id} ({group}): {state}")
+        return details
+
+    def confirm_change(self, change: str, current: api.XrrProject, config: api.FitConfig) -> bool:
+        details = self._intent_impact(current)
+        if not details:
+            return True
+        impact = "\n".join(details)
+        if not self.panel.has_resumable_checkpoint():
+            return dialogs.confirm_dropping_results(self.panel, change, len(details), impact=impact)
+        choice = self.ask_checkpoint(f"按新设置重跑将清除下列结果和检查点：\n{impact}")
+        if choice == "resume":
+            self.sync()
+            self.start_current_route()
+        return choice == "rerun"
+
+    def start_current_route(self):
+        if self.panel._route == "automatic":
+            return self.panel.start_automatic_fit()
+        return self.panel.start_fit()
+
+    def _ask(self, title, details, choices):
+        box = QMessageBox(self.panel)
+        box.setWindowTitle(title)
+        box.setText(details)
+        box.setIcon(QMessageBox.Icon.Warning)
+        actions = {box.addButton(label, QMessageBox.ButtonRole.ActionRole): key for key, label in choices}
+        cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        choice = actions.get(box.clickedButton(), "cancel")
+        box.deleteLater()
+        return choice
+
+    def ask_checkpoint(self, details):
+        return self._ask("已有可恢复的检查点", details, (("resume", "继续原任务"), ("rerun", "按新设置重跑")))
+
+    def ask_bounds(self):
+        return self._ask(
+            "扩大搜索",
+            "是否只撤销当前测点的临时窄窗？手动设置的原边界保持不变。",
+            (("restore", "撤销临时窄窗"), ("keep", "保留窄窗")),
+        )
+
+    def has_bounds(self):
+        panel = getattr(self.panel.window(), "parameters_panel", None)
+        return panel is not None and panel.has_temporary_bounds()
+
+    def restore_bounds(self):
+        return self.panel.window().parameters_panel.restore_temporary_bounds()
+
+    def adjust_parameters(self):
+        window = self.panel.window()
+        if hasattr(window, "parameters_panel"):
+            window.parameters_panel.tabs.setCurrentIndex(0)
+            window.structure_panel.editor.canvas_view_changed.emit("parameters")
+            window.parameters_panel.parameter_table.setFocus()
+        self.panel._show_status("请调整参数后重新运行", kind="warn")
 
     def show_failure_actions(self) -> None:
         project = self.panel.document.project
@@ -190,6 +285,10 @@ class IntentControls:
         self.review_actions.setVisible(intent.strategy == "local" and self.panel._route != "automatic")
 
     def choose_review_strategy(self, strategy: str) -> None:
+        if strategy == "global" and self.has_bounds():
+            choice = self.ask_bounds()
+            if choice == "cancel" or (choice == "restore" and not self.restore_bounds()):
+                return
         if self.set_fit_intent(strategy=strategy):
             self.panel._show_status(
                 "已选择智能分级，请重新运行" if strategy == "smart" else "已选择深度全局，请重新运行",

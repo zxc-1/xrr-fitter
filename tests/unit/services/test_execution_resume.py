@@ -29,20 +29,27 @@ def snapshot(tmp_path, monkeypatch):
     return api.load_project(path), record
 
 
-def test_resume_owns_the_start_even_after_history_is_deleted(snapshot):
-    task, record = snapshot
-    checkpoint = task.datasets[0].checkpoint
+def _check_start(checkpoint, record):
     evidence = checkpoint.execution
     assert evidence.history_id == record.record_id
     assert dict(evidence.history_initials) == {SINGLE_THICKNESS: record.parameters[SINGLE_THICKNESS]}
     assert evidence.replay.candidate_ids == tuple(row.candidate_id for row in checkpoint.candidates)
     assert evidence.executed_stages[-1] == checkpoint.stage
+
+
+def test_resume_owns_the_start_even_after_history_is_deleted(snapshot):
+    task, record = snapshot
+    _check_start(task.datasets[0].checkpoint, record)
     result = api.fit_project(task)
     fitted = result.datasets[0].fit_result
     assert fitted.execution.history_id == record.record_id
     assert fitted.execution.executed_stages[:2] == ("local", "multistart")
     assert fitted.execution.executed_stages[-1] == "E"
     assert result.updated_project.datasets[0].checkpoint.execution.history_id == record.record_id
+
+
+def _objectives(run):
+    return [d.fit_result.best_candidate.objective for d in run.datasets]
 
 
 @pytest.mark.parametrize("cause", ["missing", "history", "source", "version"])
@@ -76,9 +83,7 @@ def test_joint_resume_binds_all_members_in_original_order(tmp_path, monkeypatch)
     assert replay.members == (left.dataset_id, right.dataset_id)
     assert replay.sharing_sha256 == right.checkpoint.execution.replay.sharing_sha256
     resumed = api.fit_project(task)
-    assert [d.fit_result.best_candidate.objective for d in resumed.datasets] == [
-        d.fit_result.best_candidate.objective for d in run.datasets
-    ]
+    assert _objectives(resumed) == _objectives(run)
     with pytest.raises(ValueError, match="checkpoint"):
         api.fit_project(replace(task, datasets=(right, left)))
     with pytest.raises(ValueError, match="checkpoint"):
@@ -102,6 +107,4 @@ def test_auto_joint_reuses_published_prefits_and_resumes_the_joint_prefix(tmp_pa
     monkeypatch.setattr(fitting, "_run_single_search", lambda *a, **k: pytest.fail("repeated prefit"))
     monkeypatch.setattr(fitting, "consensus_joint_vector", lambda *a, **k: pytest.fail("reselected joint start"))
     resumed = api.fit_project(api.load_project(path))
-    assert [d.fit_result.best_candidate.objective for d in resumed.datasets] == [
-        d.fit_result.best_candidate.objective for d in run.datasets
-    ]
+    assert _objectives(resumed) == _objectives(run)
