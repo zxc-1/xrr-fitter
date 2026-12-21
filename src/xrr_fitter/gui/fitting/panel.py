@@ -452,15 +452,12 @@ class FitPanel(QWidget):
     ) -> bool:
         if isinstance(import_batch_id, bool):
             import_batch_id = None
-        restart = getattr(self.document.project, "refinement_restart", None)
-        if import_batch_id is None and restart is not None and restart.automatic:
-            import_batch_id = restart.import_batch_id
         request = FitRequest(self.document.project, automatic=True, batch_id=import_batch_id)
         if not self._preflight.approve(request):
             return False
         self._prepare_run(request, None, "automatic")
         return self.controller.start_automatic_fit(
-            request.project, import_batch_id, checkpoint_path, **request.worker_kwargs()
+            request.project, request.batch_id, checkpoint_path, **request.worker_kwargs()
         )
 
     def _prepare_run(self, request: FitRequest, layout: object | None, route: str) -> None:
@@ -570,6 +567,8 @@ class FitPanel(QWidget):
         # possible instead of making them guess.
         if self._checkpoint_saved:
             hint = "，已保存检查点，可从中恢复"
+            if self.has_frozen_restart():
+                hint += "；未完成的局部精修将从冻结起点重算。"
         elif self.has_frozen_restart():
             hint = "，已保存冻结起点；下次运行将从冻结起点重算，不会继续局部迭代。"
         elif self._direct_refinement:

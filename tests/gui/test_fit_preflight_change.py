@@ -15,6 +15,7 @@ from tests.gui.test_fit_progress import _FakeJob, _project
 from tests.gui.test_parameter_sharing import _constraint_rule, _rule
 from tests.gui.test_parameter_sharing import _project as _joint
 from tests.integration.test_joint_fit_workflow import _automatic_joint_project
+from tests.unit.services.test_automatic_restart_scope import _two_batches
 
 import xrr_fitter.api as api
 from xrr_fitter.gui.document import ProjectDocument
@@ -162,6 +163,39 @@ def test_automatic_batch_scope_is_compared_and_the_worker_gets_only_that_batch(q
     assert started and len(dialogs) == 1
     assert starts[0][0][1] == "other"
     assert tuple(panel.progress_view._member_positions) == ("right",)
+    panel.controller._finish()
+
+
+@pytest.mark.parametrize(
+    "batch_id, scope, members",
+    [
+        ("second", "本批 second", ("other-left", "other-right")),
+        (None, "全部可运行文件", ("left", "right", "other-left", "other-right")),
+    ],
+    ids=["second", "whole-project"],
+)
+def test_frozen_automatic_preview_and_launch_share_the_same_scope(qtbot, tmp_path, starts, batch_id, scope, members):
+    def cancel(_event):
+        raise InterruptedError("cancelled")
+
+    stopped = api.fit_automatically(
+        _two_batches(tmp_path, "smart"), batch_id, progress_callback=cancel, history_read=False, history_write=False
+    )
+    assert stopped.cancelled and stopped.updated_project.refinement_restart is not None
+    path = tmp_path / "restart.xrrproj.json"
+    api.save_project(stopped.updated_project, path)
+    opened = api.load_project(path)
+    panel = _panel(qtbot, opened, "automatic")
+    text = _preview(qtbot, panel)
+    assert scope in text and f"可运行（{len(members)}）" in text
+    snapshot = panel._preflight.baseline
+    started, dialogs = _attempt(panel.start_automatic_fit)
+    assert not dialogs, dialogs[0][0].splitlines()[0]
+    assert started
+    assert snapshot.batch_id == batch_id and snapshot.members == members
+    assert snapshot.scope() == f"自动拟合 · {scope}（{'、'.join(members)}）"
+    assert len(starts) == 1 and starts[0][0][0] is opened and starts[0][0][1] == batch_id
+    assert tuple(panel.progress_view._member_positions) == members
     panel.controller._finish()
 
 

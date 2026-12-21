@@ -11,14 +11,23 @@ import xrr_fitter.api as api
 from xrr_fitter.cli import exit_codes, progress
 
 
+def frozen_automatic_batch(project: api.XrrProject) -> str | None:
+    """Read the requested batch before a successful fit consumes the restart."""
+    restart = project.refinement_restart
+    return restart.import_batch_id if restart is not None and restart.automatic else None
+
+
 def _scope(project, automatic):
     if not automatic:
         return [dataset.dataset_id for dataset in project.datasets]
+    batch_id = frozen_automatic_batch(project)
     runnable = {api.AutomaticStatus.PENDING, api.AutomaticStatus.REFINING, api.AutomaticStatus.REVIEW}
     return [
         dataset.dataset_id
         for dataset in project.datasets
-        if dataset.automation.role is not api.AutomaticRole.MANUAL and dataset.automation.status in runnable
+        if dataset.automation.role is not api.AutomaticRole.MANUAL
+        and dataset.automation.status in runnable
+        and (batch_id is None or dataset.automation.import_batch_id == batch_id)
     ]
 
 

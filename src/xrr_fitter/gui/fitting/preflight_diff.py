@@ -28,6 +28,12 @@ class FitRequest:
     batch_id: str | None = None
     multistart_once: bool = False
 
+    def __post_init__(self):
+        # Resolve the same default for the reviewed snapshot and the worker.
+        restart = self.project.refinement_restart
+        if self.automatic and self.batch_id is None and restart is not None and restart.automatic:
+            object.__setattr__(self, "batch_id", restart.import_batch_id)
+
     @property
     def members(self) -> tuple[str, ...]:
         if not self.automatic:

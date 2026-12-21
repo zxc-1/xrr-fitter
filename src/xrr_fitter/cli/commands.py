@@ -83,6 +83,7 @@ def run_fit(arguments) -> int:
     if getattr(arguments, "skip_profiles", False):
         project = api.set_fit_config(project, replace(project.fit_config, skip_profiles=True))
     print(_noise_mode_message(project.fit_config.noise_model), file=sys.stderr, flush=True)
+    batch_id = fit_summary.frozen_automatic_batch(project)
     context = fit_summary.search_context(
         project, arguments.auto, getattr(arguments, "strategy", None), getattr(arguments, "batch_fit", None)
     )
@@ -91,15 +92,15 @@ def run_fit(arguments) -> int:
     result = _fit_result(project, arguments, trace or sink)
     if arguments.output is not None:
         _save_project_or_error(result.updated_project, arguments.output)
-    _print_fit_summaries(result, as_json=arguments.json_progress, trace=trace)
-    return exit_codes.fit_exit_code(result)
+    _print_fit_summaries(result, as_json=arguments.json_progress, trace=trace, import_batch_id=batch_id)
+    return exit_codes.fit_exit_code(result, import_batch_id=batch_id)
 
 
-def _print_fit_warnings(result):
+def _print_fit_warnings(result, import_batch_id):
     for warning in result.warning_messages:
         print(warning, file=sys.stderr)
     if result.mode == "automatic":
-        for dataset in exit_codes.unpublished_automatic_issues(result):
+        for dataset in exit_codes.unpublished_automatic_issues(result, import_batch_id=import_batch_id):
             state = dataset.automation
             reason = f"（{state.reason_text}）" if state.reason_text else ""
             print(f"{dataset.dataset_id}: 本次未发布，当前状态为{state.status_label}{reason}", file=sys.stderr)
@@ -114,8 +115,8 @@ def _print_summary(summary, as_json):
             print(f"{summary.get('dataset_id', '作业')}: {', '.join(summary['reasons'])}", file=sys.stderr)
 
 
-def _print_fit_summaries(result, *, as_json, trace: progress_module.SearchTrace | None = None):
-    _print_fit_warnings(result)
+def _print_fit_summaries(result, *, as_json, trace: progress_module.SearchTrace | None = None, import_batch_id=None):
+    _print_fit_warnings(result, import_batch_id)
     context = trace.context if trace else fit_summary.search_context(result.updated_project, result.mode == "automatic")
     if context and not result.datasets:
         _print_summary(fit_summary.empty_summary(result, context), as_json)

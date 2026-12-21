@@ -1,11 +1,13 @@
 """Exercise CLI strategy selection, escalation and opt-out switches."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from tests.integration.test_cli_workflow import _fast_single_project, _guarded_environment, _run, _write_example_project
 from tests.integration.test_joint_fit_workflow import _joint_project
+from tests.unit.services.test_automatic_restart_scope import _two_batches
 
 import xrr_fitter.api as api
 from xrr_fitter.cli import commands
@@ -47,6 +49,63 @@ def _assert_search_context(records):
 
 def _summaries(stdout):
     return {row["dataset_id"]: row for row in map(json.loads, stdout.splitlines()) if row.get("type") == "fit_summary"}
+
+
+def _save_cancelled_automatic(project, tmp_path, batch_id):
+    def cancel(_event):
+        raise InterruptedError("cancelled")
+
+    stopped = api.fit_automatically(
+        project, batch_id, progress_callback=cancel, history_read=False, history_write=False
+    )
+    assert stopped.cancelled and stopped.updated_project.refinement_restart is not None
+    path = tmp_path / "stopped.xrrproj.json"
+    api.save_project(stopped.updated_project, path)
+    return path
+
+
+@pytest.mark.parametrize("flags", [("--auto",), ()], ids=["auto", "saved-auto-joint"])
+def test_cli_automatic_restart_reports_only_the_frozen_batch(tmp_path, flags):
+    path = _save_cancelled_automatic(_two_batches(tmp_path, "smart"), tmp_path, "second")
+    readiness = api.preflight_automatic_fit(api.load_project(path))
+    assert readiness.ready and "本批 second" in readiness.message
+
+    result = _run(("fit", str(path), *flags, *ISOLATED_JSON), _guarded_environment(tmp_path))
+    records = list(map(json.loads, result.stdout.splitlines()))
+    expected = ["other-left", "other-right"]
+    assert any("stage" in row for row in records), result.stderr
+    summaries = [row for row in records if row.get("type") == "fit_summary"]
+    assert [row["dataset_id"] for row in summaries] == expected
+    assert all(row["status"] == row["automatic_status"] == "passed" for row in summaries)
+    assert {tuple(row["scope"]) for row in records} == {tuple(expected)}, (result.returncode, result.stderr)
+    assert "本次未发布" not in result.stderr
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "cancelled, batch_id",
+    [(False, None), (True, None), (True, "second")],
+    ids=["whole-project", "whole-project-restart", "same-batch"],
+)
+def test_cli_automatic_retry_still_reports_unpublished_failures_in_scope(tmp_path, cancelled, batch_id):
+    project = _two_batches(tmp_path, "smart")
+    row = project.datasets[-1]
+    failed = replace(row.automation, status=api.AutomaticStatus.FAILED, reason="no valid candidate")
+    earlier = replace(row, dataset_id="earlier", automation=failed)
+    project = replace(project, datasets=(*project.datasets, earlier))
+    if cancelled:
+        path = _save_cancelled_automatic(project, tmp_path, batch_id)
+    else:
+        path = tmp_path / "retry.xrrproj.json"
+        api.save_project(project, path)
+
+    result = _run(("fit", str(path), "--auto", *ISOLATED_JSON), _guarded_environment(tmp_path))
+    expected = ["other-left", "other-right"] if batch_id else ["left", "right", "other-left", "other-right"]
+    summaries = _summaries(result.stdout)
+    assert list(summaries) == expected, result.stderr
+    assert all(row["scope"] == expected and row["status"] == "passed" for row in summaries.values())
+    assert [line.split(":")[0] for line in result.stderr.splitlines() if "本次未发布" in line] == ["earlier"]
+    assert result.returncode == 1
 
 
 @pytest.mark.parametrize(

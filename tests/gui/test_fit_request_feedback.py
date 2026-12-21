@@ -37,8 +37,8 @@ def _with_frozen_restart(project, *, automatic, multistart_once, import_batch_id
             (
                 "继续拟合",
                 "检测到检查点，将从上次进度继续拟合",
-                "自动拟合",
-                "运行项目中所有待拟合的自动数据集",
+                "继续自动拟合",
+                "批次 batch-a：有检查点的测点继续拟合，其余测点从冻结起点重算",
             ),
         ),
         (
@@ -253,6 +253,20 @@ def test_checkpoint_label_keeps_priority_over_frozen_restart(qtbot, tmp_path):
 
     assert panel.start_button.text() == "继续拟合"
     assert "检查点" in panel.start_button.toolTip()
+    assert "从冻结起点重算" in panel.automatic_button.toolTip()
+    assert "saved-batch" in panel.automatic_button.toolTip()
+
+
+def test_mixed_checkpoint_explains_resume_and_local_recalculation(qtbot, tmp_path):
+    project = _with_frozen_restart(with_checkpoint(_project(tmp_path)), automatic=False, multistart_once=False)
+    panel = FitPanel(ProjectDocument(project))
+    qtbot.addWidget(panel)
+    panel._refresh_start_label()
+    assert "检查点" in panel.start_button.toolTip()
+    assert "从冻结起点重算" in panel.start_button.toolTip()
+    panel._checkpoint_saved = True
+    panel._show_cancelled("requested")
+    assert "检查点" in panel.status_text() and "从冻结起点重算" in panel.status_text()
 
 
 def _running_panel(qtbot, tmp_path, monkeypatch):

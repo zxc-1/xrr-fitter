@@ -18,15 +18,16 @@ def restart_start_labels(
     """Return start-button labels for the project's next fitting action."""
     automatic_text = "自动拟合"
     automatic_tooltip = "运行项目中所有待拟合的自动数据集"
+    scope = f"批次 {import_batch_id}" if import_batch_id else "全部待运行数据"
     if has_checkpoint:
-        return RestartStartLabels(
-            "继续拟合",
-            "检测到检查点，将从上次进度继续拟合",
-            automatic_text,
-            automatic_tooltip,
-        )
+        manual_tooltip = "检测到检查点，将从上次进度继续拟合"
+        mixed = "有检查点的测点继续拟合，其余测点从冻结起点重算"
+        if automatic_restart is True:
+            automatic_text, automatic_tooltip = "继续自动拟合", f"{scope}：{mixed}"
+        elif automatic_restart is False:
+            manual_tooltip = mixed
+        return RestartStartLabels("继续拟合", manual_tooltip, automatic_text, automatic_tooltip)
     if automatic_restart is True:
-        scope = f"批次 {import_batch_id}" if import_batch_id else "全部待运行数据"
         return RestartStartLabels(
             "开始拟合",
             "",
