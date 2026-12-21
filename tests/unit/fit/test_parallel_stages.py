@@ -283,7 +283,7 @@ def test_live_local_progress_can_interrupt_an_active_batch_without_caching_it(mo
         assert runner.run((lambda: 1,)) == (1,)
 
 
-@pytest.mark.parametrize("workers", (1, 4, 8))
+@pytest.mark.parametrize("workers", (1, 2, 4, 8))
 def test_search_replays_serial_seeds_and_resumes_after_b_with_a_real_runner(workers):
     pipeline = _pipeline_api()
     request = pipeline.FitSearchRequest("curve", _parallel_problem())

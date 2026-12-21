@@ -94,14 +94,22 @@ class OrderedTaskRunner:
             self._running = True
             self._cancel_requested.clear()
 
-    def _finish(self) -> None:
+    def _finish(self) -> bool:
+        """Close the cancellation window atomically with the transition to idle."""
         with self._lock:
             self._active = ()
             self._running = False
+            return self._cancel_requested.is_set()
 
     def _check_cancelled(self) -> None:
         if self._cancel_requested.is_set():
             raise CancelledError()
+
+    def _poll(self, poll: Callable[[], None] | None) -> None:
+        self._check_cancelled()
+        if poll is not None:
+            poll()
+            self._check_cancelled()
 
     @staticmethod
     def _validated_tasks(
@@ -125,9 +133,7 @@ class OrderedTaskRunner:
         for index, task in enumerate(tasks):
             self._check_cancelled()
             value = task()
-            self._check_cancelled()
-            if poll is not None:
-                poll()
+            self._poll(poll)
             results.append(value)
             if completed is not None:
                 completed(index, value)
@@ -146,17 +152,27 @@ class OrderedTaskRunner:
         task: Callable[[], T],
         completed_positions: SimpleQueue[int],
         active: dict[int, Future[T]],
+        failed: Event,
     ) -> None:
         if self._executor is None:
             raise RuntimeError("threaded execution requires an executor")
         self._check_cancelled()
+        if failed.is_set():
+            return
 
         def observed_task() -> T:
             try:
                 self._check_cancelled()
-                return task()
-            finally:
+                if failed.is_set():
+                    raise CancelledError()
+                value = task()
+            except BaseException:
+                # Queue the cause before a not-yet-started peer can report cancellation.
                 completed_positions.put(index)
+                failed.set()
+                raise
+            completed_positions.put(index)
+            return value
 
         future = self._executor.submit(observed_task)
         active[index] = future
@@ -172,8 +188,7 @@ class OrderedTaskRunner:
             try:
                 return positions.get(timeout=POLL_SECONDS)
             except Empty:
-                self._check_cancelled()
-                poll()
+                self._poll(poll)
 
     def _run_threaded(
         self,
@@ -182,23 +197,22 @@ class OrderedTaskRunner:
         poll: Callable[[], None] | None,
     ) -> tuple[T, ...]:
         completed_positions: SimpleQueue[int] = SimpleQueue()
+        failed = Event()
         active: dict[int, Future[T]] = {}
         results: list[T | None] = [None] * len(tasks)
         pending = iter(enumerate(tasks))
         try:
             for _ in range(min(self.max_workers, len(tasks))):
-                self._submit(*next(pending), completed_positions, active)
+                self._submit(*next(pending), completed_positions, active, failed)
             while active:
                 index = self._next_completed(completed_positions, poll)
                 value = active.pop(index).result()
-                self._check_cancelled()
-                if poll is not None:
-                    poll()
+                self._poll(poll)
                 results[index] = value
                 if completed is not None:
                     completed(index, value)
                 if (item := next(pending, None)) is not None:
-                    self._submit(*item, completed_positions, active)
+                    self._submit(*item, completed_positions, active, failed)
         except BaseException:
             # Stop cooperative solvers before waiting; preserve the first failure.
             self._cancel_requested.set()
@@ -218,9 +232,12 @@ class OrderedTaskRunner:
         self._begin()
         try:
             run = self._run_inline if self._executor is None else self._run_threaded
-            return run(values, completed, poll)
+            results = run(values, completed, poll)
         finally:
-            self._finish()
+            cancelled = self._finish()
+        if cancelled:
+            raise CancelledError()
+        return results
 
     def run_reporting[R, P](
         self,
@@ -230,7 +247,7 @@ class OrderedTaskRunner:
         progress: Callable[[P], None] | None,
     ) -> tuple[R, ...]:
         """Run cooperative tasks on the same pool, with caller-owned controls."""
-        reports = _BatchReports(self._cancel_requested.is_set, poll, progress)
+        reports = _BatchReports(self._cancel_requested.is_set, partial(self._poll, poll), progress)
         return self.run(tuple(reports.bind(task) for task in tasks), poll=reports.poll)
 
     def cancel(self) -> None:

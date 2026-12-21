@@ -314,7 +314,7 @@ def test_final_population_energies_have_an_ephemeral_exact_source(joint):
 
 
 @pytest.mark.parametrize("joint", (False, True))
-@pytest.mark.parametrize("workers", (1, 4, 8))
+@pytest.mark.parametrize("workers", (1, 2, 4, 8))
 def test_real_de_replays_exactly_and_uses_the_allocated_scipy_workers(monkeypatch, joint, workers):
     problem, module, _name, solve = _de_case(joint)
     reference, expected_progress = _de_replay(solve, problem)

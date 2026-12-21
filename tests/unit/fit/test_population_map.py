@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
 from threading import Event, get_ident
 
 import numpy as np
@@ -116,6 +117,23 @@ def test_skip_requested_after_last_score_still_disables_all_commits():
     with pytest.raises(StageSkipped, match="last candidate"):
         ordered(lambda row: scored.append(row[0]) or 1.0, [[1.0], [2.0]])
     assert committed == []
+
+
+def test_runner_cancel_from_last_score_poll_discards_the_generation():
+    from xrr_fitter.fit.population_map import make_population_map
+
+    scored, committed = Event(), []
+    with OrderedTaskRunner(2) as runner:
+
+        def poll():
+            if scored.is_set():
+                runner.cancel()
+
+        ordered = make_population_map(runner.run, lambda *item: committed.append(item), poll)
+        with pytest.raises(CancelledError):
+            ordered(lambda row: scored.set() or row[0], [[0.3]])
+        assert committed == []
+        assert runner.run((lambda: 3,)) == (3,)
 
 
 def test_parallel_failure_reports_input_index_and_original_error_without_commits():
