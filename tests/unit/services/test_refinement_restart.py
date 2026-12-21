@@ -148,9 +148,7 @@ def _interrupt_second_dataset(project, store, monkeypatch):
     return snapshots[-1]
 
 
-def test_mixed_cancel_preserves_completed_checkpoint_and_other_frozen_history(tmp_path, store, monkeypatch):
-    record = single._nearby_records(tmp_path, store.root)
-    saved = _interrupt_second_dataset(_mixed_project(tmp_path), store, monkeypatch)
+def _assert_mixed_checkpoint_ownership(saved):
     completed, interrupted = saved.datasets
     assert completed.checkpoint is not None and completed.checkpoint.stage == "E"
     assert interrupted.checkpoint is None
@@ -158,6 +156,12 @@ def test_mixed_cancel_preserves_completed_checkpoint_and_other_frozen_history(tm
     assert completed.last_valid_result.execution is not None
     damaged = replace(saved, datasets=(replace(completed, checkpoint=None), interrupted))
     assert not api.preflight_fit(damaged).ready
+
+
+def test_mixed_cancel_preserves_completed_checkpoint_and_other_frozen_history(tmp_path, store, monkeypatch):
+    record = single._nearby_records(tmp_path, store.root)
+    saved = _interrupt_second_dataset(_mixed_project(tmp_path), store, monkeypatch)
+    _assert_mixed_checkpoint_ownership(saved)
     assert store.delete(record.record_id, confirmed=True)
     reopened = _reopen(saved, tmp_path, monkeypatch)
     message = api.preflight_fit(reopened).message
