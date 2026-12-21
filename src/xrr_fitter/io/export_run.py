@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import json
 import os
 import re
 import secrets
@@ -41,6 +40,8 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
+from xrr_fitter.io.export_manifest import PROJECT_SNAPSHOT_PATH
+from xrr_fitter.io.export_manifest import manifest_bytes as _manifest_bytes
 from xrr_fitter.model.export import (
     DatasetExportManifest,
     ExportFileRecord,
@@ -52,8 +53,6 @@ UNSAFE_SLUG_PATTERN = re.compile(r"[^\w-]+", flags=re.UNICODE)
 UNSUPPORTED_DIRECTORY_FSYNC = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP} - {None})
 HASH_CHUNK_SIZE = 1024 * 1024
 EXPORT_MANIFEST_PATH = "export_manifest.json"
-PROJECT_SNAPSHOT_PATH = "project_snapshot.xrrproj.json"
-EXPORT_MANIFEST_SCHEMA = "xrr-fitter-export-manifest-v2"
 
 
 def _relative_path(value: str) -> str:
@@ -142,6 +141,7 @@ class DatasetArtifacts:
 
     dataset_id: str
     files: tuple[ArtifactProducer, ...]
+    fit_execution: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.dataset_id, str) or not self.dataset_id.strip():
@@ -359,52 +359,6 @@ def _render_artifacts(
     return tuple(records), tuple(paths)
 
 
-def _record_value(record: ExportFileRecord) -> dict[str, object]:
-    return {
-        "path": record.path,
-        "size": record.size,
-        "sha256": record.sha256,
-    }
-
-
-def _manifest_bytes(
-    datasets: tuple[DatasetExportManifest, ...],
-    root_files: tuple[ExportFileRecord, ...],
-) -> bytes:
-    files = tuple(
-        sorted(
-            (
-                *root_files,
-                *(record for dataset in datasets for record in dataset.files),
-            ),
-            key=lambda item: item.path,
-        )
-    )
-    snapshot = next(item for item in root_files if item.path == PROJECT_SNAPSHOT_PATH)
-    payload = {
-        "schema": EXPORT_MANIFEST_SCHEMA,
-        "export_schema_version": 2,
-        "project_snapshot": _record_value(snapshot),
-        "datasets": [
-            {
-                "dataset_id": item.dataset_id,
-                "directory": item.directory,
-            }
-            for item in datasets
-        ],
-        "files": [_record_value(item) for item in files],
-    }
-    return (
-        json.dumps(
-            payload,
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
-        )
-        + "\n"
-    ).encode("utf-8")
-
-
 def _stage_export(
     partial: Path,
     datasets: tuple[DatasetArtifacts, ...],
@@ -424,7 +378,8 @@ def _stage_export(
         dataset_records.append(DatasetExportManifest(dataset.dataset_id, directory, records))
     datasets_manifest = tuple(dataset_records)
     manifest_path = partial / EXPORT_MANIFEST_PATH
-    _write_payload(manifest_path, _manifest_bytes(datasets_manifest, root_records))
+    executions = {item.dataset_id: item.fit_execution for item in datasets}
+    _write_payload(manifest_path, _manifest_bytes(datasets_manifest, root_records, executions))
     written.append(manifest_path)
     manifest_record = _record(partial, manifest_path)
     returned_root_records = tuple(sorted((*root_records, manifest_record), key=lambda item: item.path))
