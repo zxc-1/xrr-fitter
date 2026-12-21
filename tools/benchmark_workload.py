@@ -96,10 +96,16 @@ def physical_results(result):
         if best is None:
             continue
         report = fitted.uncertainty
+        execution = fitted.execution
         rows.append(
             {
                 "dataset": dataset.dataset_id,
                 "candidate": best.candidate_id,
+                "history_id": execution.history_id if execution else None,
+                "history_initials": dict(execution.history_initials) if execution else {},
+                "statistics_member": dataset.automation.statistics_member,
+                "automatic_status": dataset.automation.status.value,
+                "confidence": fitted.confidence.value,
                 "parameters": {p.name: float(p.value) for p in best.parameters},
                 "log_residuals_sha256": hashlib.sha256(best.log_residuals_decades.tobytes()).hexdigest(),
                 "boundary_hits": list(getattr(report, "boundary_hits", ())),

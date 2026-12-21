@@ -73,3 +73,29 @@ def test_same_curve_for_all_history_conditions_and_real_work_key(load_tool_modul
     assert keys[0] == keys[1] == keys[2]
     _check_build(keys[0])
     assert reports[2]["history"]["status"] == "hit"
+
+
+def test_batch_history_hit_requires_adoption_on_each_distinct_measurement(load_tool_module):
+    tool = load_tool_module("benchmark_fit_strategy")
+    args = ("--case", "history-mo", "--route", "batch-independent", "--points", "5", "--strategy", "local")
+    report = tool.run_benchmark(tool.parse_args((*args, "--history", "hit", "--repeat", "1")))
+    audit = report["history"]
+    assert len(set(audit["target_data_sha256s"]) | {audit["seed_data_sha256"]}) == 6
+    assert audit["status"] == "hit" and audit["point_hits"] == [5, 5]
+    points = report["runs"][0]["physical_results"]
+    assert len(points) == 5
+    for point in points:
+        assert point["history_id"] and point["history_initials"]["component.0.thickness_a"] > 70.0
+        assert point["statistics_member"] is False
+
+
+def test_partial_adoption_cannot_pass_as_a_batch_hit(load_tool_module):
+    tool = load_tool_module("benchmark_fit_strategy")
+    first = {"dataset": "D1", "history_id": "r", "history_initials": {"x": 2.0}}
+    second = {"dataset": "D2", "history_id": None, "history_initials": {}}
+    sample = SimpleNamespace(
+        history_id="r", history_initials=(("x", 2.0),), point_count=2, physical_results=(first, second)
+    )
+    audit = {"seed_records": 1, "seed_ids": ["r"], "different_measurement": True}
+    tool._record_hits(audit, (sample,))
+    assert audit["status"] == "miss" and audit["point_hits"] == [1]

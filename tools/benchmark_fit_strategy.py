@@ -47,6 +47,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 from benchmark_fit_metrics import BenchmarkSample, progress_stage_spans, validate_sample  # noqa: E402
 from benchmark_fit_metrics import sample_from_result as _sample_from_result  # noqa: E402
+from benchmark_history_fixture import build_history_fixture as _build_history_fixture  # noqa: E402
 from benchmark_workload import physical_results, workload  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -227,42 +228,6 @@ def build_fixture(root: Path, count: int, *, skip_profiles: bool = False):
         project,
         fixture.import_batch_id,
         fixture.targets,
-    )
-
-
-def _build_history_fixture(root: Path, measurement_seed: int):
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    from tests.support import automatic_recovery
-
-    root.mkdir(parents=True, exist_ok=True)
-    path = automatic_recovery._write_curve(
-        root / "D1 Mo.xy",
-        automatic_recovery._structure(automatic_recovery.MOLYBDENUM, 73.5),
-        seed=measurement_seed,
-        noise_decades=0.004,
-        point_count=160,
-    )
-    batch_id = f"benchmark-history-mo-{measurement_seed}"
-    project = automatic_recovery._configure(
-        automatic_recovery._import_project((path,), batch_id),
-        {
-            "component.0.thickness_a": (70.0, 60.0, 100.0),
-        },
-        workers=1,
-    )
-    (dataset,) = project.datasets
-    scale = 1.0 / api.import_data(path, dataset.beam).normalization
-    fixed = {"instrument.scale": scale, "instrument.relative_sigma": 0.0, "instrument.background": 0.0}
-    settings = tuple(
-        replace(s, initial=fixed.get(s.name, s.initial), initial_source="default") for s in dataset.parameter_settings
-    )
-    project = api.set_parameter_settings(project, dataset.dataset_id, settings)
-    return automatic_recovery.RecoveryFixture(
-        "history-mo",
-        project,
-        batch_id,
-        (automatic_recovery.RecoveryTarget("D1", (("component.0.thickness_a", 73.5),)),),
     )
 
 
@@ -477,8 +442,8 @@ def canonical_json(report: Mapping[str, object]) -> str:
 
 def _case(args):
     case = args.case or ("history-mo" if args.history == "hit" else None)
-    if case == "history-mo" and (args.route != "single" or args.points != 1):
-        raise ValueError("history-mo requires --route single --points 1")
+    if case == "history-mo" and args.route != "batch-independent" and (args.route != "single" or args.points != 1):
+        raise ValueError("history-mo requires --route single --points 1 or --route batch-independent")
     return case or ("direct-sld" if args.points == 1 else "shared-local")
 
 
@@ -500,21 +465,22 @@ def _benchmark_row(args: argparse.Namespace) -> dict[str, object]:
 
 
 def _hot_fixture(row, args, root, history_path):
-    if args.route != "single" or args.points != 1:
-        raise ValueError("history hit requires --route single --points 1")
     if args.strategy == "global" or args.skip_profiles:
         raise ValueError("history hit requires --strategy local or smart with profiles enabled")
     seed = _build_history_fixture(root / "history-seed", MASTER_SEED)
-    target = _build_history_fixture(root / "history-target", MASTER_SEED + 1)
+    target = _build_history_fixture(root / "history-target", MASTER_SEED + 1, args.points)
     seed_digest = seed.project.datasets[0].source_sha256
-    target_digest = target.project.datasets[0].source_sha256
-    sample = _run_one(dict(row, history="seed", strategy="smart"), root / "history-seed-run", -2, fixture_override=seed)
+    digests = [dataset.source_sha256 for dataset in target.project.datasets]
+    seed_row = dict(row, history="seed", strategy="smart", route="single", points=1)
+    sample = _run_one(seed_row, root / "history-seed-run", -2, fixture_override=seed)
     details = {
         "seed_status": sample.status,
         "seed_records": len(tuple((history_path / "records").glob("*.json"))),
+        "seed_ids": [record.record_id for record in api.list_fit_history()],
         "seed_data_sha256": seed_digest,
-        "target_data_sha256": target_digest,
-        "different_measurement": seed_digest != target_digest,
+        "target_data_sha256": digests[0],
+        "target_data_sha256s": digests,
+        "different_measurement": len({seed_digest, *digests}) == args.points + 1,
         "seed_confidences": [list(value) for value in sample.confidences],
         "seed_executed_stages": list(sample.executed_stages),
         "seed_skipped_stages": list(sample.skipped_stages),
@@ -524,10 +490,21 @@ def _hot_fixture(row, args, root, history_path):
 
 
 def _record_hits(details, samples):
-    hits = sum(sample.history_id is not None and bool(sample.history_initials) for sample in samples)
+    point_hits = [
+        len(
+            {
+                point["dataset"]
+                for point in sample.physical_results
+                if point["history_id"] in details["seed_ids"] and point["history_initials"]
+            }
+        )
+        for sample in samples
+    ]
+    hits = sum(n == sample.point_count for n, sample in zip(point_hits, samples, strict=True))
     matched = details["seed_records"] > 0 and details["different_measurement"] and hits == len(samples)
     details.update(
         actual_hits=hits,
+        point_hits=point_hits,
         target_runs=len(samples),
         status="hit" if matched else "miss",
         miss_reason=None if matched else "seed_record_or_target_history_evidence_missing",
@@ -552,7 +529,9 @@ def _run_samples(
                     target, history_details = _hot_fixture(row, args, root, history_path)
                     options["fixture_override"] = target
                 elif row["case"] == "history-mo":
-                    options["fixture_override"] = _build_history_fixture(root / "history-target", MASTER_SEED + 1)
+                    options["fixture_override"] = _build_history_fixture(
+                        root / "history-target", MASTER_SEED + 1, args.points
+                    )
                 warmup = _run_one(row, root / f"-1-{args.route}-{args.points}", -1, **options)
                 for repeat_index in range(args.repeat):
                     sample_root = root / f"{repeat_index}-{args.route}-{args.points}"
