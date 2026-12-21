@@ -7,6 +7,7 @@ from math import isfinite
 from xrr_fitter.model.fitting import FitConfig, FitProgress, candidate_selection_objective
 from xrr_fitter.model.progress import search_terminated_early
 from xrr_fitter.model.search import RefinementDecision, refinement_action
+from xrr_fitter.services.strategy_comparison import unresolved_multistart
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +33,7 @@ def _primary(result):
     return result[0] if isinstance(result, tuple) else result
 
 
-def _prefer_earlier(first, global_search, problem, compare_results):
+def _prefer_earlier(first, global_search, problem, compare_results, *, raw_reasons=()):
     previous, current = _primary(first), _primary(global_search)
     # An interrupted global run owns its incomplete evidence and checkpoint.
     if search_terminated_early(current.skipped_stages) or previous.best_candidate is None:
@@ -40,11 +41,15 @@ def _prefer_earlier(first, global_search, problem, compare_results):
     if current.best_candidate is None:
         return True
     if compare_results is None:
-        return candidate_selection_objective(previous.best_candidate) <= candidate_selection_objective(
-            current.best_candidate
-        )
-    earlier, later = compare_results(problem, first, global_search)
-    return isfinite(earlier) and earlier <= later
+        earlier = candidate_selection_objective(previous.best_candidate)
+        later = candidate_selection_objective(current.best_candidate)
+    else:
+        earlier, later = compare_results(problem, first, global_search)
+    if not isfinite(earlier):
+        return False
+    return earlier <= later or (
+        "distinct_equivalent_clusters" in raw_reasons and unresolved_multistart(problem, first, earlier, later)
+    )
 
 
 def _record_assessment(request, results, stage, assessments, progress):
@@ -128,7 +133,7 @@ def search_with_strategy(
     if _record_assessment(request, search, "multistart", (assessment,), options.get("progress")) != "global":
         return search
     deep = run(global_request, checkpoint=checkpoint, **options)
-    if not _prefer_earlier(search, deep, request.problem, compare_results):
+    if not _prefer_earlier(search, deep, request.problem, compare_results, raw_reasons=assessment.raw_reasons):
         return deep
     if checkpoint is not None:
         checkpoint(None)

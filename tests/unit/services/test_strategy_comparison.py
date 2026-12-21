@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,6 +9,7 @@ from xrr_fitter.services.fit_strategy import RefinementAssessment
 
 RETRY = RefinementAssessment("retryable", ("systematic residual",))
 EXHAUSTED = RefinementAssessment("budget_exhausted", ("optimizer evaluation budget exhausted",))
+MULTIPLE = RefinementAssessment("retryable", ("systematic residual", "distinct_equivalent_clusters"))
 
 
 @dataclass(frozen=True)
@@ -30,11 +31,12 @@ def _request(problem):
     return FitSearchRequest("comparison", problem, strategy="smart")
 
 
-def _run_strategy(*, first, deep, compare_results=None):
+def _run_strategy(*, first, deep, compare_results=None, problem=None, assessment=RETRY):
     from xrr_fitter.services import fit_strategy
 
-    request = _request(_problem())
+    request = _request(_problem() if problem is None else problem)
     runs = []
+    assessments = iter((RETRY, assessment))
 
     def run(stage_request, **options):
         runs.append(stage_request.strategy)
@@ -44,10 +46,94 @@ def _run_strategy(*, first, deep, compare_results=None):
         request,
         run=run,
         extend=lambda _request, _search, **_options: first,
-        assess=lambda *_args, **_options: RETRY,
+        assess=lambda *_args, **_options: next(assessments),
         compare_results=compare_results,
     )
     return result, runs, request.problem
+
+
+@pytest.fixture
+def separated_starts():
+    from xrr_fitter.fit.pipeline import extend_refinement, run_fit_search
+
+    problem = _problem()
+    config = replace(
+        problem.config,
+        confidence=replace(problem.config.confidence, distinct_cluster_distance=0.08),
+        budget=replace(problem.config.budget, local_min_nfev=60),
+        final_seed_count=2,
+    )
+    problem = replace(problem, config=config)
+    request = replace(_request(problem), strategy="local")
+    other = np.full(len(problem.variables), 0.8)
+    first = extend_refinement(request, run_fit_search(request), additional_starts=(other,))
+    return problem, first
+
+
+@pytest.mark.parametrize(
+    "assessment, gain, keep",
+    [(MULTIPLE, 0.01, True), (MULTIPLE, 0.5, False), (RETRY, 0.01, False)],
+)
+def test_only_confirmed_equivalent_clusters_survive_a_better_global_score(separated_starts, assessment, gain, keep):
+    problem, first = separated_starts
+    best = first.best_candidate
+    deep = _Search(_Candidate(best.objective - gain, best.unit_vector))
+    result, _, _ = _run_strategy(first=first, deep=deep, problem=problem, assessment=assessment)
+    assert result is (first if keep else deep)
+
+
+@pytest.mark.parametrize("still_equivalent", [True, False])
+def test_new_winner_must_still_be_close_to_the_other_cluster(separated_starts, still_equivalent):
+    problem, first = separated_starts
+    best, other = sorted(c.objective for c in first.candidates)
+    limit = problem.config.confidence.equivalent_cost_floor
+    confidence = replace(problem.config.confidence, equivalent_cost_fraction=0.0)
+    problem = replace(problem, config=replace(problem.config, confidence=confidence))
+    # Both winners remain equivalent. Only the competing basin leaves the band.
+    later = other - limit if still_equivalent else (best + other) / 2 - limit
+    assert later < best <= later + limit
+    deep = _Search(_Candidate(later, first.best_candidate.unit_vector))
+    result, _, _ = _run_strategy(first=first, deep=deep, problem=problem, assessment=MULTIPLE)
+    assert result is (first if still_equivalent else deep)
+
+
+@pytest.mark.parametrize("weight_factor, keep", [(0.5, True), (4.0, False)])
+def test_competing_cluster_is_rescored_with_current_weights(separated_starts, weight_factor, keep):
+    from xrr_fitter.evaluation import evaluate_model
+
+    problem, first = separated_starts
+    confidence = replace(problem.config.confidence, equivalent_cost_fraction=0.0)
+    current = replace(
+        problem, weights=problem.weights * weight_factor, config=replace(problem.config, confidence=confidence)
+    )
+    earlier, other = sorted(evaluate_model(current, c.unit_vector, fit_only=True).objective for c in first.candidates)
+    later = earlier - confidence.equivalent_cost_floor / 2
+    assert (other <= later + confidence.equivalent_cost_floor) == keep
+    deep = _Search(_Candidate(later, first.best_candidate.unit_vector))
+    result, _, _ = _run_strategy(
+        first=first, deep=deep, problem=current, assessment=MULTIPLE, compare_results=lambda *_: (earlier, later)
+    )
+    assert result is (first if keep else deep)
+
+
+@pytest.mark.parametrize("defect", ["same_seed", "missing_work", "same_solution", "eliminated"])
+def test_unconfirmed_second_solution_does_not_displace_global(separated_starts, defect):
+    problem, first = separated_starts
+    local, other = first.candidates
+    if defect == "same_seed":
+        evidence = replace(other.search_evidence[0], seed=local.search_evidence[0].seed)
+        other = replace(other, search_evidence=(evidence,))
+    elif defect == "missing_work":
+        other = replace(other, search_evidence=())
+    elif defect == "same_solution":
+        other = replace(other, unit_vector=local.unit_vector)
+    else:
+        other = replace(other, stop_reason="early_eliminated")
+    summary = replace(first.stage_summaries[-1], search_evidence=other.search_evidence)
+    first = replace(first, candidates=(local, other), stage_summaries=(first.stage_summaries[0], summary))
+    deep = _Search(_Candidate(local.objective - 0.01, local.unit_vector))
+    result, _, _ = _run_strategy(first=first, deep=deep, problem=problem, assessment=MULTIPLE)
+    assert result is deep
 
 
 def test_equal_recomputed_objectives_keep_earlier_candidate():
@@ -183,3 +269,20 @@ def test_joint_comparator_receives_aligned_result_groups():
 
     assert result is first
     assert observed == [(problem, first, deep)]
+
+
+def test_failed_competitor_recheck_cannot_turn_multiple_solutions_into_a_pass(separated_starts, monkeypatch):
+    from xrr_fitter.evaluation import EvaluationConstraintError
+    from xrr_fitter.services import strategy_comparison
+
+    problem, first = separated_starts
+    current = replace(problem, weights=problem.weights * 0.5)
+    best = first.best_candidate
+    deep = _Search(_Candidate(best.objective - 1e-6, best.unit_vector))
+
+    def invalid(*args, **kwargs):
+        raise EvaluationConstraintError("nonfinite_model")
+
+    monkeypatch.setattr(strategy_comparison, "evaluate_model", invalid)
+    with pytest.raises(ValueError, match="nonfinite_model"):
+        _run_strategy(first=first, deep=deep, problem=current, assessment=MULTIPLE)
