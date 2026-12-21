@@ -23,7 +23,7 @@ import xrr_fitter.api as api
 from xrr_fitter.gui import theme
 from xrr_fitter.gui.canvas_top import canvas_top
 from xrr_fitter.gui.fit_intent import BATCH_FIT_MODE_SPECS, STRATEGY_SPECS
-from xrr_fitter.gui.fitting.studio_timeline import StudioProgressHero
+from xrr_fitter.gui.fitting.studio_timeline import ALL_STAGES, DIRECT_STAGES, StudioProgressHero, visible_stages
 from xrr_fitter.gui.noise import objective_text
 from xrr_fitter.gui.plots.live import LiveReflectivityPlot, ObjectiveTracePlot
 
@@ -116,6 +116,8 @@ ROUTE_STAGE_WEIGHTS = {
 # would put English into the row for nothing. Two stages also name their method,
 # which is what explains why B alone takes a third of the run.
 STAGE_LABELS = {
+    "local": "局部精修",
+    "multistart": "多起点复核",
     "A": "初筛候选 A",
     "B": "全局搜索 B（差分进化）",
     "C": "密度精修 C",
@@ -155,6 +157,19 @@ def _route_offsets() -> dict[str, dict[str, tuple[float, float]]]:
 
 
 ROUTE_STAGE_OFFSETS = _route_offsets()
+
+
+def _search_offsets(route, strategy):
+    weights = ROUTE_STAGE_WEIGHTS[route]
+    if strategy == "smart":
+        # Reserve space for escalation while preserving each route's relative costs.
+        prefix = (("local", 0.04), ("multistart", 0.08))
+        return _stage_offsets(prefix + tuple((name, weight * 0.88) for name, weight in weights))
+    if strategy == "local":
+        search = sum(value for name, value in weights if name in "ABCDE")
+        prefix = (("local", search * 0.6), ("multistart", search * 0.4))
+        return _stage_offsets(prefix + weights[5:])
+    return ROUTE_STAGE_OFFSETS[route]
 
 
 def stage_position(stage: str, completed: int, total: int, offsets: dict[str, tuple[float, float]]) -> int | None:
@@ -526,8 +541,9 @@ def _build_ladder(parent: QWidget, layout: QVBoxLayout) -> dict[str, _StageRow]:
     never how far it still has to reach.
     """
     rows: dict[str, _StageRow] = {}
-    for index, (key, _weight) in enumerate(STAGE_WEIGHTS):
-        row, parts = _stage_row(parent, key, index + 1, stage_text(key))
+    for key in ALL_STAGES:
+        row, parts = _stage_row(parent, key, _ladder_ordinal(key) or 1, stage_text(key))
+        row.setVisible(key not in DIRECT_STAGES)
         layout.addWidget(row)
         rows[key] = parts
     return rows
@@ -581,7 +597,7 @@ class ProgressView(QWidget):
         self._last_elapsed = 0.0
         self._cancelling = False
         self._pause_requested = False
-        self._offsets = ROUTE_STAGE_OFFSETS["manual"]
+        self.set_weighting("manual")
         self._member_positions: dict[str, int] = {}
         # One track per reporting member; a joint run's frames carry no dataset and
         # share the ``None`` track. The card draws the focused track only.
@@ -733,6 +749,8 @@ class ProgressView(QWidget):
                 completed=completed,
             )
         done_map = {} if self._focus is None else self._focus.clock.done_mmss_map()
+        if completed and frame is not None:
+            done_map.setdefault(frame.stage, STAGE_METRIC_DONE)
         live_key = "__completed__" if completed else (None if frame is None else frame.stage)
         self.timeline_changed.emit(live_key, done_map, self._pause_requested)
 
@@ -848,16 +866,17 @@ class ProgressView(QWidget):
         owner = progress.dataset_id or "联合拟合"
         name = stage_text(progress.stage)
         self.detail_label.setText(_detail_text(progress))
-        ordinal = _ladder_ordinal(progress.stage)
-        if ordinal is None:
+        order = visible_stages(progress.stage, track.clock.started)
+        if progress.stage not in order:
             # An extra step such as the Poisson calibration keeps the ladder where the
             # member last stood: claiming the last rung would say the run is ending.
             self.stage_label.setText(f"{owner} · {name}")
             return
-        count = len(LADDER_KEYS)
+        count = len(order)
+        ordinal = order.index(progress.stage) + 1
         self.stage_label.setText(f"{owner} · 阶段 {ordinal}/{count} · {name}")
         self._set_card_subtitle(progress_subtitle(ordinal, count))
-        self._paint_ladder(progress, track.clock)
+        self._paint_ladder(progress, track.clock, order)
 
     def set_members(self, dataset_ids: tuple[str, ...]) -> None:
         """Fix the run denominator before its first member reports progress."""
@@ -874,9 +893,11 @@ class ProgressView(QWidget):
 
     def set_weighting(self, route: str) -> None:
         """Weigh the stages the way the route that is starting spends its time."""
+        self._route = route
         self._offsets = ROUTE_STAGE_OFFSETS[route]
 
     def set_intent(self, batch_fit_mode: str, strategy: str) -> None:
+        self._offsets = _search_offsets(self._route, strategy)
         batch_label = next(
             (label for key, label, _detail in BATCH_FIT_MODE_SPECS if key == batch_fit_mode), batch_fit_mode
         )
@@ -964,12 +985,18 @@ class ProgressView(QWidget):
             return RunSummary(position=f"进度 {self._floor} / {PROGRESS_RESOLUTION}", remaining=self._eta_display)
         if self._focus is None:
             return RunSummary()
-        ordinal = self._focus.ordinal
         return RunSummary(
-            "" if ordinal is None else f"{ordinal} / {len(LADDER_KEYS)}",
+            self._summary_stage(),
             f"进度 {self._floor} / {PROGRESS_RESOLUTION}",
             self._eta_display,
         )
+
+    def _summary_stage(self):
+        frame = self._focus.frame
+        if self._focus.clock.started.keys() & set(DIRECT_STAGES):
+            return stage_text(frame.stage)
+        ordinal = self._focus.ordinal
+        return "" if ordinal is None else f"{ordinal} / {len(LADDER_KEYS)}"
 
     def _eta_text(self, elapsed: float) -> str:
         """Say how much longer, or admit the evidence is too thin to say."""
@@ -1021,15 +1048,17 @@ class ProgressView(QWidget):
         self._floor = max(self._floor, min(position, PROGRESS_RESOLUTION * 99 // 100))
         self.bar.setValue(self._floor)
 
-    def _paint_ladder(self, progress: api.FitProgress, clock: _StageClock) -> None:
+    def _paint_ladder(self, progress: api.FitProgress, clock: _StageClock, order) -> None:
         """Mark the stages before the live one done, it current, and the rest pending.
 
         Only ladder stages reach here: an extra step leaves the ladder as it stands
         instead of declaring every row done, as ``_advance`` refuses to move the bar
         for an unknown stage.
         """
-        live = LADDER_KEYS.index(progress.stage)
-        for index, key in enumerate(LADDER_KEYS):
+        live = order.index(progress.stage)
+        for key, row in self._stage_rows.items():
+            row.name.parentWidget().setVisible(key in order)
+        for index, key in enumerate(order):
             if index < live:
                 state, glyph, metric = "done", "✓", clock.done_text(key)
             elif index == live:
@@ -1040,6 +1069,8 @@ class ProgressView(QWidget):
 
     def _reset_ladder(self) -> None:
         """Return every row to its pending presentation for the next run."""
+        for key, row in self._stage_rows.items():
+            row.name.parentWidget().setVisible(key not in DIRECT_STAGES)
         for index, (key, _weight) in enumerate(STAGE_WEIGHTS):
             _paint_row(self._stage_rows[key], "pending", str(index + 1), STAGE_METRIC_PENDING)
 
@@ -1051,7 +1082,7 @@ class ProgressView(QWidget):
         self._last_elapsed = 0.0
         self._cancelling = False
         self._pause_requested = False
-        self._offsets = ROUTE_STAGE_OFFSETS["manual"]
+        self.set_weighting("manual")
         self._member_positions.clear()
         self._tracks.clear()
         self._focus = None
