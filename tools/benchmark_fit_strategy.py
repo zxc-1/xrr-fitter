@@ -13,7 +13,9 @@ kept outside the requested repeat statistics, while each formal run remains
 available in the JSON report beside median and range values.
 
 The report distinguishes solver-reported ``nfev`` from actual forward-model
-evaluations. It records the latter only when the result exposes that count.
+evaluations. Use --observe-work to count native array calls and solver
+invocations. These runs are NOT interchangeable with uninstrumented timings.
+First-result time measures the first complete local curve callback, not paint.
 Automatic group labels describe routing and do not establish that a joint
 solver ran. Joint execution, prefit counts, cache reuse, and other unsupported
 measurements therefore remain null with an explanatory reason where needed.
@@ -47,6 +49,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 from benchmark_fit_metrics import BenchmarkSample, progress_stage_spans, validate_sample  # noqa: E402
 from benchmark_fit_metrics import sample_from_result as _sample_from_result  # noqa: E402
+from benchmark_fit_probe import FitProgressLog, observe_work  # noqa: E402
 from benchmark_history_fixture import build_history_fixture as _build_history_fixture  # noqa: E402
 from benchmark_workload import physical_results, workload  # noqa: E402
 
@@ -76,6 +79,7 @@ COMPLETE_WORK_KEY_FIELDS = WORK_KEY_FIELDS + (
     "members",
     "shared_layout",
     "batch_fit_mode",
+    "observe_work",
 )
 
 
@@ -101,6 +105,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--case", choices=("history-mo",))
     parser.add_argument("--workers", type=_positive_integer, default=1)
     parser.add_argument("--skip-profiles", action="store_true")
+    parser.add_argument("--observe-work", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--json", action="store_true", dest="as_json")
     return parser.parse_args(argv)
@@ -115,6 +120,7 @@ def default_work_row(**overrides: object) -> dict[str, object]:
         "strategy": "global",
         "history": "off",
         "workers": 1,
+        "observe_work": False,
         "route": "single",
         "batch_fit_mode": "independent",
         "points": 1,
@@ -309,18 +315,18 @@ def _run_one(
     started = monotonic()
     fixture = fixture_override or build_fixture(root, count, skip_profiles=bool(row["skip_profiles"]))
     project = _project_for_row(fixture, row)
-    run_id = f"{repeat_index}-{row['route']}-{count}"
     fixture_seconds = monotonic() - started
+    with observe_work(row["observe_work"]) as probe:
+        sample = _measure(row, repeat_index, fixture, project, fixture_seconds)
+    return probe.attach(sample) if probe else sample
+
+
+def _measure(row, repeat_index, fixture, project, fixture_seconds):
+    count = int(row["points"])
+    run_id = f"{repeat_index}-{row['route']}-{count}"
     fit_started = monotonic()
-    progress_events = []
-    progress_observations = []
-
-    def record_progress(event: object) -> None:
-        progress_events.append(event)
-        stage = getattr(event, "stage", None)
-        if isinstance(stage, str) and stage:
-            progress_observations.append((stage, monotonic()))
-
+    started = fit_started - fixture_seconds
+    record_progress = FitProgressLog(fit_started, monotonic)
     history_read, history_write = _history_flags(str(row["history"]))
     ledger = _work_ledger(project, row["route"])
     try:
@@ -367,14 +373,15 @@ def _run_one(
         run_id=run_id,
         elapsed_seconds=monotonic() - started,
         project=project,
-        progress_events=progress_events,
+        progress_events=record_progress.events,
     )
     sample = replace(
         sample,
         fixture_seconds=fixture_seconds,
         fit_call_seconds=fit_call_seconds,
         process_peak_rss_bytes=_process_peak_rss_bytes(),
-        progress_span_seconds=progress_stage_spans(progress_observations),
+        progress_span_seconds=progress_stage_spans(record_progress.observations),
+        first_result_seconds=record_progress.first_completed_curve,
     )
     validate_sample(row, sample)
     return _observed_sample(sample, project, result, ledger)
@@ -456,6 +463,7 @@ def _benchmark_row(args: argparse.Namespace) -> dict[str, object]:
         strategy=args.strategy,
         history=args.history,
         workers=args.workers,
+        observe_work=args.observe_work,
         route=args.route,
         points=args.points,
         batch_fit_mode=args.route if args.route in {"auto-joint", "custom-joint"} else "independent",

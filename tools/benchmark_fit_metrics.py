@@ -80,6 +80,7 @@ class BenchmarkSample:
     process_peak_rss_bytes: int | None = None
     workload: dict | None = None
     physical_results: tuple[dict, ...] = ()
+    observed_work: dict | None = None
     error: str | None = None
 
     def __post_init__(self) -> None:
