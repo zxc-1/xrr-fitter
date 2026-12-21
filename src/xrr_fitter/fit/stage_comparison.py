@@ -44,3 +44,22 @@ def joint_scores(problem, first, later):
     if all(current):
         return tuple(candidate_selection_objective(winners[0]) for winners in groups)
     return tuple(_joint_score(problem, winners) for winners in groups)
+
+
+def joint_multistart_scores(problem, group, rows, earlier):
+    """Use the original global coordinate layout and one objective per joint start."""
+    unchanged = all(
+        np.array_equal(member.weights, result.region_weights)
+        for member, result in zip(problem.problems, group, strict=True)
+    )
+    vectors = joint_candidate_vectors(problem, rows, tuple(c.candidate_id for c in rows[0]))
+    for candidate, vector in zip(rows[0], vectors, strict=True):
+        if candidate is group[0].best_candidate:
+            score = earlier
+        elif unchanged:
+            score = candidate_selection_objective(candidate)
+        else:
+            score = _score(evaluate_joint_vector(problem, vector, fit_only=True))
+        if not np.isfinite(score):
+            raise ValueError(f"invalid joint multistart evaluation for {candidate.candidate_id}")
+        yield candidate, vector, score

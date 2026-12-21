@@ -25,19 +25,21 @@ def _owned_start(candidate, records):
     )
 
 
+def _eligible(candidate, summary, records):
+    return (
+        candidate.candidate_id in summary.candidate_ids
+        and candidate.valid
+        and candidate.stop_reason != "early_eliminated"
+        and _owned_start(candidate, records)
+    )
+
+
 def _multistart_candidates(search):
     summary = final_summary(search.stage_summaries)
     if summary is None or summary.stage != "multistart":
         return ()
     records = _refinement_records(search)
-    return tuple(
-        c
-        for c in search.candidates
-        if c.candidate_id in summary.candidate_ids
-        and c.valid
-        and c.stop_reason != "early_eliminated"
-        and _owned_start(c, records)
-    )
+    return tuple(c for c in search.candidates if _eligible(c, summary, records))
 
 
 def _current_score(problem, candidate, same_weights):
@@ -57,22 +59,43 @@ def _nearby_candidates(problem, search, earlier, limit):
     for candidate in _multistart_candidates(search):
         score = earlier if candidate is search.best_candidate else _current_score(problem, candidate, same_weights)
         if score <= limit:
-            yield candidate
+            yield candidate, candidate.unit_vector
 
 
 def _independent_solutions(first, second, distance):
-    if first.seed_index == second.seed_index or first.search_evidence[-1].seed == second.search_evidence[-1].seed:
+    left, x = first
+    right, y = second
+    if left.seed_index == right.seed_index or left.search_evidence[-1].seed == right.search_evidence[-1].seed:
         return False
-    return dist(first.unit_vector, second.unit_vector) / sqrt(first.unit_vector.size) >= distance
+    return dist(x, y) / sqrt(x.size) >= distance
 
 
-def unresolved_multistart(problem, search, earlier, later):
+def _start_keys(row):
+    return tuple((c.candidate_id, c.seed_index, c.search_evidence[-1].seed) for c in row)
+
+
+def _joint_candidates(problem, group, earlier, limit, score_joint_starts):
+    rows = tuple(_multistart_candidates(search) for search in group)
+    keys = tuple(map(_start_keys, rows))
+    if any(key != keys[0] for key in keys[1:]):
+        raise ValueError("joint multistart evidence is not aligned")
+    for candidate, vector, score in score_joint_starts(problem, group, rows, earlier):
+        if score <= limit:
+            yield candidate, vector
+
+
+def unresolved_multistart(problem, search, earlier, later, score_joint_starts=None):
     """Retain the original ensemble only while two distinct solutions remain competitive."""
-    thresholds = problem.config.confidence
+    joint = isinstance(search, tuple)
+    thresholds = (problem.problems[0] if joint else problem).config.confidence
     limit = later + max(thresholds.equivalent_cost_floor, thresholds.equivalent_cost_fraction * abs(later))
     if not isfinite(later) or earlier > limit:
         return False
-    candidates = _nearby_candidates(problem, search, earlier, limit)
+    candidates = (
+        _joint_candidates(problem, search, earlier, limit, score_joint_starts)
+        if joint
+        else _nearby_candidates(problem, search, earlier, limit)
+    )
     return any(
         _independent_solutions(first, second, thresholds.distinct_cluster_distance)
         for first, second in combinations(candidates, 2)

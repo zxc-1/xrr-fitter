@@ -232,6 +232,7 @@ def test_joint_member_budget_exhaustion_blocks_upgrade_of_entire_group():
         assess=lambda *_a, **_kw: next(reasons),
         run=lambda *_a, **_kw: pytest.fail("exhausted member launched global"),
         compare_results=lambda *_a: pytest.fail("no global comparison"),
+        score_joint_starts=lambda *_a: pytest.fail("no ambiguous ensemble"),
     )
     assert result is stages[-1]
 
@@ -265,6 +266,7 @@ def test_joint_comparator_receives_aligned_result_groups():
         assess=lambda *_args, **_options: (RETRY, RETRY),
         run=lambda *_args, **_options: deep,
         compare_results=lambda current, earlier, later: observed.append((current, earlier, later)) or (1.0, 2.0),
+        score_joint_starts=lambda *_a: pytest.fail("no ambiguous ensemble"),
     )
 
     assert result is first

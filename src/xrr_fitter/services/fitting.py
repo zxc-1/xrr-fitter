@@ -83,7 +83,7 @@ from xrr_fitter.fit.pipeline import (
 )
 from xrr_fitter.fit.problem import compile_fit_problem, recompile_resampled_problem
 from xrr_fitter.fit.smart_starts import smart_physical_starts
-from xrr_fitter.fit.stage_comparison import joint_scores, single_scores
+from xrr_fitter.fit.stage_comparison import joint_multistart_scores, joint_scores, single_scores
 from xrr_fitter.io.fit_history import HistoryStore
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
@@ -298,6 +298,7 @@ def _run_joint_search(request, *, automatic=False, joint_history=None, prefits=(
         assess=_assess_joint_refinement,
         run=_run_global_joint,
         compare_results=joint_scores,
+        score_joint_starts=joint_multistart_scores,
         **options,
     )
 

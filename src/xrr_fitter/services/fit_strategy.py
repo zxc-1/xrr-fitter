@@ -33,7 +33,7 @@ def _primary(result):
     return result[0] if isinstance(result, tuple) else result
 
 
-def _prefer_earlier(first, global_search, problem, compare_results, *, raw_reasons=()):
+def _prefer_earlier(first, global_search, problem, compare_results, *, raw_reasons=(), score_joint_starts=None):
     previous, current = _primary(first), _primary(global_search)
     # An interrupted global run owns its incomplete evidence and checkpoint.
     if search_terminated_early(current.skipped_stages) or previous.best_candidate is None:
@@ -48,7 +48,8 @@ def _prefer_earlier(first, global_search, problem, compare_results, *, raw_reaso
     if not isfinite(earlier):
         return False
     return earlier <= later or (
-        "distinct_equivalent_clusters" in raw_reasons and unresolved_multistart(problem, first, earlier, later)
+        "distinct_equivalent_clusters" in raw_reasons
+        and unresolved_multistart(problem, first, earlier, later, score_joint_starts)
     )
 
 
@@ -85,6 +86,7 @@ def joint_search_with_strategy(
     assess,
     run,
     compare_results: Callable[[object, object, object], tuple[float, float]],
+    score_joint_starts: Callable,
     checkpoint=None,
     **options,
 ):
@@ -98,7 +100,10 @@ def joint_search_with_strategy(
         if action not in {"multistart", "global"}:
             return results
     deep = run(request, checkpoint=checkpoint, **options)
-    if not _prefer_earlier(results, deep, request.problem, compare_results):
+    raw_reasons = tuple(reason for assessment in assessments for reason in assessment.raw_reasons)
+    if not _prefer_earlier(
+        results, deep, request.problem, compare_results, raw_reasons=raw_reasons, score_joint_starts=score_joint_starts
+    ):
         return deep
     if checkpoint is not None:
         checkpoint((None,) * len(results))
