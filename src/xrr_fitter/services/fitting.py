@@ -517,6 +517,9 @@ def fit_automatic_prepared_dataset(
     local_workers: int | None = None,
 ) -> AutomaticPreparedResult:
     """Run the bounded automatic search, quality gates, and final report."""
+    saved = prepared.updated_dataset.checkpoint
+    if saved is not None and saved.joint_layout_fingerprint and saved.execution is not None:
+        return _resume_joint_prefit(prepared)
     outcome = _automatic.fit_automatic_prepared_dataset(
         prepared,
         progress=progress,
@@ -545,6 +548,16 @@ def fit_automatic_prepared_dataset(
     dataset = replace(outcome.prepared.updated_dataset, last_valid_result=updated)
     prepared = replace(outcome.prepared, updated_dataset=dataset)
     return replace(outcome, prepared=prepared, fit_result=updated)
+
+
+def _resume_joint_prefit(prepared):
+    result = prepared.updated_dataset.last_valid_result
+    if result is None or result.best_candidate is None:
+        raise ValueError("automatic joint checkpoint requires a complete prefit")
+    problem = replace(prepared.problem, weights=result.region_weights)
+    decision = assess_automatic_quality(problem, result)
+    reason = _automatic._automatic_reason(decision)
+    return AutomaticPreparedResult(replace(prepared, problem=problem), result, decision.passed, reason)
 
 
 def _joint_point_evidence(problem, vector, *, cancelled=None, progress=None, task_runner=None, cache=None):

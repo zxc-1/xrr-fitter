@@ -153,16 +153,18 @@ def _record_execution(project, *args, transaction, automatic, prepare_dataset, o
         return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
     # Automatic transactions take an import batch id before the progress callback.
     *scope, progress, checkpoint, cancelled = args
-    log = ExecutionLog(project, automatic, progress)
+    log = ExecutionLog(project, automatic, progress, observed)
 
     def prepare(*values):
         prepared = prepare_dataset(*values)
         log.record_start(prepared)
         return prepared
 
-    result = transaction(project, *scope, log, checkpoint, cancelled, prepare_dataset=prepare, **options)
-    for item in (observed or {}).values():
-        log.record_start(item)
+    def publish(value):
+        checkpoint(log.freeze(value))
+
+    callback = publish if checkpoint is not None else None
+    result = transaction(project, *scope, log, callback, cancelled, prepare_dataset=prepare, **options)
     return log.attach(result)
 
 

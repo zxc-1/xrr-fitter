@@ -2,7 +2,8 @@
 
 from dataclasses import replace
 
-from xrr_fitter.model.fit_intent import SEARCH_STAGES, FitExecution
+from xrr_fitter.model.fit_intent import SEARCH_STAGES, FitExecution, FitReplay
+from xrr_fitter.model.provenance import _identity_sha256
 
 
 def _batch_intent(project, automatic):
@@ -13,14 +14,94 @@ def _batch_intent(project, automatic):
     return "legacy-joint" if project.batch_mode == "joint" else "independent"
 
 
+def _sources(dataset):
+    return tuple(sorted((s.name, s.initial_source) for s in dataset.parameter_settings if s.initial_source is not None))
+
+
+def _members(project, dataset, state):
+    layout = getattr(state, "joint_layout_fingerprint", "")
+    if layout:
+        return tuple(d for d in project.datasets if d.checkpoint and d.checkpoint.joint_layout_fingerprint == layout)
+    return _report_members(project, dataset, getattr(state, "uncertainty", None))
+
+
+def _report_members(project, dataset, report):
+    if report is None or report.parameter_members is None:
+        return (dataset,)
+    keys = {item.dataset_id for item in report.member_residuals}
+    return tuple(d for d in project.datasets if d.dataset_id in keys) or (dataset,)
+
+
+def _replay(project, dataset, state, evidence, seed):
+    group = _members(project, dataset, state)
+    members = tuple(d.dataset_id for d in group)
+    roles = tuple(d.automation.role.value if evidence.automatic else "manual" for d in group)
+    layout = getattr(state, "joint_layout_fingerprint", "")
+    shared = getattr(getattr(state, "uncertainty", None), "parameter_members", None)
+    sharing = _identity_sha256((project.sharing_rules, project.constraint_rules, layout, shared))
+    ids = tuple(c.candidate_id for c in state.candidates)
+    # JSON sorts mapping keys; declaration order and candidate order are independent.
+    inputs = tuple((d.dataset_id, d.parameter_settings, d.automation.import_batch_id) for d in group)
+    prefit = None
+    if layout and evidence.automatic and dataset.last_valid_result is not None:
+        result = dataset.last_valid_result
+        best = result.best_candidate
+        prefit = (result.region_weights, best.candidate_id, best.parameters, best.objective) if best else None
+    owner = _identity_sha256(
+        (
+            dataset.dataset_id,
+            inputs,
+            project.master_seed,
+            seed,
+            sharing,
+            roles,
+            ids,
+            evidence.strategy,
+            evidence.batch_fit_mode,
+            evidence.automatic,
+            evidence.executed_stages,
+            dict(evidence.declared_sources),
+            evidence.history_id,
+            dict(evidence.history_initials),
+            getattr(state, "stage", None),
+            state.child_seeds,
+            prefit,
+        )
+    )
+    return FitReplay(seed, members, roles, ids, sharing, owner)
+
+
+def _checkpoint_stages(checkpoint, stages):
+    earlier = tuple(stage for stage in stages if stage in ("local", "multistart"))
+    return (*earlier, *(s.stage for s in checkpoint.stage_summaries if s.stage in SEARCH_STAGES))
+
+
 class ExecutionLog:
-    def __init__(self, project, automatic, progress):
+    def __init__(self, project, automatic, progress, observed=None):
         self.strategy = project.fit_config.effective_strategy(automatic)
         self.batch = _batch_intent(project, automatic)
         self.automatic = automatic
         self.progress = progress
         self.stages = {}
         self.starts = {}
+        self.seeds = {}
+        self.observed = observed
+        self.resumed = {}
+        for dataset in project.datasets:
+            if dataset.checkpoint is not None:
+                self._resume(project, dataset)
+
+    def _resume(self, project, dataset):
+        checkpoint = dataset.checkpoint
+        value = checkpoint.execution
+        if value is None or value.replay is None:
+            raise ValueError("checkpoint execution evidence is missing")
+        if (value.automatic, value.strategy, value.batch_fit_mode) != (self.automatic, self.strategy, self.batch):
+            raise ValueError("checkpoint execution does not match this entry point")
+        if value.replay != _replay(project, dataset, checkpoint, value, value.replay.seed):
+            raise ValueError("checkpoint execution owner, members or initial values changed")
+        self.resumed[dataset.dataset_id] = value
+        self.stages[dataset.dataset_id] = dict.fromkeys(value.executed_stages)
 
     def __call__(self, event):
         if self.progress is not None:
@@ -33,34 +114,51 @@ class ExecutionLog:
                 self.stages.setdefault(owner, {})[event.stage] = None
 
     def record_start(self, prepared):
-        sources = tuple(
-            (s.name, s.initial_source)
-            for s in prepared.updated_dataset.parameter_settings
-            if s.initial_source is not None
-        )
-        self.starts[prepared.dataset_id] = sources, prepared.history_id, prepared.initials
+        key = prepared.dataset_id
+        self.seeds[key] = prepared.problem.config.master_seed
+        if frozen := self.resumed.get(key):
+            self.starts[key] = frozen.declared_sources, frozen.history_id, frozen.history_initials
+        else:
+            self.starts[key] = _sources(prepared.updated_dataset), prepared.history_id, prepared.initials
 
-    def _evidence(self, key):
+    def _evidence(self, project, dataset, state):
+        key = dataset.dataset_id
+        if self.observed and key in self.observed:
+            self.record_start(self.observed[key])
         sources, history_id, initials = self.starts[key]
-        return FitExecution(
+        stages = tuple(self.stages.get(key, ()))
+        if state is dataset.checkpoint:
+            stages = _checkpoint_stages(state, stages)
+        value = FitExecution(
             strategy=self.strategy,
             batch_fit_mode=self.batch,
             automatic=self.automatic,
-            executed_stages=tuple(self.stages.get(key, ())),
+            executed_stages=stages,
             declared_sources=sources,
             history_id=history_id,
             history_initials=initials,
         )
+        return replace(value, replay=_replay(project, dataset, state, value, self.seeds[key]))
+
+    def freeze(self, project):
+        datasets = []
+        for dataset in project.datasets:
+            checkpoint = dataset.checkpoint
+            if checkpoint is not None and dataset.dataset_id in self.starts:
+                value = self._evidence(project, dataset, checkpoint)
+                dataset = replace(dataset, checkpoint=replace(checkpoint, execution=value))
+            datasets.append(dataset)
+        return replace(project, datasets=tuple(datasets))
 
     def attach(self, result):
-        project = result.updated_project
+        project = self.freeze(result.updated_project)
         datasets = {d.dataset_id: d for d in project.datasets}
         rows = []
         for row in result.datasets:
             key = row.dataset_id
             dataset = datasets[key]
             if key in self.starts and dataset.last_valid_result is row.fit_result:
-                fitted = replace(row.fit_result, execution=self._evidence(key))
+                fitted = replace(row.fit_result, execution=self._evidence(project, dataset, row.fit_result))
                 datasets[key] = replace(dataset, last_valid_result=fitted)
                 row = replace(row, fit_result=fitted)
             rows.append(row)

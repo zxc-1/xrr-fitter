@@ -1,0 +1,107 @@
+from dataclasses import replace
+
+import pytest
+from tests.unit.services.test_history_execution import SINGLE_THICKNESS, _project
+from tests.unit.services.test_joint_recipe_execution import _custom
+from tests.unit.services.test_joint_recipe_execution import _project as joint_project
+
+import xrr_fitter.api as api
+from xrr_fitter.io.fit_history import HistoryStore
+from xrr_fitter.io.project_codec import project_from_dict, project_to_dict
+from xrr_fitter.services import fitting
+
+
+@pytest.fixture
+def snapshot(tmp_path, monkeypatch):
+    root = tmp_path / "records"
+    monkeypatch.setenv("XRR_HISTORY_DIR", str(root))
+    api.fit_project(_project(tmp_path / "seed"), strategy="smart", history_read=False)
+    (record,) = HistoryStore(root).read()
+    project = _project(tmp_path / "target", shift=True)
+    checkpoints = []
+    monkeypatch.setattr(fitting, "_assess_refinement", lambda *args, **kwargs: "retryable")
+    api.fit_project(project, strategy="smart", checkpoint_callback=checkpoints.append, history_write=False)
+    task = next(item for item in checkpoints if item.datasets[0].checkpoint is not None)
+    path = tmp_path / "stopped.xrrproj.json"
+    api.save_project(task, path)
+    assert HistoryStore(root).delete(record.record_id, confirmed=True)
+    monkeypatch.setattr(HistoryStore, "read", lambda *args, **kwargs: pytest.fail("resume queried history"))
+    return api.load_project(path), record
+
+
+def test_resume_owns_the_start_even_after_history_is_deleted(snapshot):
+    task, record = snapshot
+    checkpoint = task.datasets[0].checkpoint
+    evidence = checkpoint.execution
+    assert evidence.history_id == record.record_id
+    assert dict(evidence.history_initials) == {SINGLE_THICKNESS: record.parameters[SINGLE_THICKNESS]}
+    assert evidence.replay.candidate_ids == tuple(row.candidate_id for row in checkpoint.candidates)
+    assert evidence.executed_stages[-1] == checkpoint.stage
+    result = api.fit_project(task)
+    fitted = result.datasets[0].fit_result
+    assert fitted.execution.history_id == record.record_id
+    assert fitted.execution.executed_stages[:2] == ("local", "multistart")
+    assert fitted.execution.executed_stages[-1] == "E"
+    assert result.updated_project.datasets[0].checkpoint.execution.history_id == record.record_id
+
+
+@pytest.mark.parametrize("cause", ["missing", "history", "source", "version"])
+def test_resume_refuses_damaged_start_or_wrong_owner(snapshot, cause):
+    task, _ = snapshot
+    value = project_to_dict(task)
+    dataset = value["datasets"][0]
+    checkpoint = dataset["checkpoint"]
+    if cause == "missing":
+        checkpoint.pop("execution", None)
+    elif cause == "history":
+        checkpoint["execution"]["history_initials"][SINGLE_THICKNESS] += 1
+    elif cause == "version":
+        checkpoint["execution"]["version"] = 99
+    else:
+        next(s for s in dataset["parameter_settings"] if s["name"] == SINGLE_THICKNESS)["initial_source"] = "user"
+    with pytest.raises(ValueError, match="checkpoint|execution"):
+        api.fit_project(project_from_dict(value))
+
+
+def test_joint_resume_binds_all_members_in_original_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("XRR_HISTORY_DIR", str(tmp_path / "records"))
+    project = _custom(joint_project(tmp_path / "joint"))
+    checkpoints = []
+    run = api.fit_project(
+        project, strategy="global", batch_fit_mode="custom-joint", checkpoint_callback=checkpoints.append
+    )
+    task = checkpoints[-1]
+    left, right = task.datasets
+    replay = left.checkpoint.execution.replay
+    assert replay.members == (left.dataset_id, right.dataset_id)
+    assert replay.sharing_sha256 == right.checkpoint.execution.replay.sharing_sha256
+    resumed = api.fit_project(task)
+    assert [d.fit_result.best_candidate.objective for d in resumed.datasets] == [
+        d.fit_result.best_candidate.objective for d in run.datasets
+    ]
+    with pytest.raises(ValueError, match="checkpoint"):
+        api.fit_project(replace(task, datasets=(right, left)))
+    with pytest.raises(ValueError, match="checkpoint"):
+        api.fit_project(replace(task, datasets=(left, replace(right, checkpoint=None))))
+
+
+def test_auto_joint_reuses_published_prefits_and_resumes_the_joint_prefix(tmp_path, monkeypatch):
+    monkeypatch.setenv("XRR_HISTORY_DIR", str(tmp_path / "records"))
+    checkpoints = []
+    run = api.fit_project(
+        joint_project(tmp_path / "group"),
+        strategy="global",
+        batch_fit_mode="auto-joint",
+        checkpoint_callback=checkpoints.append,
+    )
+    task = next(
+        p for p in checkpoints if all(d.checkpoint and d.checkpoint.joint_layout_fingerprint for d in p.datasets)
+    )
+    path = tmp_path / "joint.xrrproj.json"
+    api.save_project(task, path)
+    monkeypatch.setattr(fitting, "_run_single_search", lambda *a, **k: pytest.fail("repeated prefit"))
+    monkeypatch.setattr(fitting, "consensus_joint_vector", lambda *a, **k: pytest.fail("reselected joint start"))
+    resumed = api.fit_project(api.load_project(path))
+    assert [d.fit_result.best_candidate.objective for d in resumed.datasets] == [
+        d.fit_result.best_candidate.objective for d in run.datasets
+    ]

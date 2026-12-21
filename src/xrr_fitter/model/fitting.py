@@ -57,7 +57,7 @@ from math import isfinite
 import numpy as np
 
 from xrr_fitter.model.data import PreparedData, ResidualMetadata, validate_noise_model
-from xrr_fitter.model.fit_intent import effective_strategy, validate_fit_intents
+from xrr_fitter.model.fit_intent import FitExecution, effective_strategy, validate_fit_intents
 from xrr_fitter.model.instrument import InstrumentSpec, PhysicsDiagnostic
 from xrr_fitter.model.parameters import (
     ConstraintRule,
@@ -607,8 +607,11 @@ class FitCheckpoint:
     stage_summaries: tuple[FitStageSummary, ...] = ()
     joint_layout_fingerprint: str = ""
     skipped_stages: tuple[str, ...] = ()
+    execution: FitExecution | None = None
 
     def __post_init__(self) -> None:
+        if self.execution is not None and not isinstance(self.execution, FitExecution):
+            raise ValueError("invalid checkpoint execution")
         for field in ("data_sha256", "structure_fingerprint", "config_fingerprint"):
             _sha256(getattr(self, field), field)
         for field in ("instrument_fingerprint", "parameter_settings_fingerprint", "joint_layout_fingerprint"):

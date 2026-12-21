@@ -41,6 +41,8 @@ POST_FREEZE_OMITTED_DEFAULTS: dict[tuple[str, str], object] = {
     ("GridReview", "reuse_reason"): None,
     ("ParameterDefinition", "constrained"): False,
     ("FitCheckpoint", "skipped_stages"): (),
+    ("FitCheckpoint", "execution"): None,
+    ("FitExecution", "replay"): None,
     ("FitSearchResult", "skipped_stages"): (),
     ("FitResult", "skipped_stages"): (),
     ("FitConfig", "skip_profiles"): False,

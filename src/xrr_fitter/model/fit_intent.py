@@ -65,6 +65,39 @@ def _stages(items):
     return stages
 
 
+def _names(items, *, unique=True):
+    values = tuple(items)
+    if not all(isinstance(v, str) and v.strip() for v in values):
+        raise ValueError("invalid execution name")
+    if unique and len(set(values)) != len(values):
+        raise ValueError("duplicate execution name")
+    return values
+
+
+@dataclass(frozen=True, slots=True)
+class FitReplay:
+    """Frozen run membership and identity of an ordered set of candidates."""
+
+    seed: int
+    members: tuple[str, ...]
+    roles: tuple[str, ...]
+    candidate_ids: tuple[str, ...]
+    sharing_sha256: str
+    owner_sha256: str
+
+    def __post_init__(self):
+        if type(self.seed) is not int or self.seed < 0:
+            raise ValueError("invalid execution seed")
+        object.__setattr__(self, "members", _names(self.members))
+        object.__setattr__(self, "roles", _names(self.roles, unique=False))
+        object.__setattr__(self, "candidate_ids", _names(self.candidate_ids))
+        if not self.members or len(self.roles) != len(self.members):
+            raise ValueError("invalid execution members")
+        for digest in (self.sharing_sha256, self.owner_sha256):
+            if not isinstance(digest, str) or not fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("invalid execution digest")
+
+
 @dataclass(frozen=True, slots=True)
 class FitExecution:
     """Run-owned facts, independent of later project settings or history changes."""
@@ -76,8 +109,11 @@ class FitExecution:
     declared_sources: tuple[tuple[str, str], ...]
     history_id: str | None = None
     history_initials: tuple[tuple[str, float], ...] = ()
+    replay: FitReplay | None = None
 
     def __post_init__(self):
+        if self.replay is not None and not isinstance(self.replay, FitReplay):
+            raise ValueError("invalid execution replay")
         if self.strategy not in STRATEGIES or not isinstance(self.automatic, bool):
             raise ValueError("invalid execution strategy or entry point")
         if self.batch_fit_mode not in (*BATCH_FIT_MODES, "legacy-auto", "legacy-joint"):

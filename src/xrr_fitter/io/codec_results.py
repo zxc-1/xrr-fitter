@@ -41,7 +41,7 @@ from xrr_fitter.model.analysis import (
     SldUncertaintyBands,
     UncertaintyReport,
 )
-from xrr_fitter.model.fit_intent import FitExecution
+from xrr_fitter.model.fit_intent import FitExecution, FitReplay
 from xrr_fitter.model.fitting import FitCheckpoint
 
 
@@ -360,14 +360,37 @@ def execution_to_dict(value: FitExecution) -> dict[str, object]:
     }
     if value.history_id is not None:
         payload.update(history_id=value.history_id, history_initials=dict(value.history_initials))
+    if replay := value.replay:
+        payload.update(
+            version=2,
+            replay={
+                "seed": replay.seed,
+                "members": list(replay.members),
+                "roles": list(replay.roles),
+                "candidate_ids": list(replay.candidate_ids),
+                "sharing_sha256": replay.sharing_sha256,
+                "owner_sha256": replay.owner_sha256,
+            },
+        )
     return payload
+
+
+def _replay_from_dict(item):
+    version = item["version"]
+    if type(version) is not int or version not in (1, 2) or ("replay" in item) != (version == 2):
+        raise ProjectSchemaError("unsupported fit execution version")
+    if version == 1:
+        return None
+    required = {"seed", "members", "roles", "candidate_ids", "sharing_sha256", "owner_sha256"}
+    values = dict(_mapping(item["replay"], required, "execution replay"))
+    for name in ("members", "roles", "candidate_ids"):
+        values[name] = tuple(_sequence(values[name], f"execution {name}"))
+    return FitReplay(**values)
 
 
 def _execution_from_dict(raw) -> FitExecution:
     required = {"version", "strategy", "batch_fit_mode", "automatic", "executed_stages", "declared_sources"}
-    item = _mapping(raw, required, "fit execution", {"history_id", "history_initials"})
-    if type(item["version"]) is not int or item["version"] != 1:
-        raise ProjectSchemaError("unsupported fit execution version")
+    item = _mapping(raw, required, "fit execution", {"history_id", "history_initials", "replay"})
     sources, initials = item["declared_sources"], item.get("history_initials", {})
     if not isinstance(sources, dict) or not isinstance(initials, dict):
         raise ProjectSchemaError("execution parameter mappings must be JSON objects")
@@ -381,6 +404,7 @@ def _execution_from_dict(raw) -> FitExecution:
         tuple(sources.items()),
         item.get("history_id"),
         tuple(initials.items()),
+        _replay_from_dict(item),
     )
 
 
@@ -474,6 +498,7 @@ def _checkpoint_to_dict(value: FitCheckpoint | None) -> dict[str, object] | None
             value.candidates,
         ),
         "joint_layout_fingerprint": value.joint_layout_fingerprint,
+        **({"execution": execution_to_dict(value.execution)} if value.execution is not None else {}),
         **({"skipped_stages": list(value.skipped_stages)} if value.skipped_stages else {}),
     }
 
@@ -497,7 +522,7 @@ def _checkpoint_from_dict(value: object) -> FitCheckpoint | None:
         value,
         required,
         "fit checkpoint",
-        {"joint_layout_fingerprint", "skipped_stages"},
+        {"joint_layout_fingerprint", "skipped_stages", "execution"},
     )
     candidates = tuple(_candidate_from_dict(item) for item in _sequence(payload["candidates"], "checkpoint candidates"))
     return FitCheckpoint(
@@ -512,5 +537,6 @@ def _checkpoint_from_dict(value: object) -> FitCheckpoint | None:
         runtime_warnings=tuple(_sequence(payload["runtime_warnings"], "runtime warnings")),
         stage_summaries=_stages_from_list(payload["stage_summaries"], candidates),
         joint_layout_fingerprint=payload.get("joint_layout_fingerprint", ""),
+        execution=_execution_from_dict(payload["execution"]) if "execution" in payload else None,
         skipped_stages=tuple(_sequence(payload.get("skipped_stages", []), "skipped stages")),
     )

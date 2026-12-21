@@ -56,6 +56,13 @@ def _has_global_final_stage(searches) -> bool:
     return all(search.stage_summaries and search.stage_summaries[-1].stage == "E" for search in searches)
 
 
+def _joint_prefix(prepared):
+    states = tuple(item.updated_dataset.checkpoint for item in prepared)
+    if not any(cp and cp.joint_layout_fingerprint and cp.execution for cp in states):
+        return None
+    return _joint_checkpoints(prepared)
+
+
 def _qualified_joint_refinement(
     prepared: tuple[PreparedDatasetFit, ...],
     prefits: tuple[AutomaticPreparedResult, ...],
@@ -106,15 +113,17 @@ def _qualified_joint_refinement(
         run_joint_fit=run_joint_fit,
         **analysis_options,
     )
+    prefix = _joint_prefix(prepared)
     problem, searches, joint_results, local_results, decisions = refine(
-        initial_rules, _best_candidates_by_dataset(joint_prepared, prefit_results)
+        initial_rules, _best_candidates_by_dataset(joint_prepared, prefit_results), resume=prefix
     )
     if len(joint_results) != len(joint_prepared):
         raise ValueError("automatic joint result batch size mismatch")
     material_rules = _material_only_rules(initial_rules)
     if _joint_search_terminated(joint_results) or _joint_winner_unavailable(joint_results):
         return joint_prepared, joint_results, decisions, material_rules
-    if _joint_result_conflicts(
+    already_retried = prefix is not None and problem.sharing_rules != initial_rules
+    if not already_retried and _joint_result_conflicts(
         joint_prepared,
         prefits,
         joint_results,

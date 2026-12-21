@@ -306,6 +306,7 @@ def _run_automatic_joint_refinement(
     rules: tuple[SharingRule, ...],
     candidates_by_dataset: dict[str, object],
     *,
+    resume=None,
     progress: ProgressCallback | None,
     cancelled: CancellationProbe | None,
     checkpoint: Callable[[tuple[FitCheckpoint, ...]], None] | None,
@@ -327,9 +328,14 @@ def _run_automatic_joint_refinement(
         tuple(item.problem for item in prepared),
         rules,
     )
-    initial = consensus_joint_vector(problem, candidates_by_dataset)
+    if resume is not None:
+        if problem.layout_fingerprint != resume[0].joint_layout_fingerprint:
+            problem = compile_joint_problem(problem.dataset_ids, problem.problems, _material_only_rules(rules))
+        request = joint_fit_request(problem, resume_checkpoints=resume)
+    else:
+        request = joint_fit_request(problem, initial_unit_vector=consensus_joint_vector(problem, candidates_by_dataset))
     searches = run_joint_fit(
-        joint_fit_request(problem, initial_unit_vector=initial),
+        request,
         cancelled=cancelled,
         progress=progress,
         checkpoint=checkpoint,
