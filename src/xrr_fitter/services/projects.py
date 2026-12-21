@@ -32,6 +32,7 @@ from xrr_fitter.model.project import (
 )
 from xrr_fitter.services.datasets import _cleared, _dependent_fit_ids
 from xrr_fitter.services.fitting import validate_project_bootstrap_ownership
+from xrr_fitter.services.refinement_restart import rebind_original_restart
 
 SOURCE_RESTORE_ATTEMPTS = 2
 
@@ -60,7 +61,7 @@ def set_fit_config(project: XrrProject, config: FitConfig) -> XrrProject:
 
 def load_project(path: str | Path) -> XrrProject:
     """Load, source-validate, and invalidate one persisted workspace."""
-    project = _prepare_source_snapshots(_load_project(path))
+    project = _prepare_source_snapshots(rebind_original_restart(_load_project(path)))
     validate_project_bootstrap_ownership(project)
     return project
 

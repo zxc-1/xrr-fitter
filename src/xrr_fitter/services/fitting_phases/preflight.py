@@ -196,6 +196,8 @@ def _start_summary(restart, prepared):
         return "起点为声明初值；预检不查询历史。"
     checkpoints = [p.dataset_id for p in prepared if p.updated_dataset.checkpoint is not None]
     if checkpoints:
+        if len(checkpoints) == len(prepared):
+            return f"{'、'.join(checkpoints)} 从检查点继续，不重新查询历史。"
         return f"{'、'.join(checkpoints)} 从检查点继续；其余测点从冻结起点重算，不重新查询历史。"
     return "从冻结起点重算，不重新查询历史。"
 

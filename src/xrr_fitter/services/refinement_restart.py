@@ -18,10 +18,12 @@ def _restart_input(dataset):
     return values
 
 
-def _owner(project, restart):
+def _owner(project, restart, *, whole_project=False):
     batch = restart.import_batch_id
     inputs = tuple(
-        _restart_input(d) for d in project.datasets if batch is None or d.automation.import_batch_id == batch
+        _restart_input(d)
+        for d in project.datasets
+        if whole_project or batch is None or d.automation.import_batch_id == batch
     )
     return _identity_sha256(
         (
@@ -36,6 +38,17 @@ def _owner(project, restart):
             _dataclass_payload(restart, frozenset({"owner_sha256"})),
         )
     )
+
+
+def rebind_original_restart(project):
+    """Migrate the original all-input v1 seal only after verifying its entire snapshot."""
+    restart = project.refinement_restart
+    if restart is None or restart.import_batch_id is None or any(d.checkpoint for d in project.datasets):
+        return project
+    scoped = _owner(project, restart)
+    if restart.owner_sha256 == scoped or restart.owner_sha256 != _owner(project, restart, whole_project=True):
+        return project
+    return replace(project, refinement_restart=replace(restart, owner_sha256=scoped))
 
 
 def validate_restart(project, automatic, import_batch_id, multistart_once=None):
@@ -103,7 +116,8 @@ def stopped_project(project, log, joint, import_batch_id, once):
         return project
     # Joint history can replace member evidence. Preserve the actual prefit separately.
     rows = {**joint.prepared, **joint.original}
-    if not any(d.dataset_id in rows and d.checkpoint is None for d in project.datasets):
+    # A checkpoint identifies a solver prefix, not the selected automatic batch.
+    if not rows or (import_batch_id is None and all(d.checkpoint for d in project.datasets if d.dataset_id in rows)):
         return project
     starts = tuple(freeze_start(rows[d.dataset_id]) for d in project.datasets if d.dataset_id in rows)
     groups = _pending_groups(project, joint, log.automatic)
