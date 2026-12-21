@@ -27,7 +27,7 @@ from xrr_fitter.gui.fitting.metrics import LiveMetricsView
 from xrr_fitter.gui.fitting.outcome import fit_result_feedback
 from xrr_fitter.gui.fitting.preflight_diff import FitRequest, PreflightGuard
 from xrr_fitter.gui.fitting.progress import ProgressView
-from xrr_fitter.gui.fitting.restart_labels import restart_start_labels
+from xrr_fitter.gui.fitting.restart_labels import cancellation_hint, restart_modes, restart_start_labels
 from xrr_fitter.gui.fitting.studio_timeline import DIRECT_STAGES, StudioStageTimeline
 from xrr_fitter.gui.noise import NOISE_MODE_LABELS, NOISE_MODE_REQUIREMENTS
 from xrr_fitter.gui.project import dialogs
@@ -536,9 +536,11 @@ class FitPanel(QWidget):
         """
         return any(dataset.checkpoint is not None for dataset in self.document.project.datasets)
 
-    def has_frozen_restart(self) -> bool:
-        """Report whether the project carries an explicit frozen restart origin."""
-        return getattr(self.document.project, "refinement_restart", None) is not None
+    def _restart_modes(self) -> tuple[bool, bool]:
+        project = self.document.project
+        if project.refinement_restart is None:
+            return self.has_resumable_checkpoint(), False
+        return restart_modes(FitRequest(project, project.refinement_restart.automatic))
 
     def _publish_checkpoint(self, project: api.XrrProject) -> None:
         # 一次运行在撤销栈里只占一格：第一次写回开一格，之后的检查点与最终结果都并进这一格。
@@ -565,18 +567,13 @@ class FitPanel(QWidget):
         # A bare "已取消" leaves the user unsure whether the interrupted work
         # survived; naming the checkpoint state tells them if a resume is
         # possible instead of making them guess.
-        if self._checkpoint_saved:
-            hint = "，已保存检查点，可从中恢复"
-            if self.has_frozen_restart():
-                hint += "；未完成的局部精修将从冻结起点重算。"
-        elif self.has_frozen_restart():
-            hint = "，已保存冻结起点；下次运行将从冻结起点重算，不会继续局部迭代。"
-        elif self._direct_refinement:
-            hint = "，本次未产生检查点。不能从迭代中途恢复，需从本次起点重新计算。"
-            if self.intent_controls.history_read.isChecked():
-                hint += "若使用历史初值，请在重算前核对起点。"
-        else:
-            hint = "，本次未产生检查点"
+        checkpoint, frozen = self._restart_modes()
+        hint = cancellation_hint(
+            checkpoint=self._checkpoint_saved and checkpoint,
+            frozen=frozen,
+            direct=self._direct_refinement,
+            history=self.intent_controls.history_read.isChecked(),
+        )
         self._show_status(f"已取消：{messages.cancellation_text(reason)}{hint}", kind="warn")
 
     def _show_failure(self, error: api.OperationError) -> None:
@@ -699,11 +696,13 @@ class FitPanel(QWidget):
 
     def _refresh_start_label(self) -> None:
         """Show whether the next run resumes a checkpoint or restarts from a frozen origin."""
-        restart = getattr(self.document.project, "refinement_restart", None)
+        restart = self.document.project.refinement_restart
+        checkpoint, frozen = self._restart_modes()
         labels = restart_start_labels(
-            self.has_resumable_checkpoint(),
+            checkpoint,
             None if restart is None else restart.automatic,
             None if restart is None else restart.import_batch_id,
+            has_frozen_start=frozen,
         )
         self.start_button.setText(labels.manual_text)
         self.start_button.setToolTip(labels.manual_tooltip)

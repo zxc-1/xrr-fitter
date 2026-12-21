@@ -19,7 +19,7 @@ def _with_frozen_restart(project, *, automatic, multistart_once, import_batch_id
         automatic=automatic,
         import_batch_id=import_batch_id,
         multistart_once=multistart_once,
-        starts=(FrozenStart(project.datasets[0].dataset_id, project.master_seed, ()),),
+        starts=tuple(FrozenStart(row.dataset_id, project.master_seed, ()) for row in project.datasets),
         joint_starts=(),
         completed=(),
         owner_sha256="a" * 64,
@@ -77,7 +77,9 @@ def _with_frozen_restart(project, *, automatic, multistart_once, import_batch_id
     ],
 )
 def test_restart_start_labels_keep_checkpoint_and_restart_scope(checkpoint, automatic_restart, batch_id, expected):
-    labels = restart_start_labels(checkpoint, automatic_restart, batch_id)
+    labels = restart_start_labels(
+        checkpoint, automatic_restart, batch_id, has_frozen_start=automatic_restart is not None
+    )
 
     assert tuple(labels) == expected
 
@@ -242,10 +244,22 @@ def test_reopened_automatic_restart_keeps_batch_and_shows_recalculation(qtbot, t
         panel.deleteLater()
 
 
+def _mixed_restart(tmp_path, *, automatic):
+    project = _project(tmp_path, count=2)
+    first, second = project.datasets
+    batch = "saved-batch" if automatic else None
+    if automatic:
+        state = api.DatasetAutomation(
+            import_batch_id=batch, role=api.AutomaticRole.UNROUTED, status=api.AutomaticStatus.PENDING
+        )
+        first, second = replace(first, automation=state), replace(second, automation=state)
+    project = replace(project, datasets=(first, second))
+    project = replace(project, datasets=(with_checkpoint(project).datasets[0], second))
+    return _with_frozen_restart(project, automatic=automatic, multistart_once=False, import_batch_id=batch)
+
+
 def test_checkpoint_label_keeps_priority_over_frozen_restart(qtbot, tmp_path):
-    project = _with_frozen_restart(
-        with_checkpoint(_project(tmp_path)), automatic=True, multistart_once=False, import_batch_id="saved-batch"
-    )
+    project = _mixed_restart(tmp_path, automatic=True)
     panel = FitPanel(ProjectDocument(project))
     qtbot.addWidget(panel)
 
@@ -258,7 +272,7 @@ def test_checkpoint_label_keeps_priority_over_frozen_restart(qtbot, tmp_path):
 
 
 def test_mixed_checkpoint_explains_resume_and_local_recalculation(qtbot, tmp_path):
-    project = _with_frozen_restart(with_checkpoint(_project(tmp_path)), automatic=False, multistart_once=False)
+    project = _mixed_restart(tmp_path, automatic=False)
     panel = FitPanel(ProjectDocument(project))
     qtbot.addWidget(panel)
     panel._refresh_start_label()
@@ -267,6 +281,44 @@ def test_mixed_checkpoint_explains_resume_and_local_recalculation(qtbot, tmp_pat
     panel._checkpoint_saved = True
     panel._show_cancelled("requested")
     assert "检查点" in panel.status_text() and "从冻结起点重算" in panel.status_text()
+
+
+def test_only_checkpoint_left_in_frozen_batch_does_not_announce_local_recalculation(qtbot, tmp_path):
+    from tests.unit.services.test_automatic_restart_scope import _cancel_at, _mixed_automatic
+
+    project = _mixed_automatic(tmp_path)
+    batch = project.datasets[0].automation.import_batch_id
+    stopped = _cancel_at(project, batch, None, "C", tmp_path / "first.xrrproj.json")
+    reopened = _cancel_at(stopped, None, None, "D", tmp_path / "second.xrrproj.json")
+    panel = FitPanel(ProjectDocument(reopened))
+    qtbot.addWidget(panel)
+    panel._refresh_start_label()
+    tooltip = panel.automatic_button.toolTip()
+    assert batch in tooltip and "检查点" in tooltip
+    assert "从冻结起点重算" not in tooltip
+    panel._checkpoint_saved = True
+    panel._show_cancelled("requested")
+    assert "检查点" in panel.status_text()
+    assert "从冻结起点重算" not in panel.status_text()
+
+
+def test_other_batch_checkpoint_cannot_change_frozen_button_or_cancel_status(qtbot, tmp_path):
+    project = _mixed_restart(tmp_path, automatic=True)
+    other, local = project.datasets
+    other = replace(other, automation=replace(other.automation, import_batch_id="other"))
+    project = replace(
+        project,
+        datasets=(other, local),
+        refinement_restart=replace(project.refinement_restart, starts=project.refinement_restart.starts[1:]),
+    )
+    panel = FitPanel(ProjectDocument(project))
+    qtbot.addWidget(panel)
+    panel._refresh_start_label()
+    assert panel.automatic_button.text() == "从冻结起点重算"
+    panel._checkpoint_saved = True
+    panel._show_cancelled("requested")
+    assert "从冻结起点重算" in panel.status_text()
+    assert "已保存检查点" not in panel.status_text()
 
 
 def _running_panel(qtbot, tmp_path, monkeypatch):
