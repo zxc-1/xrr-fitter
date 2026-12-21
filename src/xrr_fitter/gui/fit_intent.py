@@ -20,6 +20,27 @@ class GuiFitIntent:
     batch_fit_mode: str
 
 
+def checkpoint_routes(project) -> set[bool]:
+    return {
+        row.checkpoint.execution.automatic
+        for row in project.datasets
+        if row.checkpoint is not None and row.checkpoint.execution is not None
+    }
+
+
+def intent_impact(project) -> list[str]:
+    details = []
+    for dataset in project.datasets:
+        if dataset.checkpoint is None and dataset.last_valid_result is None:
+            continue
+        group = dataset.automation.fit_group_id or project.batch_mode
+        state = "结果" if dataset.last_valid_result is not None else ""
+        if dataset.checkpoint is not None:
+            state += f" 检查点 {dataset.checkpoint.stage}"
+        details.append(f"{dataset.dataset_id} ({group}): {state}")
+    return details
+
+
 def visible_batch_mode(config: object, *, automatic: bool, batch_mode: str) -> str:
     """Project the legacy route without turning its display into a saved override."""
     explicit = getattr(config, "batch_fit_mode", None)

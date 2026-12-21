@@ -18,8 +18,15 @@ from PySide6.QtWidgets import (
 )
 
 import xrr_fitter.api as api
-from xrr_fitter.gui.fit_intent import BATCH_FIT_MODE_SPECS, STRATEGY_SPECS, effective_gui_intent
+from xrr_fitter.gui.fit_intent import (
+    BATCH_FIT_MODE_SPECS,
+    STRATEGY_SPECS,
+    checkpoint_routes,
+    effective_gui_intent,
+    intent_impact,
+)
 from xrr_fitter.gui.fitting.history import FitHistoryDialog
+from xrr_fitter.gui.fitting.preflight_summary import install_preflight_summary
 from xrr_fitter.gui.project import dialogs
 from xrr_fitter.gui.studio_icons import studio_icon
 from xrr_fitter.gui.wrapping import wrapping_row
@@ -84,6 +91,8 @@ class IntentControls:
             row.addWidget(control)
             control.toggled.connect(self._history_changed)
         row.addWidget(self.history_button)
+        self.preflight_button = install_preflight_summary(self.panel, host)
+        row.addWidget(self.preflight_button)
         self.row.addWidget(host)
         self.panel.document.document_replaced.connect(self._reset_history)
         self.panel.controller.running_changed.connect(self._sync_history_enabled)
@@ -205,21 +214,8 @@ class IntentControls:
             self.start_current_route()
         return True
 
-    @staticmethod
-    def _intent_impact(current):
-        details = []
-        for dataset in current.datasets:
-            if dataset.checkpoint is None and dataset.last_valid_result is None:
-                continue
-            group = dataset.automation.fit_group_id or current.batch_mode
-            state = "结果" if dataset.last_valid_result is not None else ""
-            if dataset.checkpoint is not None:
-                state += f" 检查点 {dataset.checkpoint.stage}"
-            details.append(f"{dataset.dataset_id} ({group}): {state}")
-        return details
-
     def confirm_change(self, change: str, current: api.XrrProject, config: api.FitConfig) -> bool:
-        details = self._intent_impact(current)
+        details = intent_impact(current)
         if not details:
             return True
         impact = "\n".join(details)
@@ -228,8 +224,20 @@ class IntentControls:
         choice = self.ask_checkpoint(f"按新设置重跑将清除下列结果和检查点：\n{impact}")
         if choice == "resume":
             self.sync()
-            self.start_current_route()
+            self._resume_original_route(current)
         return choice == "rerun"
+
+    def _resume_original_route(self, project):
+        routes = checkpoint_routes(project)
+        if len(routes) > 1:
+            self.panel._show_status("检查点来自不同的拟合入口，无法一起继续。", kind="warn")
+            return
+        if not routes:
+            self.start_current_route()
+        elif True in routes:
+            self.panel.start_automatic_fit()
+        else:
+            self.panel.start_fit()
 
     def start_current_route(self):
         if self.panel._route == "automatic":

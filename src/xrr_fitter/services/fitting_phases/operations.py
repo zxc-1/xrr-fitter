@@ -12,12 +12,11 @@ from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus
 from xrr_fitter.model.fitting import FitProgress
 from xrr_fitter.model.operations import FitReadiness, ProjectFitResult
 from xrr_fitter.model.project import XrrProject
-from xrr_fitter.services.batch_routing import automatic_group_id, automatic_physical_signature
 from xrr_fitter.services.datasets import mcmc_candidate_seed, service_seed_branches
 
 from .base import _has_cross_dataset_constraints
 from .common import CancellationProbe, CheckpointCallback, ProgressCallback
-from .sharing import automatic_split_reason
+from .preflight import empty_automatic_message, preflight_message
 
 
 def _source_failure(validation) -> str | None:
@@ -46,7 +45,7 @@ def _compile_preflight_fit(
     initial_joint_vector: Callable,
     evaluate_joint_vector: Callable,
     custom_joint_start: Callable | None = None,
-) -> None:
+) -> str:
     seeds = _preflight_seeds(project)
     prepared = tuple(
         prepare_dataset_fit(project, dataset.dataset_id, seeds[dataset.dataset_id]) for dataset in project.datasets
@@ -58,6 +57,8 @@ def _compile_preflight_fit(
         )
         if project.batch_mode == "independent":
             _require_valid_initial(evaluate_declared_initial(item.problem))
+    joint = None
+    evaluation = None
     if project.batch_mode == "joint":
         joint = compile_joint_problem(
             tuple(item.dataset_id for item in prepared),
@@ -68,7 +69,9 @@ def _compile_preflight_fit(
         initial = None if custom_joint_start is None else custom_joint_start(prepared, joint, project)
         if initial is None:
             initial = initial_joint_vector(joint)
-        _require_valid_initial(evaluate_joint_vector(joint, initial))
+        evaluation = evaluate_joint_vector(joint, initial)
+        _require_valid_initial(evaluation)
+    return preflight_message(project, prepared, joint=joint, evaluation=evaluation)
 
 
 def _require_valid_initial(evaluation: object) -> None:
@@ -103,7 +106,7 @@ def preflight_fit(
         failure = _source_failure(validation)
         if failure is not None:
             return FitReadiness(False, failure)
-        _compile_preflight_fit(
+        message = _compile_preflight_fit(
             project,
             prepare_dataset_fit=prepare_dataset_fit,
             compile_joint_problem=compile_joint_problem,
@@ -115,7 +118,7 @@ def preflight_fit(
         )
     except (OSError, ValueError, TypeError, KeyError, EvaluationConstraintError) as error:
         return FitReadiness(False, str(error) or type(error).__name__)
-    return FitReadiness(True, "ready")
+    return FitReadiness(True, message)
 
 
 AUTOMATIC_RUNNABLE = frozenset({AutomaticStatus.PENDING, AutomaticStatus.REFINING, AutomaticStatus.REVIEW})
@@ -134,23 +137,6 @@ def _automatic_dataset_ids(
     )
 
 
-def _automatic_plan(project, prepared):
-    if project.fit_config.batch_fit_mode != "auto-joint":
-        return "ready"
-    groups = {}
-    for item in prepared:
-        dataset = item.updated_dataset
-        signature = automatic_physical_signature(dataset, project.measurement_preset)
-        key = automatic_group_id(dataset.automation.import_batch_id, signature)
-        groups.setdefault(key, []).append(item)
-    messages = []
-    for key, members in groups.items():
-        reason = automatic_split_reason(members, key)
-        names = ", ".join(member.dataset_id for member in members)
-        messages.append(f"{names}: {reason or '自动联合'}")
-    return "; ".join(messages)
-
-
 def preflight_automatic_fit(
     project: XrrProject,
     import_batch_id: str | None = None,
@@ -158,6 +144,7 @@ def preflight_automatic_fit(
     prepare_dataset_fit: Callable,
     validate_parameter_priors: Callable,
     evaluate_declared_initial: Callable,
+    preview: bool = True,
 ) -> FitReadiness:
     """Validate only runnable automatic datasets without mutating state."""
     if project.measurement_preset is None:
@@ -169,7 +156,7 @@ def preflight_automatic_fit(
         )
     dataset_ids = _automatic_dataset_ids(project, import_batch_id)
     if not dataset_ids:
-        return FitReadiness(False, "no runnable automatic datasets")
+        return FitReadiness(False, empty_automatic_message(project, import_batch_id))
     try:
         records = {record.dataset_id: record for record in inspect_sources(project).datasets}
         seeds, _joint_seed, _mcmc_seed = service_seed_branches(project)
@@ -185,7 +172,7 @@ def preflight_automatic_fit(
             )
             _require_valid_initial(evaluate_declared_initial(prepared.problem))
             items.append(prepared)
-        message = _automatic_plan(project, items)
+        message = preflight_message(project, items, automatic=True, import_batch_id=import_batch_id, preview=preview)
     except (OSError, ValueError, TypeError, KeyError, EvaluationConstraintError) as error:
         return FitReadiness(False, str(error) or type(error).__name__)
     return FitReadiness(True, message)
@@ -208,6 +195,7 @@ def fit_automatically(
     readiness = preflight_automatic_fit(
         project,
         import_batch_id,
+        preview=False,
         prepare_dataset_fit=prepare_dataset_fit,
         validate_parameter_priors=validate_parameter_priors,
         evaluate_declared_initial=evaluate_declared_initial,
@@ -454,6 +442,7 @@ def automatic_worker_handler(
     readiness = preflight_automatic_fit(
         project,
         import_batch_id,
+        preview=False,
         prepare_dataset_fit=prepare_dataset_fit,
         validate_parameter_priors=validate_parameter_priors,
         evaluate_declared_initial=evaluate_declared_initial,
