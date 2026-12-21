@@ -63,6 +63,7 @@ from xrr_fitter.model.parameters import (
 )
 from xrr_fitter.model.project_joint_ranking import validate_joint_rank
 from xrr_fitter.model.project_parameter_graph import validate_project_parameter_graph
+from xrr_fitter.model.refinement_restart import RefinementRestart
 from xrr_fitter.model.structure import StructureSpec
 
 SCHEMA_VERSION = 5
@@ -263,6 +264,7 @@ class XrrProject:
     ui_state: ProjectUiState = ProjectUiState()
     measurement_preset: MeasurementPreset | None = None
     base_directory: str | None = field(default=None, compare=False, repr=False)
+    refinement_restart: RefinementRestart | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "datasets", tuple(self.datasets))
@@ -556,6 +558,7 @@ def validate_project(project: XrrProject) -> None:
     # Validation proceeds from namespace identity to cross-dataset fit graphs,
     # then to UI selections that point into those already validated graphs.
     _validate_project_header(project)
+    _optional_attachment(project.refinement_restart, RefinementRestart, "refinement_restart")
     dataset_ids = set(_project_dataset_ids(project))
     validate_project_parameter_graph(
         project.datasets,

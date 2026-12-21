@@ -18,7 +18,7 @@ from xrr_fitter.gui.dialog_template import StyledDialog, widget_available_geomet
 from xrr_fitter.gui.fit_intent import api_intent_kwargs
 from xrr_fitter.gui.parameters.constraint_text import expression_text, reference_label
 
-_RUNNABLE = {api.AutomaticStatus.PENDING, api.AutomaticStatus.REFINING, api.AutomaticStatus.REVIEW}
+RUNNABLE = {api.AutomaticStatus.PENDING, api.AutomaticStatus.REFINING, api.AutomaticStatus.REVIEW}
 
 
 @dataclass(frozen=True, eq=False)
@@ -36,7 +36,7 @@ class FitRequest:
             row.dataset_id
             for row in self.project.datasets
             if row.automation.role is not api.AutomaticRole.MANUAL
-            and row.automation.status in _RUNNABLE
+            and row.automation.status in RUNNABLE
             and (self.batch_id is None or row.automation.import_batch_id == self.batch_id)
         )
 
@@ -53,7 +53,10 @@ class FitRequest:
         kwargs = self._intent()
         # As in the summary, request legacy details without persisting an
         # override or changing the settings frozen into a checkpoint.
-        if detailed and not any(row.checkpoint is not None for row in self.project.datasets):
+        frozen = self.project.refinement_restart is not None or any(
+            row.checkpoint is not None for row in self.project.datasets
+        )
+        if detailed and not frozen:
             kwargs.setdefault("strategy", self.project.fit_config.effective_strategy(self.automatic))
         if self.automatic:
             return api.preflight_automatic_fit(self.project, self.batch_id, **kwargs)

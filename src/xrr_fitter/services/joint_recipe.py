@@ -12,6 +12,7 @@ from xrr_fitter.services.recipe_snapshot import (
     _measurement_id,
     _record_signature,
 )
+from xrr_fitter.services.refinement_restart import capture_joint, restore_joint
 
 
 class JointRecipe:
@@ -90,17 +91,30 @@ class JointRecipe:
 class JointHistory:
     """One snapshot for the transaction, replacing a retried group's earlier graph."""
 
-    def __init__(self, prepared, records, warnings):
+    def __init__(self, prepared, records, warnings, restart=None, *, archive_enabled=False):
         self.prepared = prepared
         self.records = records
         self.warnings = warnings
         self.graphs = {}
+        self.archive_enabled = archive_enabled
         self.original = {}
+        self.captured = []
+        self.frozen = list(restart.joint_starts) if restart is not None else []
 
     def prepare(self, request, *, prefits, **callbacks):
         problem = request.problem
         for key in problem.dataset_ids:
             self.original.setdefault(key, self.prepared[key])
+        if self.frozen:
+            request = restore_joint(request, self.frozen.pop(0), self.prepared)
+        elif self.records is not None or self.archive_enabled:
+            request = self._select(request, prefits, callbacks)
+        if request.initial_unit_vector is not None:
+            self.captured.append(capture_joint(request, self.prepared))
+        return request
+
+    def _select(self, request, prefits, callbacks):
+        problem = request.problem
         graph = JointRecipe(problem, self.original, **callbacks)
         self.graphs[problem.dataset_ids] = graph
         if self.records is None or request.initial_unit_vector is None:

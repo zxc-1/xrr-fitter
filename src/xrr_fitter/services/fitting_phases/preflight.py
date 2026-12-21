@@ -51,7 +51,7 @@ def _scope_lines(project, prepared, batch_id):
     )
 
 
-def _strategy_lines(config: FitConfig, automatic: bool):
+def _strategy_lines(config: FitConfig, automatic: bool, restart=None):
     strategy = config.effective_strategy(automatic)
     starts = config.final_seed_count
     descriptions = {
@@ -59,9 +59,12 @@ def _strategy_lines(config: FitConfig, automatic: bool):
         "smart": f"智能分级（smart）：局部精修，复验最多 {starts - 1} 个额外起点，按需扩搜 A 至 E",
         "global": "深度全局（global）：直接搜索 A 至 E",
     }
+    if restart is not None and restart.multistart_once:
+        descriptions["local"] = f"手动精修（local）：多起点复验，最多 {min(3, starts - 1)} 个额外起点，不扩搜"
     budget = config.budget
     yield "搜索策略：" + descriptions[strategy]
     yield "求值预算（配置上限，非实耗）"
+    yield "搜索按求值预算运行，不按耗时截断；正式分析另计。"
     if strategy != "local":
         yield f"DE 迭代上限：短程 {budget.short_de_maxiter}，完整 {budget.full_de_maxiter}；E 阶段 {starts} 个起点"
     yield f"计数重算按需使用剩余预算，每候选最多 {budget.local_min_nfev} 次"
@@ -199,9 +202,9 @@ def preflight_message(
     groups = tuple(_group_summaries(project, prepared, automatic, joint))
     lines = [
         *_scope_lines(project, prepared, import_batch_id),
-        *_strategy_lines(config, automatic),
+        *_strategy_lines(config, automatic, project.refinement_restart),
         f"预计分组：{len(groups)} 组",
-        "起点为声明初值；预检不查询历史。",
+        "从冻结起点重算，不重新查询历史。" if project.refinement_restart else "起点为声明初值；预检不查询历史。",
     ]
     if joint is not None and joint.sharing_rules:
         lines.append(_shared_start_line(joint, evaluation))

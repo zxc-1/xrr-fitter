@@ -13,6 +13,7 @@ from xrr_fitter.model.fitting import FitProgress
 from xrr_fitter.model.operations import FitReadiness, ProjectFitResult
 from xrr_fitter.model.project import XrrProject
 from xrr_fitter.services.datasets import mcmc_candidate_seed, service_seed_branches
+from xrr_fitter.services.refinement_restart import validate_restart
 
 from .base import _has_cross_dataset_constraints
 from .common import CancellationProbe, CheckpointCallback, ProgressCallback
@@ -46,6 +47,7 @@ def _compile_preflight_fit(
     evaluate_joint_vector: Callable,
     custom_joint_start: Callable | None = None,
 ) -> str:
+    validate_restart(project, False, None)
     seeds = _preflight_seeds(project)
     prepared = tuple(
         prepare_dataset_fit(project, dataset.dataset_id, seeds[dataset.dataset_id]) for dataset in project.datasets
@@ -124,6 +126,13 @@ def preflight_fit(
 AUTOMATIC_RUNNABLE = frozenset({AutomaticStatus.PENDING, AutomaticStatus.REFINING, AutomaticStatus.REVIEW})
 
 
+def _restart_batch(project, requested):
+    restart = project.refinement_restart
+    if requested is None and restart is not None and restart.automatic:
+        return restart.import_batch_id
+    return requested
+
+
 def _automatic_dataset_ids(
     project: XrrProject,
     import_batch_id: str | None,
@@ -154,10 +163,12 @@ def preflight_automatic_fit(
             False,
             "automatic fit does not support cross-dataset constraints",
         )
+    import_batch_id = _restart_batch(project, import_batch_id)
     dataset_ids = _automatic_dataset_ids(project, import_batch_id)
     if not dataset_ids:
         return FitReadiness(False, empty_automatic_message(project, import_batch_id))
     try:
+        validate_restart(project, True, import_batch_id)
         records = {record.dataset_id: record for record in inspect_sources(project).datasets}
         seeds, _joint_seed, _mcmc_seed = service_seed_branches(project)
         items = []
@@ -192,6 +203,7 @@ def fit_automatically(
     fit_automatic_joint_group: Callable,
 ) -> ProjectFitResult:
     """Run the persisted automatic route through the batch transaction."""
+    import_batch_id = _restart_batch(project, import_batch_id)
     readiness = preflight_automatic_fit(
         project,
         import_batch_id,
@@ -439,6 +451,7 @@ def automatic_worker_handler(
 ) -> ProjectFitResult:
     if _has_cross_dataset_constraints(project):
         raise ValueError("automatic fit does not support cross-dataset constraints")
+    import_batch_id = _restart_batch(project, import_batch_id)
     readiness = preflight_automatic_fit(
         project,
         import_batch_id,

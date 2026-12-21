@@ -23,6 +23,7 @@ from xrr_fitter.services.recipe_snapshot import (
     candidate_values_with_rejections,
     make_record,
 )
+from xrr_fitter.services.refinement_restart import restore_start, stopped_project, validate_restart
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,12 +177,14 @@ def _finish(result, prepared_rows, store, assess, warnings, pending, joint, run_
     return PendingFit(result, archive).publish(store)
 
 
-def _record_execution(project, *args, transaction, automatic, prepare_dataset, observed=None, **options):
+def _record_execution(
+    project, *args, transaction, automatic, prepare_dataset, joint=None, multistart_once=False, **options
+):
     if not any(getattr(project.fit_config, key) is not None for key in FIT_INTENTS):
         return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
     # Automatic transactions take an import batch id before the progress callback.
     *scope, progress, checkpoint, cancelled = args
-    log = ExecutionLog(project, automatic, progress, observed)
+    log = ExecutionLog(project, automatic, progress, joint.prepared if joint else None)
 
     def prepare(*values):
         prepared = prepare_dataset(*values)
@@ -192,43 +195,97 @@ def _record_execution(project, *args, transaction, automatic, prepare_dataset, o
         checkpoint(log.freeze(value))
 
     callback = publish if checkpoint is not None else None
-    result = transaction(project, *scope, log, callback, cancelled, prepare_dataset=prepare, **options)
-    return log.attach(result)
+    result = log.attach(transaction(project, *scope, log, callback, cancelled, prepare_dataset=prepare, **options))
+    if result.cancelled and joint is not None:
+        stopped = stopped_project(result.updated_project, log, joint, scope[0] if scope else None, multistart_once)
+        if stopped.refinement_restart is not None:
+            if checkpoint is not None:
+                checkpoint(stopped)
+            return replace(result, updated_project=stopped)
+    return result
 
 
-def _run(project, *args, transaction, store, automatic, assess, prepare_dataset, pending, **options):
-    if any(d.checkpoint is not None for d in project.datasets):
-        return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
-    warnings = []
-    prepared_rows = {}
-    read = store.read_enabled and project.fit_config.effective_strategy(automatic) != "global"
-    records = _read(store, warnings) if read else None
-    joint = JointHistory(prepared_rows, records, warnings)
-    options["fit_joint"] = partial(options["fit_joint"], joint_history=joint)
-    run_id = uuid4().hex
+def _configure_starts(project, automatic, store, assess, warnings, options, run_id):
     config = project.fit_config
+    strategy = config.effective_strategy(automatic)
+    read = project.refinement_restart is None and store is not None and store.read_enabled
+    records = _read(store, warnings) if read and strategy != "global" else None
+    archive = _archive_enabled(project, store)
+    joint = JointHistory({}, records, warnings, project.refinement_restart, archive_enabled=archive)
+    options["fit_joint"] = partial(options["fit_joint"], joint_history=joint)
     if (
         records is not None
         and config.batch_fit_mode == "independent"
         and not config.skip_profiles
-        and config.effective_strategy(automatic) == "smart"
+        and strategy == "smart"
     ):
-        options["first_piece"] = FirstPiece(prepared_rows, assess, run_id, warnings)
+        options["first_piece"] = FirstPiece(joint.prepared, assess, run_id, warnings)
+    return joint
+
+
+def _prepare_start(prepare_dataset, joint, restart, single):
+    frozen = {row.dataset_id: row for row in restart.starts} if restart else {}
 
     def prepare(*values):
         prepared = prepare_dataset(*values)
-        if records is not None and (automatic or project.batch_mode != "joint"):
-            prepared, message = select_start(prepared, records)
-            warnings.append(f"{prepared.dataset_id}: {message}")
-        prepared_rows[prepared.dataset_id] = prepared
+        if restart is not None:
+            prepared = restore_start(prepared, frozen[prepared.dataset_id])
+        elif joint.records is not None and single:
+            prepared, message = select_start(prepared, joint.records)
+            joint.warnings.append(f"{prepared.dataset_id}: {message}")
+        joint.prepared[prepared.dataset_id] = prepared
         return prepared
 
-    result = transaction(project, *args, prepare_dataset=prepare, observed=prepared_rows, **options)
-    return _finish(result, prepared_rows, store, assess, warnings, pending, joint, run_id)
+    return prepare
 
 
-def with_history(transaction, *, automatic, store, assess, pending=None):
+def _configure_multistart(restart, requested, options):
+    once = requested or (restart is not None and restart.multistart_once)
+    if once:
+        for name in ("fit_dataset", "fit_joint"):
+            options[name] = partial(options[name], multistart_once=True)
+    return once
+
+
+def _run(project, *args, transaction, store, automatic, assess, prepare_dataset, pending, multistart_once, **options):
+    restart = project.refinement_restart
+    validate_restart(project, automatic, args[0] if automatic else None, multistart_once)
+    once = _configure_multistart(restart, multistart_once, options)
+    if any(d.checkpoint is not None for d in project.datasets) or _untracked_global(project, automatic, store):
+        return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
+    warnings = []
+    run_id = uuid4().hex
+    joint = _configure_starts(project, automatic, store, assess, warnings, options, run_id)
+    prepare = _prepare_start(prepare_dataset, joint, restart, automatic or project.batch_mode != "joint")
+    if restart is not None:
+        project = replace(project, refinement_restart=None)
+    result = transaction(project, *args, prepare_dataset=prepare, joint=joint, multistart_once=once, **options)
+    if restart is not None or store is None:
+        return result
+    return _finish(result, joint.prepared, store, assess, warnings, pending, joint, run_id)
+
+
+def _untracked_global(project, automatic, store):
+    return project.fit_config.effective_strategy(automatic) == "global" and not _archive_enabled(project, store)
+
+
+def _archive_enabled(project, store):
+    return (
+        store is not None
+        and store.write_enabled
+        and not project.fit_config.skip_profiles
+        and project.refinement_restart is None
+    )
+
+
+def with_history(transaction, *, automatic, store, assess, pending=None, multistart_once=False):
     transaction = partial(_record_execution, transaction=transaction, automatic=automatic)
-    if store is None or not (store.read_enabled or store.write_enabled):
-        return transaction
-    return partial(_run, transaction=transaction, store=store, automatic=automatic, assess=assess, pending=pending)
+    return partial(
+        _run,
+        transaction=transaction,
+        store=store,
+        automatic=automatic,
+        assess=assess,
+        pending=pending,
+        multistart_once=multistart_once,
+    )

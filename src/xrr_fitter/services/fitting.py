@@ -1014,13 +1014,16 @@ def _dispatch_project(
         cancelled,
         preflight_fit=preflight_fit,
         fit_project_transaction=with_history(
-            fit_project_transaction, automatic=False, store=store, pending=pending, assess=assess_automatic_quality
+            fit_project_transaction,
+            automatic=False,
+            store=store,
+            pending=pending,
+            assess=assess_automatic_quality,
+            multistart_once=multistart_once,
         ),
         prepare_dataset_fit=prepare_dataset_fit,
-        fit_prepared_dataset=partial(fit_prepared_dataset, multistart_once=True)
-        if multistart_once
-        else fit_prepared_dataset,
-        fit_joint_datasets=partial(fit_joint_datasets, multistart_once=True) if multistart_once else fit_joint_datasets,
+        fit_prepared_dataset=fit_prepared_dataset,
+        fit_joint_datasets=fit_joint_datasets,
     )
 
 

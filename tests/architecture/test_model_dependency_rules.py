@@ -12,6 +12,7 @@ MODEL_KNOWN = {
     "model.constraint_resolution",
     "model.fitting",
     "model.fit_intent",
+    "model.refinement_restart",
     "model.progress",
     "model.search",
     "model.parameters",
@@ -23,6 +24,8 @@ MODEL_KNOWN = {
 ALLOWED_MODEL_EDGES = (
     ("model.progress", "from xrr_fitter.model import search"),
     ("model.fit_intent", "from xrr_fitter.model import search"),
+    ("model.refinement_restart", "from xrr_fitter.model import fit_intent"),
+    ("model.project", "from xrr_fitter.model import refinement_restart"),
     ("model.analysis", "from xrr_fitter.model import fitting"),
     ("model.constraint_expression", "from xrr_fitter.model import parameters"),
     (
@@ -37,6 +40,8 @@ ALLOWED_MODEL_EDGES = (
 FORBIDDEN_MODEL_EDGES = (
     ("model.search", "from xrr_fitter.model import progress"),
     ("model.search", "from xrr_fitter.model import fit_intent"),
+    ("model.fit_intent", "from xrr_fitter.model import refinement_restart"),
+    ("model.refinement_restart", "from xrr_fitter.model import project"),
     ("model.parameters", "from xrr_fitter.model import constraint_expression"),
     (
         "model.constraint_expression",

@@ -43,6 +43,7 @@ def test_custom_joint_counts_one_shared_axis_and_preserves_declared_starts(tmp_p
     _contains(message, "本次范围：项目全部", "预计分组：1 组", "自定义联合", "共享参数：another-label")
     _contains(message, f"left/{DENSITY}", f"right/{DENSITY}", "独立参数：无", "起点", "0.94（手填）")
     _contains(message, "求值预算", "每起点最多 26 次", "智能分级", "复验最多 3", "计数重算", "重试")
+    _contains(message, "不按耗时截断", "正式分析另计")
     assert message == _preview(project, strategy="smart", batch_fit_mode="custom-joint")
     assert project.fit_config.manual_strategy is None and project.fit_config.batch_fit_mode is None
     assert not (tmp_path / "history").exists()

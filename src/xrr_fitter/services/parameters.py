@@ -584,6 +584,7 @@ def set_sharing_rules(
         project,
         datasets=datasets,
         sharing_rules=validated,
+        refinement_restart=None,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )
 
@@ -715,5 +716,6 @@ def set_constraint_rules(
         project,
         datasets=datasets,
         constraint_rules=validated,
+        refinement_restart=None,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )

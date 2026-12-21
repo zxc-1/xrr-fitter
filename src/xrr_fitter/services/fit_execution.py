@@ -1,9 +1,11 @@
 """Freeze observed work on the results that the transaction actually published."""
 
 from dataclasses import replace
+from math import isfinite
 
 from xrr_fitter.model.fit_intent import SEARCH_STAGES, FitExecution, FitReplay
 from xrr_fitter.model.provenance import _identity_sha256
+from xrr_fitter.model.refinement_restart import RefinementBoundary
 
 
 def _batch_intent(project, automatic):
@@ -108,6 +110,8 @@ class ExecutionLog:
         self.progress = progress
         self.stages = {}
         self.decisions = {}
+        self.completed = []
+        self.work = {}
         self.starts = {}
         self.seeds = {}
         self.observed = observed
@@ -138,11 +142,24 @@ class ExecutionLog:
             for owner in event.decision.members:
                 self.decisions.setdefault(owner, []).append(event.decision)
         if event.completed and event.stage in SEARCH_STAGES:
+            self._boundary(event)
             owners = {name for name, _ in event.dataset_objectives or ()}
             if event.dataset_id is not None:
                 owners.add(event.dataset_id)
             for owner in owners:
                 self.stages.setdefault(owner, {})[event.stage] = None
+
+    def _boundary(self, event):
+        if event.stage not in ("local", "multistart") or event.nfev is None:
+            return
+        members = (
+            (event.dataset_id,) if event.dataset_id is not None else tuple(k for k, _ in event.dataset_objectives or ())
+        )
+        key = members, event.stage
+        self.work[key] = self.work.get(key, 0) + event.nfev
+        if members and event.completed == event.total:
+            objective = event.best_objective if isfinite(event.best_objective) else None
+            self.completed.append(RefinementBoundary(members, event.stage, self.work.pop(key), objective))
 
     def record_start(self, prepared):
         key = prepared.dataset_id

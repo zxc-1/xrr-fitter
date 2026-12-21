@@ -51,6 +51,7 @@ def set_fit_config(project: XrrProject, config: FitConfig) -> XrrProject:
     return replace(
         project,
         fit_config=config,
+        refinement_restart=None,
         datasets=tuple(_cleared(dataset, clear_evidence=clear_evidence) for dataset in project.datasets),
         ui_state=replace(project.ui_state, selected_candidate_ids=()),
     )
@@ -116,6 +117,7 @@ def _invalidated_sources(
     selected = tuple(item for item in project.ui_state.selected_candidate_ids if item[0] not in affected)
     return replace(
         project,
+        refinement_restart=None,
         datasets=datasets,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )
@@ -300,6 +302,7 @@ def clear_fit_results(
     selected = tuple(item for item in project.ui_state.selected_candidate_ids if item[0] not in affected)
     return replace(
         project,
+        refinement_restart=None if affected else project.refinement_restart,
         datasets=datasets,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )
@@ -324,6 +327,7 @@ def set_batch_mode(
     updated = replace(
         project,
         batch_mode=mode,
+        refinement_restart=None,
         datasets=datasets,
         ui_state=replace(project.ui_state, selected_candidate_ids=()),
     )

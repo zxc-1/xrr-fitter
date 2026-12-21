@@ -90,6 +90,20 @@ def _cancel(start, starts, *labels):
         assert label in text, text
 
 
+def test_default_intent_preview_preserves_frozen_restart(tmp_path, monkeypatch):
+    from tests.unit.services.test_history_execution import _project as single
+    from tests.unit.services.test_refinement_restart import _interrupt
+
+    from xrr_fitter.gui.fitting.preflight_diff import FitRequest
+
+    project = single(tmp_path / "fresh")
+    config = replace(project.fit_config, strategy_defaults="v1")
+    stopped, _ = _interrupt(replace(project, fit_config=config), None, monkeypatch)
+    request = FitRequest(stopped, automatic=False)
+    detailed = request.check(detailed=True)
+    assert detailed.ready and "冻结起点" in detailed.message
+
+
 def test_bounds_only_change_prompts_again_after_cancel_then_runs_exact_revision(qtbot, tmp_path, starts):
     project = _change(_project(tmp_path), 80.0)
     panel = _panel(qtbot, project)

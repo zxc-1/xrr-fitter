@@ -1,0 +1,88 @@
+"""Bind local recomputation to its original inputs, not the live recipe store."""
+
+from dataclasses import replace
+
+from xrr_fitter.model.provenance import _dataclass_payload, _identity_sha256
+from xrr_fitter.model.refinement_restart import FrozenJointStart, FrozenStart, RefinementRestart
+from xrr_fitter.services.batch import AUTOMATIC_RUNNABLE_STATUSES
+
+NON_INPUTS = frozenset({"source_path", "display_name", "last_valid_result", "checkpoint", "structure_evidence"})
+
+
+def _owner(project, restart):
+    inputs = tuple(_dataclass_payload(d, NON_INPUTS) for d in project.datasets)
+    return _identity_sha256(
+        (
+            "refinement-restart-v1",
+            project.algorithm_version,
+            project.fit_config,
+            project.batch_mode,
+            project.sharing_rules,
+            project.constraint_rules,
+            project.measurement_preset,
+            inputs,
+            _dataclass_payload(restart, frozenset({"owner_sha256"})),
+        )
+    )
+
+
+def validate_restart(project, automatic, import_batch_id, multistart_once=None):
+    restart = project.refinement_restart
+    if restart is None:
+        return
+    if (automatic, import_batch_id) != (restart.automatic, restart.import_batch_id):
+        raise ValueError("refinement restart entry point or scope changed")
+    if multistart_once and not restart.multistart_once:
+        raise ValueError("refinement restart multistart setting changed")
+    if any(d.checkpoint is not None for d in project.datasets) or restart.owner_sha256 != _owner(project, restart):
+        raise ValueError("refinement restart inputs, settings or evidence changed; clear results before rerunning")
+
+
+def freeze_start(prepared):
+    recipes = ()
+    if prepared.history_id is not None:
+        recipes = ((prepared.history_id, prepared.initials), *prepared.history_alternatives)
+    return FrozenStart(prepared.dataset_id, prepared.problem.config.master_seed, recipes)
+
+
+def restore_start(prepared, start):
+    if start.seed != prepared.problem.config.master_seed or start.dataset_id != prepared.dataset_id:
+        raise ValueError("refinement restart seed or member changed")
+    identifier, initials = start.recipes[0] if start.recipes else (None, ())
+    return replace(prepared, history_id=identifier, initials=initials, history_alternatives=start.recipes[1:])
+
+
+def capture_joint(request, rows):
+    problem = request.problem
+    starts = tuple(freeze_start(rows[key]) for key in problem.dataset_ids)
+    return FrozenJointStart(problem.layout_fingerprint, starts, tuple(map(float, request.initial_unit_vector)))
+
+
+def restore_joint(request, group, rows):
+    problem = request.problem
+    keys = tuple(row.dataset_id for row in group.starts)
+    if keys != problem.dataset_ids or group.layout != problem.layout_fingerprint:
+        raise ValueError("refinement restart joint layout or members changed")
+    for row in group.starts:
+        rows[row.dataset_id] = restore_start(rows[row.dataset_id], row)
+    return replace(request, initial_unit_vector=group.vector)
+
+
+def _pending_groups(project, joint, automatic):
+    groups = (*joint.captured, *joint.frozen)
+    if not automatic:
+        return groups
+    # Automatic publication is incremental. Already accepted groups will not be scheduled again.
+    pending = {d.dataset_id for d in project.datasets if d.automation.status in AUTOMATIC_RUNNABLE_STATUSES}
+    return tuple(g for g in groups if all(row.dataset_id in pending for row in g.starts))
+
+
+def stopped_project(project, log, joint, import_batch_id, once):
+    if log.strategy == "global" or not log.starts or any(d.checkpoint is not None for d in project.datasets):
+        return project
+    # Joint history can replace member evidence. Preserve the actual prefit separately.
+    rows = {**joint.prepared, **joint.original}
+    starts = tuple(freeze_start(rows[d.dataset_id]) for d in project.datasets if d.dataset_id in rows)
+    groups = _pending_groups(project, joint, log.automatic)
+    restart = RefinementRestart(log.automatic, import_batch_id, once, starts, groups, tuple(log.completed), "0" * 64)
+    return replace(project, refinement_restart=replace(restart, owner_sha256=_owner(project, restart)))

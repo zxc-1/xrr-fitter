@@ -211,6 +211,8 @@ def _emit(
     best: float,
     message: str,
     objectives: tuple[tuple[str, float], ...] | None = None,
+    *,
+    nfev: int | None = None,
 ) -> None:
     if callback is not None:
         callback(
@@ -222,6 +224,7 @@ def _emit(
                 best,
                 message,
                 dataset_objectives=objectives,
+                nfev=nfev,
             )
         )
 
@@ -252,6 +255,7 @@ def _append_solution(
         current_best,
         f"joint {stage}",
         _dataset_objectives(problem, solved.evaluation.local_evaluations),
+        nfev=solved.nfev if stage in ("local", "multistart") else None,
     )
     return current_best
 

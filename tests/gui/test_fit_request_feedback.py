@@ -10,10 +10,93 @@ from tests.gui.test_fit_progress import _FakeJob, _project
 import xrr_fitter.api as api
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.fitting.panel import FitPanel
+from xrr_fitter.gui.fitting.restart_labels import restart_start_labels
+from xrr_fitter.model.refinement_restart import FrozenStart, RefinementRestart
 
 
-def _cancel_run(panel, job, *, stages=(), once=False, checkpoint=False):
-    assert panel.start_fit(multistart_once=once)
+def _with_frozen_restart(project, *, automatic, multistart_once, import_batch_id=None):
+    restart = RefinementRestart(
+        automatic=automatic,
+        import_batch_id=import_batch_id,
+        multistart_once=multistart_once,
+        starts=(FrozenStart(project.datasets[0].dataset_id, project.master_seed, ()),),
+        joint_starts=(),
+        completed=(),
+        owner_sha256="a" * 64,
+    )
+    return replace(project, refinement_restart=restart)
+
+
+@pytest.mark.parametrize(
+    "checkpoint, automatic_restart, batch_id, expected",
+    [
+        (
+            True,
+            True,
+            "batch-a",
+            (
+                "继续拟合",
+                "检测到检查点，将从上次进度继续拟合",
+                "自动拟合",
+                "运行项目中所有待拟合的自动数据集",
+            ),
+        ),
+        (
+            False,
+            True,
+            "batch-a",
+            (
+                "开始拟合",
+                "",
+                "从冻结起点重算",
+                "从冻结起点重算（批次 batch-a）；不会继续局部迭代",
+            ),
+        ),
+        (
+            False,
+            False,
+            None,
+            (
+                "从冻结起点重算",
+                "从冻结起点重算：下次运行将从该起点重新计算，不会继续局部迭代",
+                "自动拟合",
+                "运行项目中所有待拟合的自动数据集",
+            ),
+        ),
+        (
+            False,
+            None,
+            None,
+            (
+                "开始拟合",
+                "",
+                "自动拟合",
+                "运行项目中所有待拟合的自动数据集",
+            ),
+        ),
+    ],
+)
+def test_restart_start_labels_keep_checkpoint_and_restart_scope(checkpoint, automatic_restart, batch_id, expected):
+    labels = restart_start_labels(checkpoint, automatic_restart, batch_id)
+
+    assert tuple(labels) == expected
+
+
+def _cancel_run(
+    panel,
+    job,
+    *,
+    stages=(),
+    once=False,
+    checkpoint=False,
+    automatic=False,
+    batch_id=None,
+    restart_project=None,
+):
+    started = panel.start_automatic_fit(batch_id) if automatic else panel.start_fit(multistart_once=once)
+    assert started
+    if restart_project is not None:
+        panel._publish_checkpoint(restart_project)
     for stage in stages:
         panel.controller.progress_changed.emit(api.FitProgress("curve-0", stage, 1, 3, 1.0, "search"))
     if checkpoint:
@@ -57,6 +140,119 @@ def test_cancellation_tracks_escalation_checkpoint_and_next_run(qtbot, tmp_path,
         _cancel_run(panel, jobs[3], stages=("local",), checkpoint=True)
         == "已取消：按请求停止，已保存检查点，可从中恢复"
     )
+
+
+@pytest.mark.parametrize(
+    "automatic, multistart_once",
+    [(True, False), (False, True)],
+    ids=["automatic", "multistart-once"],
+)
+def test_cancel_with_frozen_restart_reports_recalculation_from_frozen_start(
+    qtbot, tmp_path, monkeypatch, automatic, multistart_once
+):
+    project = _project(tmp_path)
+    batch_id = "restart-batch" if automatic else None
+    if automatic:
+        dataset = project.datasets[0]
+        project = replace(
+            project,
+            datasets=(
+                replace(
+                    dataset,
+                    automation=api.DatasetAutomation(
+                        import_batch_id=batch_id,
+                        role=api.AutomaticRole.UNROUTED,
+                        status=api.AutomaticStatus.PENDING,
+                    ),
+                ),
+            ),
+        )
+        monkeypatch.setattr(api, "preflight_automatic_fit", lambda *_a, **_k: api.FitReadiness(True, "ready"))
+    frozen = _with_frozen_restart(
+        project,
+        automatic=automatic,
+        multistart_once=multistart_once,
+        import_batch_id=batch_id,
+    )
+    panel = FitPanel(ProjectDocument(project))
+    qtbot.addWidget(panel)
+    job = _FakeJob()
+    monkeypatch.setattr(api, "start_fit_job", lambda *_a, **_k: job)
+    monkeypatch.setattr(api, "start_automatic_fit_job", lambda *_a, **_k: job)
+
+    text = _cancel_run(
+        panel,
+        job,
+        stages=("local",),
+        once=multistart_once,
+        automatic=automatic,
+        batch_id=batch_id,
+        restart_project=frozen,
+    )
+
+    assert "从冻结起点重算" in text
+    assert "从中途继续" not in text and "可从中恢复" not in text
+
+
+def test_reopened_automatic_restart_keeps_batch_and_shows_recalculation(qtbot, tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    batch_id = "saved-batch"
+    dataset = project.datasets[0]
+    project = replace(
+        project,
+        datasets=(
+            replace(
+                dataset,
+                automation=api.DatasetAutomation(
+                    import_batch_id=batch_id,
+                    role=api.AutomaticRole.UNROUTED,
+                    status=api.AutomaticStatus.PENDING,
+                ),
+            ),
+        ),
+    )
+    project = _with_frozen_restart(
+        project,
+        automatic=True,
+        multistart_once=False,
+        import_batch_id=batch_id,
+    )
+    saved = tmp_path / "frozen-restart.xrrproj.json"
+    api.save_project(project, saved)
+    project = api.load_project(saved)
+    panel = FitPanel(ProjectDocument(project))
+    qtbot.addWidget(panel)
+    try:
+        panel._refresh_start_label()
+        assert "从冻结起点重算" in panel.automatic_button.text()
+        assert "从冻结起点重算" in panel.automatic_button.toolTip()
+        assert "不会继续局部迭代" in panel.automatic_button.toolTip()
+
+        observed = []
+        job = _FakeJob()
+        monkeypatch.setattr(api, "preflight_automatic_fit", lambda *_a, **_k: api.FitReadiness(True, "ready"))
+        monkeypatch.setattr(
+            api,
+            "start_automatic_fit_job",
+            lambda project, import_batch_id=None, *args, **kwargs: observed.append(import_batch_id) or job,
+        )
+        assert panel.start_automatic_fit()
+        assert observed == [batch_id]
+    finally:
+        panel.deleteLater()
+
+
+def test_checkpoint_label_keeps_priority_over_frozen_restart(qtbot, tmp_path):
+    project = _with_frozen_restart(
+        with_checkpoint(_project(tmp_path)), automatic=True, multistart_once=False, import_batch_id="saved-batch"
+    )
+    panel = FitPanel(ProjectDocument(project))
+    qtbot.addWidget(panel)
+
+    panel._refresh_start_label()
+
+    assert panel.start_button.text() == "继续拟合"
+    assert "检查点" in panel.start_button.toolTip()
 
 
 def _running_panel(qtbot, tmp_path, monkeypatch):

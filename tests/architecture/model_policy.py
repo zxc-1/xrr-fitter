@@ -17,6 +17,7 @@ MODEL_ALLOWED = {
     "sld_bands": set(),
     "slab_stack": set(),
     "fit_intent": {"search"},
+    "refinement_restart": {"fit_intent"},
     "fit_history": set(),
     "fitting": {"data", "instrument", "structure", "parameters", "progress", "slab_stack", "search", "fit_intent"},
     "search": set(),
@@ -44,6 +45,7 @@ MODEL_ALLOWED = {
         "sld_bands",
     },
     "project": {
+        "refinement_restart",
         "automation",
         "data",
         "instrument",
