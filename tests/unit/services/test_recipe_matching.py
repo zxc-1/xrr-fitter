@@ -60,7 +60,7 @@ def test_single_result_with_owned_residuals_is_reusable_only_for_other_measureme
     prepared, result = fitted
     record = make_record(prepared, result, run_id="trial", passed=True)
     assert record is not None and record.trusted and record.evidence_complete
-    assert record.quality_version == "quality-gate-v2"
+    assert record.quality_version == "quality-gate-v3"
     assert {"measurement_id", "source_id", "schema_version", "recorded_at"} <= set(record.source_summary)
     assert record.parameter_metadata[SINGLE_THICKNESS]["unit"] == prepared.problem.parameter_definitions[0].unit
     assert candidate_values(replace(prepared, dataset_id="renamed"), (record,)) == ()
@@ -165,7 +165,7 @@ def test_joint_record_has_versioned_anonymous_source_and_utc_time(tmp_path, monk
     monkeypatch.setenv("XRR_HISTORY_DIR", str(root))
     record = _seed(tmp_path, HistoryStore(root))
 
-    assert record.quality_version == "quality-gate-v2"
+    assert record.quality_version == "quality-gate-v3"
     assert record.source_summary["schema_version"] == 1
     assert len(record.source_summary["source_id"]) == 64
     assert record.source_summary["measurements"]
@@ -232,6 +232,7 @@ def test_matching_rejects_ineligible_wrong_units_and_out_of_range(fitted, histor
         replace(historical, parameters={SINGLE_THICKNESS: 1e8}),
         replace(historical, algorithm_version="old"),
         replace(historical, quality_version="quality-gate-v1"),
+        replace(historical, quality_version="quality-gate-v2"),
         replace(historical, parameter_metadata={SINGLE_THICKNESS: {"unit": "nm"}}),
     ):
         assert candidate_values(prepared, (invalid,)) == ()

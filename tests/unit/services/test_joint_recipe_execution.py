@@ -122,7 +122,7 @@ def test_incomplete_or_withdrawn_joint_history_cannot_supply_a_shared_value(tmp_
         elif cause == "broken_tie":
             metadata[role] = {**metadata[role], "members": metadata[role]["members"][:1]}
         elif cause == "old_gate":
-            record = replace(record, quality_version="quality-gate-v1")
+            record = replace(record, quality_version="quality-gate-v2")
         else:
             metadata[role] = {**metadata[role], "unit": "wrong"}
         monkeypatch.setattr(

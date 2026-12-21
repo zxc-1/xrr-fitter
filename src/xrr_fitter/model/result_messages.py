@@ -34,6 +34,7 @@ AUTOMATIC_REASON_LABELS = {
     "insufficient qualified points for joint refinement": "通过质量检查的点不足以进行联合精修",
     "distinct_equivalent_clusters": "存在相互分离的近等价候选簇",
     "insufficient_cluster_support": "最佳候选簇缺少独立起点支持",
+    "insufficient_fringe_sampling": "条纹采样不足，厚度需复核",
     "two_seed_cluster_support": "最佳候选簇仅有两个种子支持",
     "primary_profile_open": "主要参数的剖面区间未闭合",
     "profile_interval_open": "参数剖面区间未闭合",

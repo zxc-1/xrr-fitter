@@ -47,7 +47,7 @@ def test_truth_is_measured_after_optimization_without_a_sample_cost_cutoff(bench
 
 def test_protocol_pins_the_actual_quality_gate_and_split(bench):
     protocol = bench.protocol()
-    assert protocol["quality_version"] == "quality-gate-v2"
+    assert protocol["quality_version"] == "quality-gate-v3"
     assert protocol["seeds"] == {"development": [3701, 3702, 3703], "holdout": [3711, 3712, 3713]}
     assert protocol["noise_models"] == ["robust_log", "gaussian"]
     assert protocol["point_counts"] == [160, 320]

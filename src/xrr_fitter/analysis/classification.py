@@ -366,6 +366,46 @@ def _profiles_skipped(problem: object, report: object) -> bool:
     return bool(getattr(getattr(problem, "config", None), "skip_profiles", False)) and not report.profiles
 
 
+def _sparse_fringe_span(qz, thickness):
+    """Use the same four samples per Kiessig fringe as the thickness feature screen.
+
+    Weight gaps by q span so repeated observations in a narrow window cannot
+    manufacture coverage. Require multiple large gaps, a majority of the span
+    poorly sampled and less than one full fringe of well-sampled support.
+    """
+    phase = np.diff(np.sort(qz)) * thickness
+    sparse = phase > np.pi / 2
+    resolved = phase[~sparse].sum()
+    return bool(np.count_nonzero(sparse) >= 2 and phase[sparse].sum() > resolved and resolved < 2 * np.pi)
+
+
+def insufficient_fringe_sampling(problems, winners, scatter_maps):
+    """A shared thickness needs coverage from at least one of its actual owners."""
+    sparse, resolved = set(), set()
+    for problem, winner, scatter in zip(problems, winners, scatter_maps, strict=True):
+        values = {p.name: p.value for p in winner.parameters}
+        for variable, axis in zip(problem.variables, scatter, strict=True):
+            if axis < 0 or not variable.name.endswith(".thickness_a"):
+                continue
+            qz = winner.qz_a_inv[problem.data.fit_mask]
+            target = sparse if _sparse_fringe_span(qz, values[variable.name]) else resolved
+            target.add(axis)
+    return bool(sparse - resolved)
+
+
+def _single_sampling(problem, candidates, report):
+    if not isinstance(problem, FitEvaluationContext) or report.candidate_id is None:
+        return False
+    winner = next(c for c in candidates if c.candidate_id == report.candidate_id)
+    return insufficient_fringe_sampling((problem,), (winner,), (range(len(problem.variables)),))
+
+
+def sampling_confidence(confidence, evidence, insufficient):
+    if insufficient and confidence in (ConfidenceClass.TRUSTED, ConfidenceClass.CORRELATED):
+        return ConfidenceClass.CORRELATED, (*evidence, "insufficient_fringe_sampling")
+    return confidence, evidence
+
+
 def classify_result_with_evidence(
     problem: FitEvaluationContext,
     candidates: tuple[object, ...],
@@ -415,7 +455,8 @@ def classify_result_with_evidence(
         equivalent_cost_fraction=thresholds.equivalent_cost_fraction,
         equivalent_cost_floor=thresholds.equivalent_cost_floor,
     )
-    return confidence, evidence + _path_infeasibility_evidence(infeasible_reasons)
+    evidence += _path_infeasibility_evidence(infeasible_reasons)
+    return sampling_confidence(confidence, evidence, _single_sampling(problem, active, report))
 
 
 def classify_result(*args, **kwargs) -> ConfidenceClass:

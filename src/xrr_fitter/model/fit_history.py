@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import Any
 
-QUALITY_VERSION = "quality-gate-v2"
+QUALITY_VERSION = "quality-gate-v3"
 
 
 def _mapping(value: object, name: str) -> dict[str, Any]:

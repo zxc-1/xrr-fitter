@@ -18,7 +18,7 @@ DERIVED_THICKNESS = "component.0.repeat.2.layer.0.thickness_a"
 BACKGROUND = 2e-7
 
 
-def _synthetic_project(directory: Path, periodic: bool) -> api.XrrProject:
+def _synthetic_project(directory: Path, periodic: bool, *, angles=None, thickness=73.5, seed=24) -> api.XrrProject:
     beam = api.BeamSpec("monochromatic", wavelength_a=1.5406)
     instrument = api.InstrumentSpec(footprint_mode="none")
     film = api.LayerSpec("Mo", api.MaterialSpec("Mo", "Mo", 10.28), 70.0, roughness_a=2.0)
@@ -33,17 +33,18 @@ def _synthetic_project(directory: Path, periodic: bool) -> api.XrrProject:
         )
     else:
         nominal = (film,)
-        truth = (replace(film, thickness_a=73.5),)
+        truth = (replace(film, thickness_a=thickness),)
     structure = api.StructureSpec(
         api.MaterialSpec("Air", None, None, 0j),
         nominal,
         api.MaterialSpec("Si", "Si", 2.329),
         backing_roughness_a=2.0,
     )
-    angles = np.linspace(0.05, 3.20, 160)
+    if angles is None:
+        angles = np.linspace(0.05, 3.20, 160)
     stack = expand_structure(replace(structure, components=truth), beam.wavelength_a)
     intensity = instrument_reflectivity(angles, stack, beam, background=BACKGROUND)
-    intensity *= 10 ** np.random.default_rng(24).normal(0.0, 0.004, angles.size)
+    intensity *= 10 ** np.random.default_rng(seed).normal(0.0, 0.004, angles.size)
     source = directory / "P1 Mo.xy"
     source.write_bytes(xy_bytes(2 * angles, intensity))
     preset = api.MeasurementPreset("publication-test", beam, instrument)

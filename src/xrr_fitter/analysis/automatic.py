@@ -311,7 +311,12 @@ def _evidence_reasons(evidence: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _blocking_evidence(code):
-    return code in SEARCH_UPGRADE_EVIDENCE or code in PROFILE_REVIEW_EVIDENCE or code.startswith("analysis_failed:")
+    return (
+        code in SEARCH_UPGRADE_EVIDENCE
+        or code in PROFILE_REVIEW_EVIDENCE
+        or code == "insufficient_fringe_sampling"
+        or code.startswith("analysis_failed:")
+    )
 
 
 def _structural_names(names: tuple[str, ...]) -> tuple[str, ...]:
