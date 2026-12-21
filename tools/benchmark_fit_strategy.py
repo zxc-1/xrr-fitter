@@ -16,6 +16,11 @@ The report distinguishes solver-reported ``nfev`` from actual forward-model
 evaluations. Use --observe-work to count native array calls and solver
 invocations. These runs are NOT interchangeable with uninstrumented timings.
 First-result time measures the first complete local curve callback, not paint.
+Every run separately times independent dataset tasks, including automatic
+routes resolved to singletons. Their wait is measured from the fit-call
+clock to each worker return; their elapsed time starts at worker entry.
+Joint projections and automatic prefits do not establish point completion.
+Maxima require all selected points and exclude warmup and history seeding.
 Automatic group labels describe routing and do not establish that a joint
 solver ran. Joint execution, prefit counts, cache reuse, and other unsupported
 measurements therefore remain null with an explanatory reason where needed.
@@ -23,12 +28,19 @@ History read and write are explicitly disabled for every API call when the
 requested history mode is ``off``. Empty and hit modes use a temporary
 history directory, and hit status requires history identity and initial-value
 evidence returned by the fitting API.
+
+Optional resource budgets grade formal observations after each solve. Elapsed
+time includes timed fixture preparation and the API call. RSS is the process
+high-water mark including warmup, not a separate per-solve allocation.
+Over-budget observations stay in the distribution and fail acceptance without
+changing the solver's work, stopping conditions or selected candidate.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import sys
@@ -47,9 +59,10 @@ import xrr_fitter.api as api
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
-from benchmark_fit_metrics import BenchmarkSample, progress_stage_spans, validate_sample  # noqa: E402
+from benchmark_fit_metrics import BenchmarkSample, point_maxima, progress_stage_spans, validate_sample  # noqa: E402
 from benchmark_fit_metrics import sample_from_result as _sample_from_result  # noqa: E402
-from benchmark_fit_probe import FitProgressLog, observe_work  # noqa: E402
+from benchmark_fit_probe import FitProgressLog, observe_points, observe_work  # noqa: E402
+from benchmark_fit_resources import assess_resources  # noqa: E402
 from benchmark_history_fixture import build_history_fixture as _build_history_fixture  # noqa: E402
 from benchmark_workload import physical_results, workload  # noqa: E402
 
@@ -90,6 +103,13 @@ def _positive_integer(value: str) -> int:
     return parsed
 
 
+def _positive_seconds(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("seconds must be finite and positive")
+    return parsed
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -106,6 +126,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--workers", type=_positive_integer, default=1)
     parser.add_argument("--skip-profiles", action="store_true")
     parser.add_argument("--observe-work", action="store_true")
+    parser.add_argument("--wall-budget-seconds", type=_positive_seconds, help="elapsed time limit per formal run")
+    parser.add_argument("--rss-budget-mib", type=_positive_integer, help="process high-water limit in MiB")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--json", action="store_true", dest="as_json")
     return parser.parse_args(argv)
@@ -315,12 +337,12 @@ def _run_one(
     fixture = fixture_override or build_fixture(root, count, skip_profiles=bool(row["skip_profiles"]))
     project = _project_for_row(fixture, row)
     fixture_seconds = monotonic() - started
-    with observe_work(row["observe_work"]) as probe:
-        sample = _measure(row, repeat_index, fixture, project, fixture_seconds)
+    with observe_work(row["observe_work"]) as probe, observe_points(monotonic) as point_timer:
+        sample = _measure(row, repeat_index, fixture, project, fixture_seconds, point_timer)
     return probe.attach(sample) if probe else sample
 
 
-def _measure(row, repeat_index, fixture, project, fixture_seconds):
+def _measure(row, repeat_index, fixture, project, fixture_seconds, point_timer):
     count = int(row["points"])
     run_id = f"{repeat_index}-{row['route']}-{count}"
     fit_started = monotonic()
@@ -381,6 +403,7 @@ def _measure(row, repeat_index, fixture, project, fixture_seconds):
         process_peak_rss_bytes=_process_peak_rss_bytes(),
         progress_span_seconds=progress_stage_spans(record_progress.observations),
         first_result_seconds=record_progress.first_completed_curve,
+        point_timings=point_timer.for_result(result, fit_started),
     )
     validate_sample(row, sample)
     return _observed_sample(sample, project, result, ledger)
@@ -413,10 +436,9 @@ def build_report(row: Mapping[str, object], samples: Sequence[BenchmarkSample]) 
         raise ValueError("benchmark requires at least one sample")
     for sample in samples:
         validate_sample(row, sample)
-    elapsed = [sample.elapsed_seconds for sample in samples]
     runs = []
     for sample in samples:
-        run = asdict(sample)
+        run = asdict(sample) | point_maxima((sample,))
         run["members"] = list(sample.members)
         run["shared_parameters"] = list(sample.shared_parameters)
         run["joint_members"] = list(sample.joint_members)
@@ -434,10 +456,16 @@ def build_report(row: Mapping[str, object], samples: Sequence[BenchmarkSample]) 
         "schema": "xrr-fit-strategy-benchmark-v1",
         "work_key": list(work_key(row)),
         "complete_work_key": list(complete_work_key(row)),
-        "sample_count": len(samples),
-        "median_seconds": median(elapsed),
-        "minimum_seconds": min(elapsed),
-        "maximum_seconds": max(elapsed),
+        "point_timing": {
+            "clock": "monotonic",
+            "origin": "fit_call_seconds start, after fixture and before callback setup and API dispatch",
+            "start_seconds": "origin to services.batch._dataset_fit entry",
+            "elapsed_seconds": "_dataset_fit entry to successful task return, excluding queue time",
+            "wait_seconds": "origin to that return, including preflight and queue, excluding publication and paint",
+            "coverage": "independent and automatic singleton tasks only; incomplete coverage gives null maxima",
+            "summary": "maximum across all formal points and repeats, excluding warmup and history seeding",
+        },
+        **_statistics(samples),
         "runs": runs,
     }
 
@@ -570,6 +598,7 @@ def _statistics(samples: Sequence[BenchmarkSample]) -> dict[str, object]:
         "median_seconds": median(elapsed),
         "minimum_seconds": min(elapsed),
         "maximum_seconds": max(elapsed),
+        **point_maxima(samples),
     }
 
 
@@ -580,7 +609,7 @@ def _add_run_metadata(
     history: str,
     history_details: Mapping[str, object],
 ) -> dict[str, object]:
-    report["warmup"] = asdict(warmup)
+    report["warmup"] = asdict(warmup) | point_maxima((warmup,))
     if history == "off":
         status, read, write = "off", False, False
     elif history == "empty":
@@ -621,6 +650,7 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
     if warmup.workload is not None:
         report["kernel_path"] = sys.modules["xrr_fitter.physics._kernel"].__file__
     report = _add_run_metadata(report, warmup, samples, args.history, history_details)
+    assess_resources(report, args.wall_budget_seconds, args.rss_budget_mib)
     if args.output is not None:
         (args.output / "benchmark.json").write_text(canonical_json(report) + "\n", encoding="utf-8")
     return report
@@ -634,10 +664,11 @@ def _print_report(report: Mapping[str, object], as_json: bool) -> None:
     print(f"samples: {report['sample_count']}")
     print(f"median_seconds: {report['median_seconds']:.6f}")
     for run in report["runs"]:
+        violations = run.get("resources", {}).get("violations", ())
         print(
             f"{run['run_id']}: {run['elapsed_seconds']:.6f}s, "
             f"points={run['point_count']}, status={run['status']}, "
-            f"nfev={run['solver_nfev']}"
+            f"nfev={run['solver_nfev']}" + (f", incomplete: {', '.join(violations)}" if violations else "")
         )
 
 
@@ -645,6 +676,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     report = run_benchmark(args)
     _print_report(report, args.as_json)
+    if report.get("resource_budget", {}).get("failed_samples"):
+        return 1
     return 0 if all(run["status"] in {"passed", "completed"} for run in report["runs"]) else 1
 
 

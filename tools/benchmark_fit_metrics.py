@@ -82,6 +82,7 @@ class BenchmarkSample:
     physical_results: tuple[dict, ...] = ()
     observed_work: dict | None = None
     error: str | None = None
+    point_timings: dict[str, dict[str, float] | None] | None = None
 
     def __post_init__(self) -> None:
         if not self.run_id:
@@ -98,6 +99,27 @@ class BenchmarkSample:
             if value is not None:
                 _nonnegative_finite(value, name)
         _validate_optional_counts(self)
+
+
+def _complete_timings(sample: BenchmarkSample) -> bool:
+    timings = sample.point_timings
+    return (
+        timings is not None
+        and len(timings) == sample.point_count
+        and timings.keys() == set(sample.members)
+        and None not in timings.values()
+    )
+
+
+def point_maxima(samples: Sequence[BenchmarkSample]) -> dict[str, float | None]:
+    """An observed subset is not a bound on the slowest requested point."""
+    if not samples or not all(map(_complete_timings, samples)):
+        return {"max_point_wait_seconds": None, "max_point_elapsed_seconds": None}
+    points = [point for sample in samples for point in sample.point_timings.values()]
+    return {
+        "max_point_wait_seconds": max(p["wait_seconds"] for p in points),
+        "max_point_elapsed_seconds": max(p["elapsed_seconds"] for p in points),
+    }
 
 
 def validate_sample(row: dict[str, object], sample: BenchmarkSample) -> None:
@@ -336,6 +358,7 @@ def sample_from_result(
 
 __all__ = (
     "BenchmarkSample",
+    "point_maxima",
     "validate_sample",
     "stage_metrics",
     "stage_nfev",
