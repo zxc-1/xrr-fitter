@@ -146,6 +146,32 @@ def _peak_samples(q: np.ndarray, ideal: Curve) -> float | None:
     return float(np.min(widths) / PROBE_FACTOR) if widths.size else None
 
 
+def _eligibility(
+    q: np.ndarray,
+    ideal: Curve,
+    r: float,
+    *,
+    restriction: str | None = None,
+) -> tuple[str | None, float | None]:
+    values = np.asarray(q, dtype=float)
+    reason = restriction or _restriction(values, r)
+    if reason:
+        return reason, None
+    samples = _peak_samples(values, ideal)
+    return ("peak_undersampled" if samples is not None and samples < MIN_PEAK_SAMPLES else None), samples
+
+
+def eligibility_reason(
+    q: np.ndarray,
+    ideal: Curve,
+    r: float,
+    *,
+    restriction: str | None = None,
+) -> str | None:
+    """Return the shared screen eligibility decision without evaluating the exact kernel."""
+    return _eligibility(q, ideal, r, restriction=restriction)[0]
+
+
 def compare_relative(
     q: np.ndarray,
     ideal: Curve,
@@ -162,10 +188,7 @@ def compare_relative(
     exact = exact_gaussian_smear(q, ideal, r) if exact_evaluator is None else exact_evaluator()
     exact_seconds = perf_counter() - start
     start = perf_counter()
-    reason = restriction or _restriction(q, r)
-    samples = None if reason else _peak_samples(q, ideal)
-    if samples is not None and samples < MIN_PEAK_SAMPLES:
-        reason = "peak_undersampled"
+    reason, samples = _eligibility(q, ideal, r, restriction=restriction)
     if reason:
         return Comparison(exact, exact, reason, exact_seconds, perf_counter() - start, 0.0, samples)
     curve, info = _integrate(q, ideal, r, 1)
