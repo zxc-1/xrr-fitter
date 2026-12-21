@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import pytest
 from PySide6.QtCore import Qt
 from tests.gui.fit_feedback_cases import with_checkpoint
 from tests.gui.test_fit_progress import _FakeJob, _project
@@ -9,6 +10,53 @@ from tests.gui.test_fit_progress import _FakeJob, _project
 import xrr_fitter.api as api
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.fitting.panel import FitPanel
+
+
+def _cancel_run(panel, job, *, stages=(), once=False, checkpoint=False):
+    assert panel.start_fit(multistart_once=once)
+    for stage in stages:
+        panel.controller.progress_changed.emit(api.FitProgress("curve-0", stage, 1, 3, 1.0, "search"))
+    if checkpoint:
+        panel._publish_checkpoint(with_checkpoint(panel.document.project))
+    panel.request_cancel()
+    job.events = (api.OperationEvent(0, "cancelled", cancellation="requested"), api.OperationEvent(1, "stopped"))
+    panel.controller.poll_now()
+    return panel.status_text()
+
+
+@pytest.mark.parametrize(
+    "strategy, once, stages",
+    [("local", False, ()), (None, True, ()), ("smart", False, ("local",)), ("smart", False, ("multistart",))],
+)
+def test_cancel_refinement_without_checkpoint_explains_restart(qtbot, tmp_path, monkeypatch, strategy, once, stages):
+    project = _project(tmp_path)
+    project = replace(project, fit_config=replace(project.fit_config, manual_strategy=strategy))
+    panel = FitPanel(ProjectDocument(project))
+    qtbot.addWidget(panel)
+    job = _FakeJob()
+    monkeypatch.setattr(api, "start_fit_job", lambda *_a, **_k: job)
+
+    text = _cancel_run(panel, job, stages=stages, once=once)
+    assert "本次未产生检查点" in text
+    assert "不能从迭代中途恢复，需从本次起点重新计算" in text
+    assert "可从中恢复" not in text and "冻结" not in text
+
+
+def test_cancellation_tracks_escalation_checkpoint_and_next_run(qtbot, tmp_path, monkeypatch):
+    panel = FitPanel(ProjectDocument(_project(tmp_path)))
+    qtbot.addWidget(panel)
+    jobs = [_FakeJob() for _ in range(4)]
+    pending = iter(jobs)
+    monkeypatch.setattr(api, "start_fit_job", lambda *_a, **_k: next(pending))
+    plain = "已取消：按请求停止，本次未产生检查点"
+    assert "重新计算" in _cancel_run(panel, jobs[0], once=True)
+    assert _cancel_run(panel, jobs[1]) == plain
+    assert panel.set_fit_intent(strategy="smart")
+    assert _cancel_run(panel, jobs[2], stages=("local", "multistart", "A")) == plain
+    assert (
+        _cancel_run(panel, jobs[3], stages=("local",), checkpoint=True)
+        == "已取消：按请求停止，已保存检查点，可从中恢复"
+    )
 
 
 def _running_panel(qtbot, tmp_path, monkeypatch):

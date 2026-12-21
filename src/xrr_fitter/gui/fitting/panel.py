@@ -20,16 +20,14 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import messages, theme
 from xrr_fitter.gui.document import ProjectDocument, dropped_fit_work
-from xrr_fitter.gui.fit_intent import (
-    api_intent_kwargs,
-    effective_gui_intent,
-)
+from xrr_fitter.gui.fit_intent import effective_gui_intent
 from xrr_fitter.gui.fitting.controller import FitController
 from xrr_fitter.gui.fitting.intent_controls import IntentControls
 from xrr_fitter.gui.fitting.metrics import LiveMetricsView
 from xrr_fitter.gui.fitting.outcome import fit_result_feedback
+from xrr_fitter.gui.fitting.preflight_diff import FitRequest, PreflightGuard
 from xrr_fitter.gui.fitting.progress import ProgressView
-from xrr_fitter.gui.fitting.studio_timeline import StudioStageTimeline
+from xrr_fitter.gui.fitting.studio_timeline import DIRECT_STAGES, StudioStageTimeline
 from xrr_fitter.gui.noise import NOISE_MODE_LABELS, NOISE_MODE_REQUIREMENTS
 from xrr_fitter.gui.project import dialogs
 from xrr_fitter.gui.studio_icons import studio_icon
@@ -79,6 +77,7 @@ class FitPanel(QWidget):
         self._preview_flush.setInterval(round(1000 * self.PREVIEW_MIN_INTERVAL_S))
         self._preview_flush.timeout.connect(self._flush_preview)
         self._checkpoint_saved = False
+        self._direct_refinement = False
         # 本次运行是否已写回过文档：之后的检查点与结果并进那一格撤销，不再另开。与项目里有没有
         # 检查点（``_checkpoint_saved``）是两回事——回滚发布的项目照样是一次写回。
         self._run_written_back = False
@@ -102,6 +101,7 @@ class FitPanel(QWidget):
             "尚未检查自动拟合条件",
         )
         self._build_controls()
+        self._preflight = PreflightGuard(self)
         if self.progress_view.studio_hero is not None:
             self.progress_view.studio_hero.skip_button.clicked.connect(self.skip_button.click)
         self._connect_controller()
@@ -320,6 +320,12 @@ class FitPanel(QWidget):
 
     def _project_skip_state(self, progress: api.FitProgress) -> None:
         self._skip_available = progress.stage in {"A", "B", "C", "D", "E"}
+        # Smart runs may escalate to global search. Analysis frames do not
+        # change which search would have to restart after cancellation.
+        if progress.stage in DIRECT_STAGES:
+            self._direct_refinement = True
+        elif self._skip_available:
+            self._direct_refinement = False
         self._refresh_controls()
 
     def _project_preview(self, progress: api.FitProgress) -> None:
@@ -374,23 +380,12 @@ class FitPanel(QWidget):
         return self.status_label.text()
 
     def start_fit(self, _checked: bool = False, checkpoint_path=None, *, multistart_once: bool = False) -> bool:
-        kwargs = api_intent_kwargs(
-            self.document.project.fit_config,
-            automatic=False,
-            batch_mode=self.document.project.batch_mode,
-        )
-        readiness = api.preflight_fit(self.document.project, **kwargs)
-        self._readiness = readiness
-        self._show_readiness()
-        if not readiness.ready:
-            self._refresh_controls()
+        request = FitRequest(self.document.project, automatic=False, multistart_once=multistart_once)
+        if not self._preflight.approve(request):
             return False
         layout = self._joint_layout()
-        members = tuple(dataset.dataset_id for dataset in self.document.project.datasets)
-        self._prepare_run(members, layout, "manual" if layout is None else "joint")
-        if multistart_once:
-            kwargs["multistart_once"] = True
-        return self.controller.start_fit(self.document.project, checkpoint_path, **kwargs)
+        self._prepare_run(request, layout, "manual" if layout is None else "joint")
+        return self.controller.start_fit(request.project, checkpoint_path, **request.worker_kwargs())
 
     def _toggle_pause(self) -> None:
         """Report the request, not an unobserved acknowledgement from all workers."""
@@ -456,21 +451,15 @@ class FitPanel(QWidget):
     ) -> bool:
         if isinstance(import_batch_id, bool):
             import_batch_id = None
-        kwargs = api_intent_kwargs(
-            self.document.project.fit_config,
-            automatic=True,
-            batch_mode=self.document.project.batch_mode,
-        )
-        readiness = api.preflight_automatic_fit(self.document.project, import_batch_id, **kwargs)
-        self._automatic_readiness = readiness
-        self._show_readiness(readiness)
-        if not readiness.ready:
-            self._refresh_controls()
+        request = FitRequest(self.document.project, automatic=True, batch_id=import_batch_id)
+        if not self._preflight.approve(request):
             return False
-        self._prepare_run(self._automatic_members(import_batch_id), None, "automatic")
-        return self.controller.start_automatic_fit(self.document.project, import_batch_id, checkpoint_path, **kwargs)
+        self._prepare_run(request, None, "automatic")
+        return self.controller.start_automatic_fit(
+            request.project, import_batch_id, checkpoint_path, **request.worker_kwargs()
+        )
 
-    def _prepare_run(self, members: tuple[str, ...], layout: object | None, route: str) -> None:
+    def _prepare_run(self, request: FitRequest, layout: object | None, route: str) -> None:
         self.review_actions.hide()
         self._preview_last_emit = None
         self._drop_pending_preview()
@@ -479,24 +468,15 @@ class FitPanel(QWidget):
         self.progress_view.reset()
         self.progress_view.set_weighting(route)
         intent = effective_gui_intent(
-            self.document.project.fit_config,
-            automatic=route == "automatic",
-            batch_mode=self.document.project.batch_mode,
+            request.project.fit_config,
+            automatic=request.automatic,
+            batch_mode=request.project.batch_mode,
         )
+        self._direct_refinement = request.multistart_once or intent.strategy == "local"
         self.progress_view.set_intent(intent.batch_fit_mode, intent.strategy)
-        self.progress_view.set_members(members)
+        self.progress_view.set_members(request.members)
         self.progress_view.set_joint_layout(layout)
         self._reset_metrics(layout)
-
-    def _automatic_members(self, import_batch_id: str | None) -> tuple[str, ...]:
-        runnable = {api.AutomaticStatus.PENDING, api.AutomaticStatus.REFINING, api.AutomaticStatus.REVIEW}
-        return tuple(
-            dataset.dataset_id
-            for dataset in self.document.project.datasets
-            if dataset.automation.role is not api.AutomaticRole.MANUAL
-            and dataset.automation.status in runnable
-            and (import_batch_id is None or dataset.automation.import_batch_id == import_batch_id)
-        )
 
     def _reset_metrics(self, layout: object | None) -> None:
         """Clear last run's readings and name the datasets a joint run shares.
@@ -582,6 +562,10 @@ class FitPanel(QWidget):
         # possible instead of making them guess.
         if self._checkpoint_saved:
             hint = "，已保存检查点，可从中恢复"
+        elif self._direct_refinement:
+            hint = "，本次未产生检查点。不能从迭代中途恢复，需从本次起点重新计算。"
+            if self.intent_controls.history_read.isChecked():
+                hint += "若使用历史初值，请在重算前核对起点。"
         else:
             hint = "，本次未产生检查点"
         self._show_status(f"已取消：{messages.cancellation_text(reason)}{hint}", kind="warn")
@@ -646,6 +630,7 @@ class FitPanel(QWidget):
         self._refresh_controls()
 
     def _check_readiness(self) -> None:
+        self._automatic_batch_id: str | None = None
         try:
             self._readiness = api.preflight_fit(self.document.project)
             self._automatic_readiness = api.preflight_automatic_fit(self.document.project)

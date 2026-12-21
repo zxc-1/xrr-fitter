@@ -347,6 +347,23 @@ def test_fit_controller_progress_frames_survive_across_durable_events(
     assert ordered == [("A", 2), "checkpoint", ("B", 2)]
 
 
+def test_default_poll_stays_responsive_through_first_refinement_then_backs_off(qtbot, monkeypatch):
+    from xrr_fitter.gui.fitting.controller import FitController
+
+    job = _FakeJob()
+    monkeypatch.setattr(api, "start_fit_job", lambda *_args, **_kwargs: job)
+    controller = FitController()
+    controller.start_fit(api.new_project(), strategy="local")
+    active = controller.timer.interval()
+    for _ in range(5000 // active):
+        controller.poll_now()
+        assert controller.timer.interval() == active
+    for _ in range(5000 // active):
+        controller.poll_now()
+    assert controller.timer.interval() > active
+    controller._finish()
+
+
 def test_poll_backs_off_after_consecutive_empty_polls(qtbot, monkeypatch) -> None:
     """Idle silence must widen the poll interval to stop 40Hz busy-polling."""
     from xrr_fitter.gui.fitting.controller import FitController

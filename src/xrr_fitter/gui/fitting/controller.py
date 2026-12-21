@@ -32,7 +32,8 @@ class FitController(QObject):
         *,
         poll_interval_ms: int = 250,
         idle_poll_interval_ms: int = 1000,
-        backoff_after_empty_polls: int = 8,
+        # Allow six seconds for process startup and the first completed refinement.
+        backoff_after_empty_polls: int = 24,
     ) -> None:
         super().__init__(parent)
         self._job: object | None = None
