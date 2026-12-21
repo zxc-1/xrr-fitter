@@ -151,14 +151,14 @@ def test_exclusion_stays_with_original_library_and_only_after_projection_succeed
 def test_exclusion_error_is_visible_and_other_new_records_are_still_excluded(qtbot, tmp_path, library, monkeypatch):
     store = HistoryStore(library)
     panel = _accept(qtbot, tmp_path, monkeypatch, store, history_record("a"), history_record("b"))
-    exclude = HistoryStore.exclude
+    exclude = HistoryStore.exclude_publication
 
-    def deny_first(self, record_id):
+    def deny_first(self, record_id, publication):
         if record_id == "a":
             raise PermissionError(f"read-only {library}")
-        return exclude(self, record_id)
+        return exclude(self, record_id, publication)
 
-    monkeypatch.setattr(HistoryStore, "exclude", deny_first)
+    monkeypatch.setattr(HistoryStore, "exclude_publication", deny_first)
     assert panel.document.undo()
     assert "历史排除失败" in panel.status_text() and "read-only" in panel.status_text()
     assert str(library) not in panel.status_text()
@@ -174,3 +174,18 @@ def test_replacing_document_discards_undo_ownership_without_exclusion(qtbot, tmp
     document.adopt_operation_result(fitted)
     assert document.undo() and not document.can_undo
     assert store.read() == (record,)
+
+
+def test_undo_uses_the_published_run_without_decoding_unrelated_history(qtbot, tmp_path, library, monkeypatch):
+    store = HistoryStore(library)
+    own = history_record("same")
+    unrelated = replace(own, run_id="unrelated")
+    assert store.publish(unrelated)
+    document = _accept(qtbot, tmp_path, monkeypatch, store, own).document
+    with monkeypatch.context() as patch:
+        patch.setattr(HistoryStore, "read", lambda *_a, **_k: pytest.fail("undo loaded the entire library"))
+        assert document.undo()
+    assert {(record.run_id, record.excluded) for record in store.read()} == {
+        (own.run_id, True),
+        (unrelated.run_id, False),
+    }

@@ -180,3 +180,34 @@ def test_rebuild_delete_and_repeat_publication_are_serialized(library):
     assert deleted and not republished
     assert qualified(library, signature="film") == api.list_fit_history() == (other,)
     assert len(_refs(library.root)) == 1
+
+
+def test_withdraw_owned_publication_skips_unrelated_records_even_if_an_id_repeats(library, monkeypatch):
+    published = history_record("same", members=("a", "b"))
+    sibling = replace(published, run_id="previous")
+    for record in (published, sibling):
+        assert library.publish(record)
+    target = library._path_for(published)
+    original = library._read_path
+
+    def owned_only(path):
+        assert path == target
+        return original(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(library, "_read_path", owned_only)
+        assert library.exclude_publication(published.record_id, published.idempotency_key)
+        assert not library.exclude_publication(published.record_id, published.idempotency_key)
+    assert qualified(library) == (sibling,)
+    assert not library.publish(published)
+
+
+def test_withdraw_rejects_mismatched_publication_and_preserves_manual_deletion(library):
+    record = history_record()
+    assert library.publish(record)
+    with pytest.raises(ValueError, match="identity"):
+        library.exclude_publication("unrelated", record.idempotency_key)
+    assert qualified(library) == (record,)
+    assert library.delete(record.record_id, confirmed=True)
+    assert not library.exclude_publication(record.record_id, record.idempotency_key)
+    assert not library.publish(record)

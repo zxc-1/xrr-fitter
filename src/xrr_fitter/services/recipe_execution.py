@@ -7,6 +7,7 @@ from functools import partial
 from uuid import uuid4
 
 from xrr_fitter.evaluation import EvaluationConstraintError, encode_physical_vector, evaluate_model
+from xrr_fitter.io.fit_history import PublicationKey
 from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus
 from xrr_fitter.model.fit_history import FitHistoryRecord
 from xrr_fitter.model.fit_intent import FIT_INTENTS
@@ -31,12 +32,12 @@ class PendingFit:
     result: ProjectFitResult
     records: tuple[tuple[str, FitHistoryRecord], ...]
 
-    def publish(self, store, *, published_ids: list[str] | None = None):
+    def publish(self, store, *, publications: list[tuple[str, PublicationKey]] | None = None):
         warnings = []
         for dataset_id, record in self.records:
             try:
-                if publish(store, record) and published_ids is not None:
-                    published_ids.append(record.record_id)
+                if publish(store, record) and publications is not None:
+                    publications.append((record.record_id, record.idempotency_key))
             except (OSError, TypeError, ValueError) as error:
                 warnings.append(f"{dataset_id}: 拟合完成，历史保存失败：{_error_text(store, error)}")
         return replace(self.result, warnings=(*self.result.warnings, *warnings)) if warnings else self.result

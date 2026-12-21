@@ -17,7 +17,7 @@ from pathlib import Path
 from queue import Empty
 from time import monotonic
 
-from xrr_fitter.io.fit_history import HistoryStore
+from xrr_fitter.io.fit_history import HistoryStore, PublicationKey
 from xrr_fitter.model.analysis import McmcConfig
 from xrr_fitter.model.operations import OperationError, OperationEvent
 from xrr_fitter.model.project import XrrProject
@@ -185,16 +185,16 @@ def _event(sequence: int, kind: str, payload) -> OperationEvent:
     return OperationEvent(sequence, kind, **{kind if kind != "cancelled" else "cancellation": payload})
 
 
-def _exclude_published_history(root: Path, record_ids: tuple[str, ...]) -> tuple[str, ...]:
+def _exclude_published_history(root: Path, publications: tuple[tuple[str, PublicationKey], ...]) -> tuple[str, ...]:
     # Searching for initial values can be off even when archiving is on.
     # Use the original library with management access, independent of later settings.
     store = HistoryStore(root)
     warnings = []
-    for record_id in record_ids:
+    for record_id, publication in publications:
         try:
             # A user may have already excluded or removed the record in the
             # history dialog. Both leave nothing eligible for undo to withdraw.
-            store.exclude(record_id)
+            store.exclude_publication(record_id, publication)
         except (OSError, TypeError, ValueError) as error:
             detail = str(error).replace(str(root), "<history>")
             warnings.append(f"{record_id}：{detail}")
@@ -356,11 +356,11 @@ class OperationJob:
         if self._confirmed_fit is None:
             # Another writer can win publication of the same record. Only the
             # store's successful insert gives this job ownership for undo.
-            published_ids: list[str] = []
-            self._confirmed_fit = pending.publish(self._store, published_ids=published_ids)
-            if published_ids:
+            publications: list[tuple[str, PublicationKey]] = []
+            self._confirmed_fit = pending.publish(self._store, publications=publications)
+            if publications:
                 self._fit_history_undo = partial(
-                    _exclude_published_history, self._store.root.absolute(), tuple(published_ids)
+                    _exclude_published_history, self._store.root.absolute(), tuple(publications)
                 )
         return self._confirmed_fit
 

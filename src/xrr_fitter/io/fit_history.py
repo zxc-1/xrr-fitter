@@ -15,6 +15,8 @@ from xrr_fitter.io.history_snapshot import SCHEMA_VERSION, encode_record, hydrat
 from xrr_fitter.io.project_codec import atomic_replace_bytes
 from xrr_fitter.model.fit_history import FitHistoryRecord
 
+PublicationKey = tuple[str, str, tuple[str, ...]]
+
 
 def _canonical(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -221,7 +223,10 @@ class HistoryStore:
         return _checked(self.root / "records")
 
     def _path_for(self, record: FitHistoryRecord) -> Path:
-        key = sha256(_canonical(record.idempotency_key)).hexdigest()
+        return self._publication_path(record.idempotency_key)
+
+    def _publication_path(self, publication: PublicationKey) -> Path:
+        key = sha256(_canonical(publication)).hexdigest()
         return self._record_dir() / f"{key}.json"
 
     def publish(self, record: FitHistoryRecord) -> bool:
@@ -269,6 +274,10 @@ class HistoryStore:
         """Withdraw a complete record, keeping it available for manual inspection."""
         return self._revoke(record_id, delete=False)
 
+    def exclude_publication(self, record_id: str, publication: PublicationKey) -> bool:
+        """Undo only this job's insertion, without loading unrelated records."""
+        return self._revoke(record_id, delete=False, publication=publication)
+
     def delete(self, record_id: str, *, confirmed: bool = False) -> bool:
         if not isinstance(confirmed, bool):
             raise TypeError("confirmed must be boolean")
@@ -280,11 +289,22 @@ class HistoryStore:
             raise ValueError("ambiguous history record id")
         return matches[0] if matches else None
 
-    def _revoke(self, record_id: str, *, delete: bool) -> bool:
+    def _published_record(self, record_id: str, publication: PublicationKey) -> FitHistoryRecord | None:
+        path = _checked(self._publication_path(publication))
+        if not path.exists():
+            return None
+        record = self._read_path(path)
+        if record.record_id != record_id or record.idempotency_key != publication:
+            raise ValueError("history publication identity mismatch")
+        return record
+
+    def _revoke(self, record_id: str, *, delete: bool, publication: PublicationKey | None = None) -> bool:
         if not self.read_enabled or not self.write_enabled or not self._record_dir().exists():
             return False
         with _writer(self._record_dir().parent):
-            record = self._find_record(record_id)
+            record = (
+                self._find_record(record_id) if publication is None else self._published_record(record_id, publication)
+            )
             if record is None:
                 return False
             path = self._path_for(record)
