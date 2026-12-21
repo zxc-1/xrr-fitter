@@ -558,7 +558,12 @@ def _joint_fit(
             )
             for dataset, result in zip(working.datasets, fit_results, strict=True)
         )
-        working = replace(working, datasets=datasets)
+        # Candidate IDs belong to the previous fit until the whole group is replaced.
+        working = replace(
+            working,
+            datasets=datasets,
+            ui_state=replace(working.ui_state, selected_candidate_ids=()),
+        )
     except Exception as error:
         return _joint_failure(project, error, working=working)
     values = tuple(

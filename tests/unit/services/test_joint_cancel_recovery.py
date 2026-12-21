@@ -100,8 +100,7 @@ def _fitted_joint(root, strategy):
     return result.updated_project
 
 
-def test_cancel_before_first_joint_checkpoint_keeps_results_and_selection_on_reopen(tmp_path):
-    project = api.select_candidate(_fitted_joint(tmp_path / "local", "local"), "left", "local-0")
+def _cancel_and_reopen(project, tmp_path):
     snapshots = []
     result = fitting.fit_worker_handler(project, None, snapshots.append, lambda: True)
 
@@ -113,14 +112,50 @@ def test_cancel_before_first_joint_checkpoint_keeps_results_and_selection_on_reo
     path = tmp_path / "stopped.xrrproj.json"
     api.save_project(saved, path)
     reopened = api.load_project(path)
-    assert reopened.ui_state.selected_candidate_ids == (("left", "local-0"),)
     assert project_to_dict(reopened)["datasets"] == project_to_dict(project)["datasets"]
+    return reopened
 
 
-def test_joint_numerical_failure_clears_results_checkpoints_and_selections(tmp_path, monkeypatch):
-    fitted = _fitted_joint(tmp_path / "global", "global")
-    assert all(d.checkpoint.stage == "E" for d in fitted.datasets)
-    project = api.select_candidate(fitted, "left", fitted.datasets[0].last_valid_result.best_candidate.candidate_id)
+def test_cancel_before_first_joint_checkpoint_keeps_results_and_selection_on_reopen(tmp_path):
+    project = api.select_candidate(_fitted_joint(tmp_path / "local", "local"), "left", "local-0")
+    reopened = _cancel_and_reopen(project, tmp_path)
+    assert reopened.ui_state.selected_candidate_ids == (("left", "local-0"),)
+
+
+def _reopen_after_multistart(tmp_path):
+    initial = joint._custom(joint._project(tmp_path / "local"))
+    local, _ = resolve_fit(initial, strategy="local", batch_fit_mode="custom-joint")
+    fitted = fitting.fit_worker_handler(local, None, None, None, multistart_once=True)
+    project = api.select_candidate(fitted.updated_project, "left", "local-1")
+    project = api.select_candidate(project, "right", "local-0")
+    reopened = _cancel_and_reopen(project, tmp_path)
+    assert reopened.ui_state.selected_candidate_ids == (("left", "local-1"), ("right", "local-0"))
+    return reopened
+
+
+def test_reopened_joint_publishes_new_local_results_without_previous_selections(tmp_path):
+    project = _reopen_after_multistart(tmp_path)
+    result = api.fit_project(project, history_read=False, history_write=False)
+
+    assert not result.cancelled
+    assert all(row.fit_result.best_candidate is not None for row in result.datasets), result.warnings
+    updated = result.updated_project
+    assert updated.refinement_restart is None
+    assert updated.ui_state == replace(project.ui_state, selected_candidate_ids=())
+    assert [d.dataset_id for d in updated.datasets] == ["left", "right"]
+    for dataset in updated.datasets:
+        (candidate,) = dataset.last_valid_result.candidates
+        assert candidate.candidate_id == "local-0" and candidate.valid
+
+
+@pytest.mark.parametrize("strategy", ["global", "local"])
+def test_joint_numerical_failure_clears_results_checkpoints_and_selections(tmp_path, monkeypatch, strategy):
+    if strategy == "local":
+        project = _reopen_after_multistart(tmp_path)
+    else:
+        fitted = _fitted_joint(tmp_path / "global", "global")
+        assert all(d.checkpoint.stage == "E" for d in fitted.datasets)
+        project = api.select_candidate(fitted, "left", fitted.datasets[0].last_valid_result.best_candidate.candidate_id)
 
     def fail_analysis(*args, **kwargs):
         raise FloatingPointError("joint analysis failed")
