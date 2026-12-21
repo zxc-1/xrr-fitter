@@ -564,6 +564,11 @@ def test_derived_advisory_codes_are_shared_and_exclude_physical_failures() -> No
     codes = _module().RESIDUAL_ADVISORY_CODES
     assert isinstance(codes, frozenset)
     assert codes == frozenset(
-        {"suspected_unmodeled_footprint", "suspected_diffuse_background", "surface_thin_layer_residual"}
+        {
+            "suspected_unmodeled_footprint",
+            "suspected_diffuse_background",
+            "surface_thin_layer_residual",
+            "gaussian_residual_excess",
+        }
     )
     assert "nevot_croce_applicability_exceeded" not in codes

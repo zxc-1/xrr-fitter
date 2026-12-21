@@ -49,8 +49,10 @@ def _summaries(stdout):
     return {row["dataset_id"]: row for row in map(json.loads, stdout.splitlines()) if row.get("type") == "fit_summary"}
 
 
-@pytest.mark.parametrize("build", [_fast_single_project, _joint_project])
-def test_smart_escalation_separates_actual_search_from_selected_report(tmp_path, build):
+@pytest.mark.parametrize(
+    "build,selected", [(_fast_single_project, ["local", "multistart"]), (_joint_project, list("ABCDE"))]
+)
+def test_smart_escalation_separates_actual_search_from_selected_report(tmp_path, build, selected):
     project = build()
     path = tmp_path / "smart.xrrproj.json"
     api.save_project(project, path)
@@ -61,7 +63,8 @@ def test_smart_escalation_separates_actual_search_from_selected_report(tmp_path,
     summaries = _summaries(result.stdout)
     assert set(summaries) == set(members)
     for row in summaries.values():
-        assert row["stages"] == list("ABCDE")
+        assert row["stages"] == selected
+        assert [d["action"] for d in row["decisions"]] == ["multistart", "global"]
         assert row["executed_stages"] == ["local", "multistart", *"ABCDE"]
         assert row["members"] == members
 

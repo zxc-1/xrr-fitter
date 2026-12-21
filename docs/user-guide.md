@@ -736,6 +736,16 @@ export_result(result, output_dir, *, formats=DEFAULT_FORMATS)
 与最终候选保留的阶段摘要分开；未执行的跳过阶段不计入。采用历史补值时只记录匿名
 来源 ID 和本次采用的初值，不导出历史库目录。旧工程没有执行记录时不会补造。
 
+### 回到原搜索路径
+
+升级前先另存工程，保留一份未经新版保存的原件。用副本核对文件范围、批量方式、共享
+约束、种子和边界，撤销不需要的临时窄窗；选择「深度全局」，关闭「自动查找」和
+「自动留档」。命令行为 `xrr-fitter-cli fit <副本> --strategy global --no-history-read --no-history-write`。
+要回到串行求解，把副本的 `fit_config.local_workers` 设为 `1`。不要继续不同设置下的
+检查点；选择重新开始，并在结果中核对实际阶段。快速卷积仅用于离线实验，生产路径仍用
+精确积分。以上设置不会删除历史。要恢复旧版实现，请用已验证的旧版构建打开升级前的
+原件，另存结果；不要让旧版覆盖新版工程，也不要假定它能读取新增字段。
+
 `OperationJob` 提供只读 `pid`/`is_running` 以及 `poll()`、`cancel()`、
 `force_stop()`、`close()`。调用者应显式处理异常、`ProjectValidation`、`FitReadiness`、
 cancelled/untrusted result、`OperationError` 和 export 错误。服务不提供吞异常、
