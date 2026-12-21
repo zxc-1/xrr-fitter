@@ -58,6 +58,8 @@ def test_protocol_pins_the_actual_quality_gate_and_split(bench):
         "src/xrr_fitter/model/search.py",
         "src/xrr_fitter/evaluation_statistics.py",
         "src/xrr_fitter/services/fitting.py",
+        "src/xrr_fitter/services/strategy_comparison.py",
+        "src/xrr_fitter/fit/stage_comparison.py",
         "src/xrr_fitter/services/fitting_phases/smart_starts.py",
     } <= protocol["source_sha256"].keys()
 

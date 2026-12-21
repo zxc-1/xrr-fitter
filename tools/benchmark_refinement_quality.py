@@ -80,6 +80,8 @@ def protocol():
         "analysis/roughness_quality",
         "analysis/boundaries",
         "services/fit_strategy",
+        "services/strategy_comparison",
+        "fit/stage_comparison",
         "analysis/diagnostics",
         "analysis/residual_calibration",
         "analysis/residual_statistics",
