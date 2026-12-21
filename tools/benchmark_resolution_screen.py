@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import platform
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from time import perf_counter
@@ -19,10 +20,31 @@ from time import perf_counter
 import numpy as np
 
 from xrr_fitter.physics.parratt import parratt_reflectivity
-from xrr_fitter.physics.resolution import gaussian_smear
 from xrr_fitter.physics.stack import expand_structure
 
-MAX_SCREEN_QUERY_VALUES = 8192
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.resolution_screen_grid import (  # noqa: E402
+    MAX_R,
+    _screen_kernel,
+    compare_relative,
+    exact_gaussian_smear,
+    log_grid_screen,
+)
+from tools.resolution_screen_metrics import ranking  # noqa: E402
+from tools.resolution_screen_study import run_synthetic  # noqa: E402
+
+__all__ = [
+    "_screen_kernel",
+    "exact_gaussian_smear",
+    "log_grid_screen",
+    "screen_allowed",
+    "build_comparison_report",
+    "run_benchmark",
+    "run_synthetic",
+]
 
 
 def screen_allowed(
@@ -35,71 +57,7 @@ def screen_allowed(
 ) -> bool:
     """Return whether the experimental screen may be used for one purpose."""
 
-    return purpose == "screen" and q_only and constant_relative and peaks_resolved and math.isfinite(r) and r > 0.0
-
-
-def _validated_log_grid(q: np.ndarray, r: float) -> tuple[np.ndarray, float]:
-    values = np.asarray(q, dtype=float)
-    if values.ndim != 1 or values.size < 3 or np.any(~np.isfinite(values)) or np.any(values <= 0.0):
-        raise ValueError("q grid must be positive")
-    if not math.isfinite(r) or r <= 0.0:
-        raise ValueError("relative width must be positive")
-    log_q = np.log(values)
-    spacing = np.diff(log_q)
-    if np.any(spacing <= 0.0) or not np.allclose(spacing, spacing[0], rtol=2e-8, atol=2e-12):
-        raise ValueError("q grid must be uniform log q")
-    return values, float(spacing[0])
-
-
-def _screen_kernel(r: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
-    half_width = max(8.0 * r, 8.0 * spacing)
-    count = max(257, int(math.ceil(2.0 * half_width / spacing)) + 1)
-    count = count if count % 2 else count + 1
-    t = np.linspace(-half_width, half_width, count)
-    exp_t = np.exp(t)
-    with np.errstate(over="ignore", under="ignore"):
-        weights = exp_t * (np.exp(-((exp_t - 1.0) ** 2) / (2.0 * r**2)) + np.exp(-((exp_t + 1.0) ** 2) / (2.0 * r**2)))
-    weights /= np.trapezoid(weights, t)
-    return t, weights
-
-
-def log_grid_screen(
-    q: np.ndarray,
-    ideal_reflectivity: Callable[[np.ndarray], np.ndarray],
-    relative_sigma: float,
-) -> np.ndarray:
-    """Approximate q-domain Gaussian smearing on a uniform log-q grid."""
-
-    values, spacing = _validated_log_grid(q, relative_sigma)
-    ideal = np.asarray(ideal_reflectivity(values), dtype=float)
-    if ideal.shape != values.shape or np.any(~np.isfinite(ideal)):
-        raise ValueError("ideal_reflectivity must return finite values with q shape")
-    t, weights = _screen_kernel(relative_sigma, spacing)
-    log_q = np.log(values)
-    result = np.zeros_like(values)
-    chunk_size = max(1, MAX_SCREEN_QUERY_VALUES // t.size)
-    for start in range(0, values.size, chunk_size):
-        stop = min(start + chunk_size, values.size)
-        shifted = np.interp(
-            (log_q[start:stop, None] + t).ravel(),
-            log_q,
-            ideal,
-            left=ideal[0],
-            right=ideal[-1],
-        ).reshape(stop - start, t.size)
-        result[start:stop] = np.trapezoid(shifted * weights, t, axis=1)
-    return result
-
-
-def exact_gaussian_smear(
-    q: np.ndarray,
-    ideal_reflectivity: Callable[[np.ndarray], np.ndarray],
-    relative_sigma: float,
-) -> np.ndarray:
-    """Evaluate the existing adaptive 17/33/65 point resolution path."""
-
-    values = np.asarray(q, dtype=float)
-    return gaussian_smear(values, ideal_reflectivity, relative_sigma=relative_sigma, emit_warning=False)
+    return purpose == "screen" and q_only and constant_relative and peaks_resolved and 0.0 < r <= MAX_R
 
 
 def _relative_error(approximate: np.ndarray, exact: np.ndarray) -> np.ndarray:
@@ -186,41 +144,14 @@ def _candidate_retention(
 ) -> dict[str, int | float | None]:
     if exact_scores is None and approximate_scores is None and top_k is None:
         return {"candidate_top_k": None, "candidate_top_k_retained": None, "candidate_top_k_retention_fraction": None}
-    exact_values, approximate_values = _validated_candidate_scores(exact_scores, approximate_scores, top_k)
-    exact_top = set(np.argsort(exact_values)[:top_k].tolist())
-    approximate_top = set(np.argsort(approximate_values)[:top_k].tolist())
-    retained = len(exact_top & approximate_top)
-    return {
-        "candidate_top_k": int(top_k),
-        "candidate_top_k_retained": retained,
-        "candidate_top_k_retention_fraction": float(retained / top_k),
-    }
-
-
-def _validated_candidate_scores(
-    exact_scores: np.ndarray | None,
-    approximate_scores: np.ndarray | None,
-    top_k: int | None,
-) -> tuple[np.ndarray, np.ndarray]:
     if exact_scores is None or approximate_scores is None or top_k is None:
         raise ValueError("candidate scores and candidate_top_k must be provided together")
-    exact_values = np.asarray(exact_scores, dtype=float)
-    approximate_values = np.asarray(approximate_scores, dtype=float)
-    _validate_candidate_arrays(exact_values, approximate_values)
-    _validate_candidate_top_k(top_k, exact_values.size)
-    return exact_values, approximate_values
-
-
-def _validate_candidate_arrays(exact: np.ndarray, approximate: np.ndarray) -> None:
-    if exact.ndim != 1 or exact.shape != approximate.shape or exact.size == 0:
-        raise ValueError("candidate scores must be matching finite one-dimensional arrays")
-    if np.any(~np.isfinite(exact)) or np.any(~np.isfinite(approximate)):
-        raise ValueError("candidate scores must be matching finite one-dimensional arrays")
-
-
-def _validate_candidate_top_k(top_k: int, candidate_count: int) -> None:
-    if isinstance(top_k, bool) or top_k <= 0 or top_k > candidate_count:
-        raise ValueError("candidate_top_k must be within the candidate count")
+    ranks = ranking(exact_scores, approximate_scores, top_k)
+    return {
+        "candidate_top_k": int(top_k),
+        "candidate_top_k_retained": ranks["retained"],
+        "candidate_top_k_retention_fraction": ranks["retention_fraction"],
+    }
 
 
 def _candidate_scores(
@@ -229,20 +160,26 @@ def _candidate_scores(
     ideal: Callable[[np.ndarray], np.ndarray],
     relative_sigma: float,
     q_scales: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, float, float]:
+) -> tuple[np.ndarray, np.ndarray, float, float, int]:
     exact_scores = np.empty(q_scales.size, dtype=float)
     approximate_scores = np.empty(q_scales.size, dtype=float)
-    exact_started = perf_counter()
+    exact_seconds = approximate_seconds = 0.0
+    screened = 0
+    log_observed = np.log10(np.maximum(observed, 1e-300))
     for index, scale in enumerate(q_scales):
-        curve = exact_gaussian_smear(q, lambda values, scale=scale: ideal(values * scale), relative_sigma)
-        exact_scores[index] = np.mean(np.square(np.log10(np.maximum(curve, 1e-300)) - np.log10(observed)))
-    exact_seconds = perf_counter() - exact_started
-    approximate_started = perf_counter()
-    for index, scale in enumerate(q_scales):
-        curve = log_grid_screen(q, lambda values, scale=scale: ideal(values * scale), relative_sigma)
-        approximate_scores[index] = np.mean(np.square(np.log10(np.maximum(curve, 1e-300)) - np.log10(observed)))
-    approximate_seconds = perf_counter() - approximate_started
-    return exact_scores, approximate_scores, exact_seconds, approximate_seconds
+        pair = compare_relative(q, lambda values, scale=scale: ideal(values * scale), relative_sigma)
+        start = perf_counter()
+        exact_scores[index] = np.mean(np.square(np.log10(np.maximum(pair.exact, 1e-300)) - log_observed))
+        elapsed = pair.exact_seconds + (perf_counter() - start)
+        exact_seconds += elapsed
+        start = perf_counter()
+        approximate_scores[index] = np.mean(np.square(np.log10(np.maximum(pair.approximate, 1e-300)) - log_observed))
+        approximate_seconds += pair.screen_seconds + (perf_counter() - start)
+        if pair.reason == "eligible":
+            screened += 1
+        else:
+            approximate_seconds += pair.exact_seconds
+    return exact_scores, approximate_scores, exact_seconds, approximate_seconds, screened
 
 
 def _digest(path: Path) -> str:
@@ -280,22 +217,17 @@ def _sample_curve(
 
 def run_benchmark(sample: Path, points: int, relative_sigma: float, top_k: int) -> dict[str, object]:
     q, ideal, metadata = _sample_curve(sample, points, relative_sigma)
-    started = perf_counter()
-    exact = exact_gaussian_smear(q, ideal, relative_sigma)
-    exact_seconds = perf_counter() - started
-    started = perf_counter()
-    approximate = log_grid_screen(q, ideal, relative_sigma)
-    approximate_seconds = perf_counter() - started
+    pair = compare_relative(q, ideal, relative_sigma)
     candidate_scales = np.linspace(0.98, 1.02, 41)
-    candidate_exact, candidate_approximate, candidate_exact_seconds, candidate_approximate_seconds = _candidate_scores(
-        q, exact, ideal, relative_sigma, candidate_scales
+    candidate_exact, candidate_approximate, candidate_exact_seconds, candidate_approximate_seconds, count = (
+        _candidate_scores(q, pair.exact, ideal, relative_sigma, candidate_scales)
     )
     report = build_comparison_report(
         q=q,
-        exact=exact,
-        approximate=approximate,
-        exact_seconds=exact_seconds,
-        approximate_seconds=approximate_seconds,
+        exact=pair.exact,
+        approximate=pair.approximate,
+        exact_seconds=pair.exact_seconds,
+        approximate_seconds=pair.screen_seconds if pair.reason == "eligible" else 0.0,
         top_k=top_k,
         candidate_exact_scores=candidate_exact,
         candidate_approximate_scores=candidate_approximate,
@@ -309,6 +241,8 @@ def run_benchmark(sample: Path, points: int, relative_sigma: float, top_k: int) 
             "q_max": float(q[-1]),
             "candidate_parameter": "synthetic_q_scale",
             "candidate_count": int(candidate_scales.size),
+            "screen_reason": pair.reason,
+            "candidate_screened_count": count,
             "candidate_exact_seconds": candidate_exact_seconds,
             "candidate_approximate_seconds": candidate_approximate_seconds,
             **metadata,
@@ -319,18 +253,29 @@ def run_benchmark(sample: Path, points: int, relative_sigma: float, top_k: int) 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sample", type=Path, default=Path("examples/mo-si-periodic.xrrproj.json"))
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--sample", type=Path, default=Path("examples/mo-si-periodic.xrrproj.json"))
+    inputs.add_argument("--synthetic", action="store_true", help="Run the paired synthetic study without reading data")
+    parser.add_argument("--seed", type=int, default=1701)
     parser.add_argument("--points", type=int, default=1200)
     parser.add_argument("--relative-sigma", type=float, default=0.02)
-    parser.add_argument("--top-k", type=int, default=20)
+    parser.add_argument("--top-k", type=int, help="Sample-only diagnostic; synthetic K uses Stage E slots")
     parser.add_argument("--output", type=Path)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.synthetic and args.top_k is not None:
+        parser.error("--synthetic uses the Stage E population budget, not --top-k")
+    if args.top_k is None:
+        args.top_k = 20
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    report = run_benchmark(args.sample, args.points, args.relative_sigma, args.top_k)
-    encoded = json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2) + "\n"
+    if args.synthetic:
+        report = run_synthetic(args.points, args.seed, args.relative_sigma)
+    else:
+        report = run_benchmark(args.sample, args.points, args.relative_sigma, args.top_k)
+    encoded = json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2, allow_nan=False) + "\n"
     if args.output is None:
         print(encoded, end="")
     else:
