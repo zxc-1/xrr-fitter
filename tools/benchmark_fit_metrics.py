@@ -1,4 +1,14 @@
-"""Result metrics shared by the fit strategy benchmark tool."""
+"""Result metrics shared by the fit strategy benchmark tool.
+
+The measurement unit is a solve, not an exported curve. A manual joint
+result has one set of stage summaries projected onto all its members. For
+automatic runs the final reports can omit prefits; the caller observes those
+intermediate publications with the recovery work ledger as well.
+
+Keep three populations separate: selected measurements, actual joint trial
+members and accepted measurements. Routing labels alone cannot prove a trial
+ran, and trials that failed quality checks do not grow the accepted count.
+"""
 
 from __future__ import annotations
 
@@ -52,10 +62,24 @@ class BenchmarkSample:
     profile_count: int | None = None
     members: tuple[str, ...] = ()
     shared_parameters: tuple[str, ...] = ()
+    history_id: str | None = None
+    history_initials: tuple[tuple[str, float], ...] = ()
+    executed_stages: tuple[str, ...] = ()
+    final_objectives: tuple[tuple[str, float], ...] = ()
+    stage_nfev: tuple[tuple[str, int], ...] = ()
+    progress_span_seconds: tuple[tuple[str, float], ...] = ()
+    confidences: tuple[tuple[str, str], ...] = ()
+    skipped_stages: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
     process_start_seconds: float | None = None
     first_result_seconds: float | None = None
     report_seconds: float | None = None
     write_seconds: float | None = None
+    fixture_seconds: float | None = None
+    fit_call_seconds: float | None = None
+    process_peak_rss_bytes: int | None = None
+    workload: dict | None = None
+    physical_results: tuple[dict, ...] = ()
     error: str | None = None
 
     def __post_init__(self) -> None:
@@ -66,6 +90,12 @@ class BenchmarkSample:
             raise ValueError("point_count must be positive")
         if self.group_count is not None and self.group_count < 0:
             raise ValueError("group_count must be nonnegative or None")
+        if self.process_peak_rss_bytes is not None and self.process_peak_rss_bytes < 0:
+            raise ValueError("process_peak_rss_bytes must be nonnegative or None")
+        for name in ("fixture_seconds", "fit_call_seconds"):
+            value = getattr(self, name)
+            if value is not None:
+                _nonnegative_finite(value, name)
         _validate_optional_counts(self)
 
 
@@ -75,7 +105,13 @@ def validate_sample(row: dict[str, object], sample: BenchmarkSample) -> None:
         raise ValueError(f"point_count mismatch: expected {points}, got {sample.point_count}")
     if row.get("route") != sample.route:
         raise ValueError(f"route mismatch: expected {row.get('route')}, got {sample.route}")
-    expected = _expected_group_count(points, row.get("route"))
+    _validate_groups(sample)
+
+
+def _validate_groups(sample: BenchmarkSample) -> None:
+    if sample.status == "failed" and sample.error and sample.group_count is None:
+        return
+    expected = _expected_group_count(sample.point_count, sample.route)
     if expected is not None and sample.group_count != expected:
         raise ValueError(f"group_count mismatch: expected {expected}, got {sample.group_count}")
 
@@ -86,17 +122,40 @@ def _expected_group_count(points: object, route: object) -> object:
     return points if route == "batch-independent" else None
 
 
+def _solve_rows(result):
+    rows = getattr(getattr(result, "updated_project", None), "datasets", ())
+    return rows[:1] if getattr(result, "mode", None) == "joint" else rows
+
+
+def _summaries(result):
+    for row in _solve_rows(result):
+        yield from getattr(getattr(row, "last_valid_result", None), "stage_summaries", ())
+
+
 def stage_metrics(result: object) -> tuple[int | None, int | None]:
     updated = getattr(result, "updated_project", None)
     if updated is None:
         return None, None
-    summaries = []
-    for dataset in getattr(updated, "datasets", ()):
-        fit_result = getattr(dataset, "last_valid_result", None)
-        summaries.extend(getattr(fit_result, "stage_summaries", ()))
-    nfev = sum(getattr(summary, "total_nfev", 0) for summary in summaries)
+    nfev = sum(summary.total_nfev for summary in _summaries(result))
     explicit = getattr(result, "actual_forward_evaluations", None)
     return nfev, explicit if explicit is not None else getattr(updated, "actual_forward_evaluations", None)
+
+
+def stage_nfev(result: object) -> tuple[tuple[str, int], ...]:
+    totals: dict[str, int] = {}
+    for summary in _summaries(result):
+        totals[summary.stage] = totals.get(summary.stage, 0) + int(summary.total_nfev)
+    return tuple(sorted(totals.items()))
+
+
+def progress_stage_spans(observations: Sequence[tuple[str, float]]) -> tuple[tuple[str, float], ...]:
+    bounds: dict[str, tuple[float, float]] = {}
+    for stage, timestamp in observations:
+        if not stage or not math.isfinite(timestamp) or timestamp < 0.0:
+            raise ValueError("progress observations require named stages and finite nonnegative times")
+        first, last = bounds.get(stage, (timestamp, timestamp))
+        bounds[stage] = min(first, timestamp), max(last, timestamp)
+    return tuple((stage, last - first) for stage, (first, last) in sorted(bounds.items()))
 
 
 def _result_status(datasets: tuple[object, ...]) -> str:
@@ -189,6 +248,33 @@ def joint_evidence(
     return _manual_joint_evidence(result, members, datasets, denominator)
 
 
+def _executions(datasets):
+    executions = tuple(getattr(getattr(item, "last_valid_result", None), "execution", None) for item in datasets)
+    return tuple(value for value in executions if value is not None)
+
+
+def _execution_metrics(datasets):
+    executions = _executions(datasets)
+    history_ids = tuple(dict.fromkeys(value.history_id for value in executions if value.history_id is not None))
+    history_initials = tuple(
+        (str(name), float(value)) for execution in executions for name, value in execution.history_initials
+    )
+    executed_stages = tuple(dict.fromkeys(stage for execution in executions for stage in execution.executed_stages))
+    return history_ids, history_initials, executed_stages
+
+
+def _quality_metrics(datasets):
+    objectives, confidences = [], []
+    for item in datasets:
+        result = getattr(item, "last_valid_result", None)
+        if (winner := getattr(result, "best_candidate", None)) is not None:
+            objectives.append((str(item.dataset_id), float(winner.objective)))
+        confidence = getattr(getattr(result, "confidence", None), "value", None)
+        if confidence is not None:
+            confidences.append((str(item.dataset_id), str(confidence)))
+    return tuple(objectives), tuple(confidences)
+
+
 def sample_from_result(
     result: object,
     *,
@@ -206,14 +292,19 @@ def sample_from_result(
     actual, prefit, joint_members, denominator, reason = joint_evidence(
         result, route, members, datasets, progress_events
     )
-    shared = (
-        tuple(
-            f"{rule.sharing_key}:{member.parameter_name}"
-            for rule in getattr(project, "sharing_rules", ())
-            for member in rule.members
+    shared = tuple(
+        f"{rule.sharing_key}:{member.parameter_name}"
+        for rule in getattr(project, "sharing_rules", ())
+        for member in rule.members
+    )
+    history_ids, history_initials, executed_stages = _execution_metrics(datasets)
+    objectives, confidences = _quality_metrics(datasets)
+    skipped_stages = tuple(
+        dict.fromkeys(
+            str(stage)
+            for item in datasets
+            for stage in getattr(getattr(item, "last_valid_result", None), "skipped_stages", ())
         )
-        if project is not None
-        else ()
     )
     return BenchmarkSample(
         run_id=run_id,
@@ -231,6 +322,14 @@ def sample_from_result(
         forward_evaluations=evaluations,
         members=members,
         shared_parameters=shared,
+        history_id=history_ids[0] if len(history_ids) == 1 else None,
+        history_initials=history_initials,
+        executed_stages=executed_stages,
+        final_objectives=objectives,
+        stage_nfev=stage_nfev(result),
+        confidences=confidences,
+        skipped_stages=skipped_stages,
+        warnings=tuple(str(value) for value in getattr(result, "warnings", ())),
     )
 
 
@@ -238,6 +337,8 @@ __all__ = (
     "BenchmarkSample",
     "validate_sample",
     "stage_metrics",
+    "stage_nfev",
+    "progress_stage_spans",
     "joint_evidence",
     "sample_from_result",
     "_accepted_members",

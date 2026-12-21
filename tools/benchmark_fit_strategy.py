@@ -18,14 +18,16 @@ Automatic group labels describe routing and do not establish that a joint
 solver ran. Joint execution, prefit counts, cache reuse, and other unsupported
 measurements therefore remain null with an explanatory reason where needed.
 History read and write are explicitly disabled for every API call when the
-requested history mode is ``off``. Other history modes are reported as
-unimplemented until the API exposes a benchmarkable history contract.
+requested history mode is ``off``. Empty and hit modes use a temporary
+history directory, and hit status requires history identity and initial-value
+evidence returned by the fitting API.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import sys
 from collections import defaultdict
@@ -36,14 +38,16 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import xrr_fitter.api as api
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
-from benchmark_fit_metrics import BenchmarkSample, validate_sample  # noqa: E402
+from benchmark_fit_metrics import BenchmarkSample, progress_stage_spans, validate_sample  # noqa: E402
 from benchmark_fit_metrics import sample_from_result as _sample_from_result  # noqa: E402
+from benchmark_workload import physical_results, workload  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MASTER_SEED = 1701
@@ -93,6 +97,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=MASTER_SEED)
     parser.add_argument("--strategy", choices=("local", "smart", "global"), default="global")
     parser.add_argument("--history", choices=("off", "empty", "hit"), default="off")
+    parser.add_argument("--case", choices=("history-mo",))
     parser.add_argument("--workers", type=_positive_integer, default=1)
     parser.add_argument("--skip-profiles", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -130,12 +135,9 @@ def default_work_row(**overrides: object) -> dict[str, object]:
 
 
 def work_key(row: Mapping[str, object]) -> tuple[object, ...]:
-    """Return the compact key used for preview/history/route comparisons."""
+    """Return every measured dimension needed for an equivalent comparison."""
 
-    try:
-        return tuple(row[field] for field in WORK_KEY_FIELDS)
-    except KeyError as error:
-        raise ValueError(f"work row is missing key field: {error.args[0]}") from error
+    return complete_work_key(row)
 
 
 def complete_work_key(row: Mapping[str, object]) -> tuple[object, ...]:
@@ -228,13 +230,59 @@ def build_fixture(root: Path, count: int, *, skip_profiles: bool = False):
     )
 
 
+def _build_history_fixture(root: Path, measurement_seed: int):
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tests.support import automatic_recovery
+
+    root.mkdir(parents=True, exist_ok=True)
+    path = automatic_recovery._write_curve(
+        root / "D1 Mo.xy",
+        automatic_recovery._structure(automatic_recovery.MOLYBDENUM, 73.5),
+        seed=measurement_seed,
+        noise_decades=0.004,
+        point_count=160,
+    )
+    batch_id = f"benchmark-history-mo-{measurement_seed}"
+    project = automatic_recovery._configure(
+        automatic_recovery._import_project((path,), batch_id),
+        {
+            "component.0.thickness_a": (70.0, 60.0, 100.0),
+        },
+        workers=1,
+    )
+    (dataset,) = project.datasets
+    scale = 1.0 / api.import_data(path, dataset.beam).normalization
+    fixed = {"instrument.scale": scale, "instrument.relative_sigma": 0.0, "instrument.background": 0.0}
+    settings = tuple(
+        replace(s, initial=fixed.get(s.name, s.initial), initial_source="default") for s in dataset.parameter_settings
+    )
+    project = api.set_parameter_settings(project, dataset.dataset_id, settings)
+    return automatic_recovery.RecoveryFixture(
+        "history-mo",
+        project,
+        batch_id,
+        (automatic_recovery.RecoveryTarget("D1", (("component.0.thickness_a", 73.5),)),),
+    )
+
+
 def _project_for_row(fixture: object, row: Mapping[str, object]) -> object:
     project = fixture.project
     if hasattr(project, "fit_config"):
         config = replace(
             project.fit_config,
             master_seed=int(row["seed"]),
+            skip_profiles=bool(row["skip_profiles"]),
             local_workers=int(row["workers"]),
+            manual_strategy=str(row["strategy"]),
+            automatic_strategy=str(row["strategy"]),
+            batch_fit_mode=(
+                "custom-joint"
+                if row["route"] == "custom-joint"
+                else "auto-joint"
+                if row["route"] == "auto-joint"
+                else "independent"
+            ),
         )
         project = replace(project, fit_config=config)
     route = str(row["route"])
@@ -252,18 +300,64 @@ def _project_for_row(fixture: object, row: Mapping[str, object]) -> object:
     return SimpleNamespace(**{**values, "sharing_rules": (rule,)})
 
 
-def _run_one(row: Mapping[str, object], root: Path, repeat_index: int) -> BenchmarkSample:
+def _work_ledger(project, route):
+    if not isinstance(project, api.XrrProject) or route != "auto-joint":
+        return None
+    from tests.support.automatic_recovery import AutomaticWorkLedger
+
+    return AutomaticWorkLedger()
+
+
+def _observed_sample(sample, project, result, ledger):
+    if not isinstance(project, api.XrrProject):
+        return sample
+    sample = replace(sample, workload=workload(project, result), physical_results=physical_results(result))
+    if ledger is not None:
+        ledger.observe(result.updated_project)
+        stages, bootstraps, profiles = ledger.metrics()
+        return replace(
+            sample,
+            stage_nfev=stages,
+            solver_nfev=sum(n for _, n in stages),
+            bootstrap_count=bootstraps,
+            profile_count=profiles,
+        )
+    return _manual_analysis(sample, result)
+
+
+def _manual_analysis(sample, result):
+    reports = [d.last_valid_result.uncertainty for d in result.updated_project.datasets if d.last_valid_result]
+    if result.mode == "joint":
+        reports = reports[:1]
+    return replace(
+        sample,
+        bootstrap_count=sum(int(r.bootstrap_performed) for r in reports if r),
+        profile_count=sum(len(r.profiles) for r in reports if r),
+    )
+
+
+def _run_one(
+    row: Mapping[str, object], root: Path, repeat_index: int, *, fixture_override: object | None = None
+) -> BenchmarkSample:
     """Build one isolated fixture and execute the selected public API route."""
     count = int(row["points"])
-    fixture = build_fixture(root, count, skip_profiles=bool(row["skip_profiles"]))
+    started = monotonic()
+    fixture = fixture_override or build_fixture(root, count, skip_profiles=bool(row["skip_profiles"]))
     project = _project_for_row(fixture, row)
     run_id = f"{repeat_index}-{row['route']}-{count}"
-    started = monotonic()
+    fixture_seconds = monotonic() - started
+    fit_started = monotonic()
     progress_events = []
+    progress_observations = []
 
     def record_progress(event: object) -> None:
         progress_events.append(event)
+        stage = getattr(event, "stage", None)
+        if isinstance(stage, str) and stage:
+            progress_observations.append((stage, monotonic()))
 
+    history_read, history_write = _history_flags(str(row["history"]))
+    ledger = _work_ledger(project, row["route"])
     try:
         route = str(row["route"])
         if route == "auto-joint":
@@ -272,42 +366,74 @@ def _run_one(row: Mapping[str, object], root: Path, repeat_index: int) -> Benchm
                 fixture.import_batch_id,
                 strategy=str(row["strategy"]),
                 batch_fit_mode="auto-joint",
-                history_read=False,
-                history_write=False,
+                history_read=history_read,
+                history_write=history_write,
                 progress_callback=record_progress,
+                **({"checkpoint_callback": ledger.observe} if ledger is not None else {}),
             )
         else:
             result = api.fit_project(
                 project,
                 strategy=str(row["strategy"]),
                 batch_fit_mode="custom-joint" if route == "custom-joint" else "independent",
-                history_read=False,
-                history_write=False,
+                history_read=history_read,
+                history_write=history_write,
                 progress_callback=record_progress,
             )
     except Exception as error:  # noqa: BLE001 - retain benchmark failure evidence
-        elapsed = monotonic() - started
+        fit_call_seconds = monotonic() - fit_started
         return BenchmarkSample(
             run_id=run_id,
-            elapsed_seconds=elapsed,
+            elapsed_seconds=monotonic() - started,
             route=str(row["route"]),
             status="failed",
             point_count=count,
             group_count=None,
+            fixture_seconds=fixture_seconds,
+            fit_call_seconds=fit_call_seconds,
+            process_peak_rss_bytes=_process_peak_rss_bytes(),
             error=f"{type(error).__name__}: {error}",
         )
-    elapsed = monotonic() - started
+    fit_call_seconds = monotonic() - fit_started
     sample = _sample_from_result(
         result,
         route=str(row["route"]),
         point_count=count,
         run_id=run_id,
-        elapsed_seconds=elapsed,
+        elapsed_seconds=monotonic() - started,
         project=project,
         progress_events=progress_events,
     )
+    sample = replace(
+        sample,
+        fixture_seconds=fixture_seconds,
+        fit_call_seconds=fit_call_seconds,
+        process_peak_rss_bytes=_process_peak_rss_bytes(),
+        progress_span_seconds=progress_stage_spans(progress_observations),
+    )
     validate_sample(row, sample)
-    return sample
+    return _observed_sample(sample, project, result, ledger)
+
+
+def _process_peak_rss_bytes() -> int | None:
+    if sys.platform not in {"darwin", "linux"}:
+        return None
+    import resource
+
+    raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return int(raw if sys.platform == "darwin" else raw * 1024)
+
+
+def _history_flags(history: str) -> tuple[bool, bool]:
+    if history == "off":
+        return False, False
+    if history == "empty":
+        return True, False
+    if history == "seed":
+        return False, True
+    if history == "hit":
+        return True, False
+    raise ValueError(f"unsupported history mode: {history}")
 
 
 def build_report(row: Mapping[str, object], samples: Sequence[BenchmarkSample]) -> dict[str, object]:
@@ -323,6 +449,15 @@ def build_report(row: Mapping[str, object], samples: Sequence[BenchmarkSample]) 
         run["members"] = list(sample.members)
         run["shared_parameters"] = list(sample.shared_parameters)
         run["joint_members"] = list(sample.joint_members)
+        run["history_initials"] = [list(value) for value in sample.history_initials]
+        run["executed_stages"] = list(sample.executed_stages)
+        run["final_objectives"] = [list(value) for value in sample.final_objectives]
+        run["stage_nfev"] = [list(value) for value in sample.stage_nfev]
+        run["progress_span_seconds"] = [list(value) for value in sample.progress_span_seconds]
+        run["confidences"] = [list(value) for value in sample.confidences]
+        run["skipped_stages"] = list(sample.skipped_stages)
+        run["warnings"] = list(sample.warnings)
+        run["physical_results"] = list(sample.physical_results)
         runs.append(run)
     return {
         "schema": "xrr-fit-strategy-benchmark-v1",
@@ -340,10 +475,17 @@ def canonical_json(report: Mapping[str, object]) -> str:
     return json.dumps(report, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
 
 
+def _case(args):
+    case = args.case or ("history-mo" if args.history == "hit" else None)
+    if case == "history-mo" and (args.route != "single" or args.points != 1):
+        raise ValueError("history-mo requires --route single --points 1")
+    return case or ("direct-sld" if args.points == 1 else "shared-local")
+
+
 def _benchmark_row(args: argparse.Namespace) -> dict[str, object]:
     return default_work_row(
         run_id=f"0-{args.route}-{args.points}",
-        case="direct-sld" if args.points == 1 else "shared-local",
+        case=_case(args),
         seed=args.seed,
         skip_profiles=args.skip_profiles,
         strategy=args.strategy,
@@ -357,20 +499,67 @@ def _benchmark_row(args: argparse.Namespace) -> dict[str, object]:
     )
 
 
-def _run_samples(row: Mapping[str, object], args: argparse.Namespace) -> tuple[BenchmarkSample, list[BenchmarkSample]]:
+def _hot_fixture(row, args, root, history_path):
+    if args.route != "single" or args.points != 1:
+        raise ValueError("history hit requires --route single --points 1")
+    if args.strategy == "global" or args.skip_profiles:
+        raise ValueError("history hit requires --strategy local or smart with profiles enabled")
+    seed = _build_history_fixture(root / "history-seed", MASTER_SEED)
+    target = _build_history_fixture(root / "history-target", MASTER_SEED + 1)
+    seed_digest = seed.project.datasets[0].source_sha256
+    target_digest = target.project.datasets[0].source_sha256
+    sample = _run_one(dict(row, history="seed", strategy="smart"), root / "history-seed-run", -2, fixture_override=seed)
+    details = {
+        "seed_status": sample.status,
+        "seed_records": len(tuple((history_path / "records").glob("*.json"))),
+        "seed_data_sha256": seed_digest,
+        "target_data_sha256": target_digest,
+        "different_measurement": seed_digest != target_digest,
+        "seed_confidences": [list(value) for value in sample.confidences],
+        "seed_executed_stages": list(sample.executed_stages),
+        "seed_skipped_stages": list(sample.skipped_stages),
+        "seed_warnings": list(sample.warnings),
+    }
+    return target, details
+
+
+def _record_hits(details, samples):
+    hits = sum(sample.history_id is not None and bool(sample.history_initials) for sample in samples)
+    matched = details["seed_records"] > 0 and details["different_measurement"] and hits == len(samples)
+    details.update(
+        actual_hits=hits,
+        target_runs=len(samples),
+        status="hit" if matched else "miss",
+        miss_reason=None if matched else "seed_record_or_target_history_evidence_missing",
+    )
+
+
+def _run_samples(
+    row: Mapping[str, object], args: argparse.Namespace
+) -> tuple[BenchmarkSample, list[BenchmarkSample], dict[str, object]]:
     samples = []
-    with TemporaryDirectory(prefix="xrr-fit-history-off-") as history_directory:
+    with TemporaryDirectory(prefix="xrr-fit-history-") as history_directory:
         with TemporaryDirectory(prefix="xrr-fit-strategy-") as fixture_directory:
             root = Path(args.output) if args.output is not None else Path(fixture_directory)
             root.mkdir(parents=True, exist_ok=True)
-            warmup = _run_one(row, root / f"-1-{args.route}-{args.points}", -1)
-            for repeat_index in range(args.repeat):
-                sample_root = root / f"{repeat_index}-{args.route}-{args.points}"
-                samples.append(_run_one(row, sample_root, repeat_index))
             history_path = Path(history_directory)
             if history_path == root or history_path in root.parents:
                 raise RuntimeError("history isolation directory overlaps benchmark output")
-    return warmup, samples
+            with patch.dict(os.environ, {"XRR_HISTORY_DIR": str(history_path)}):
+                history_details: dict[str, object] = {}
+                options = {}
+                if args.history == "hit":
+                    target, history_details = _hot_fixture(row, args, root, history_path)
+                    options["fixture_override"] = target
+                elif row["case"] == "history-mo":
+                    options["fixture_override"] = _build_history_fixture(root / "history-target", MASTER_SEED + 1)
+                warmup = _run_one(row, root / f"-1-{args.route}-{args.points}", -1, **options)
+                for repeat_index in range(args.repeat):
+                    sample_root = root / f"{repeat_index}-{args.route}-{args.points}"
+                    samples.append(_run_one(row, sample_root, repeat_index, **options))
+                if history_details:
+                    _record_hits(history_details, (warmup, *samples))
+    return warmup, samples, history_details
 
 
 def _statistics(samples: Sequence[BenchmarkSample]) -> dict[str, object]:
@@ -384,16 +573,36 @@ def _statistics(samples: Sequence[BenchmarkSample]) -> dict[str, object]:
 
 
 def _add_run_metadata(
-    report: dict[str, object], warmup: BenchmarkSample, samples: Sequence[BenchmarkSample], history: str
+    report: dict[str, object],
+    warmup: BenchmarkSample,
+    samples: Sequence[BenchmarkSample],
+    history: str,
+    history_details: Mapping[str, object],
 ) -> dict[str, object]:
     report["warmup"] = asdict(warmup)
+    if history == "off":
+        status, read, write = "off", False, False
+    elif history == "empty":
+        status, read, write = "empty", True, False
+    elif history == "hit":
+        status = str(history_details.get("status", "miss"))
+        read, write = True, False
+    else:
+        status, read, write = "unsupported", None, None
     report["history"] = {
         "requested": history,
-        "status": "off" if history == "off" else "unimplemented",
-        "cache_hit": None,
-        "read": False if history == "off" else None,
-        "write": False if history == "off" else None,
-        "isolation": "api-flags" if history == "off" else None,
+        "status": status,
+        "cache_hit": status == "hit" if history == "hit" else None,
+        "read": read,
+        "write": write,
+        "isolation": "temporary-history-directory",
+        **history_details,
+    }
+    report["memory"] = {
+        "scope": "process_high_water_mark",
+        "warmup_peak_rss_bytes": warmup.process_peak_rss_bytes,
+        "run_peak_rss_bytes": [sample.process_peak_rss_bytes for sample in samples],
+        "per_run_peak_available": False,
     }
     report["statistics"] = _statistics(samples)
     return report
@@ -402,9 +611,15 @@ def _add_run_metadata(
 def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
     """Run one warmup and the requested formal repeats for a preview row."""
     row = _benchmark_row(args)
-    warmup, samples = _run_samples(row, args)
+    warmup, samples, history_details = _run_samples(row, args)
+    if warmup.workload is not None:
+        if any(sample.workload != warmup.workload for sample in samples if sample.status != "failed"):
+            raise ValueError("benchmark workload changed between warmup and repeats")
+        row.update(warmup.workload)
     report = build_report(row, tuple(samples))
-    report = _add_run_metadata(report, warmup, samples, args.history)
+    if warmup.workload is not None:
+        report["kernel_path"] = sys.modules["xrr_fitter.physics._kernel"].__file__
+    report = _add_run_metadata(report, warmup, samples, args.history, history_details)
     if args.output is not None:
         (args.output / "benchmark.json").write_text(canonical_json(report) + "\n", encoding="utf-8")
     return report

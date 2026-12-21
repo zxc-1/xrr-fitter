@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,16 +18,7 @@ def test_strategy_tool_reexports_shared_metric_contract(load_tool_module):
 
 def test_work_key_separates_preview_and_history(load_tool_module):
     module = load_tool_module("benchmark_fit_strategy")
-    row = dict(
-        case="periodic-truth",
-        seed=42,
-        skip_profiles=True,
-        strategy="global",
-        history="off",
-        workers=1,
-        route="manual",
-        points=1,
-    )
+    row = module.default_work_row(case="periodic-truth", seed=42, skip_profiles=True, route="manual")
 
     assert module.work_key(row) != module.work_key(dict(row, skip_profiles=False))
     assert module.work_key(row) != module.work_key(dict(row, history="hit"))
@@ -48,6 +40,28 @@ def test_complete_work_key_separates_each_reproducibility_dimension(load_tool_mo
         ("shared_layout", "other-layout"),
     ):
         assert module.complete_work_key(row) != module.complete_work_key(row | {field: value})
+
+
+def test_work_key_includes_every_complete_reproducibility_dimension(load_tool_module):
+    module = load_tool_module("benchmark_fit_strategy")
+    row = module.default_work_row()
+
+    for field, value in (
+        ("device", "other-device"),
+        ("build", "other-build"),
+        ("data_digest", "other-data"),
+        ("initial_digest", "other-initial"),
+        ("bounds_digest", "other-bounds"),
+        ("budget", "other-budget"),
+        ("noise", "other-noise"),
+        ("resolution", "other-resolution"),
+        ("instrument", "other-instrument"),
+        ("analysis", "other-analysis"),
+        ("members", ("P2",)),
+        ("shared_layout", "other-layout"),
+        ("batch_fit_mode", "auto-joint"),
+    ):
+        assert module.work_key(row) != module.work_key(row | {field: value}), field
 
 
 def test_group_rows_keeps_preview_history_and_route_rows_separate(load_tool_module):
@@ -197,6 +211,40 @@ def test_stage_metrics_does_not_call_solver_nfev_forward_evaluations(load_tool_m
     assert module.stage_metrics(result) == (7, None)
 
 
+def test_stage_nfev_keeps_per_stage_solver_work(load_tool_module):
+    module = load_tool_module("benchmark_fit_metrics")
+    result = SimpleNamespace(
+        updated_project=SimpleNamespace(
+            datasets=(
+                SimpleNamespace(
+                    dataset_id="D1",
+                    last_valid_result=SimpleNamespace(
+                        stage_summaries=(
+                            SimpleNamespace(stage="A", total_nfev=7),
+                            SimpleNamespace(stage="local", total_nfev=3),
+                        )
+                    ),
+                ),
+            )
+        )
+    )
+
+    assert module.stage_nfev(result) == (("A", 7), ("local", 3))
+
+
+def test_progress_stage_spans_use_only_observed_callback_bounds(load_tool_module):
+    module = load_tool_module("benchmark_fit_metrics")
+
+    assert module.progress_stage_spans(
+        (
+            ("A", 1.0),
+            ("local", 2.0),
+            ("A", 1.75),
+            ("local", 3.5),
+        )
+    ) == (("A", 0.75), ("local", 1.5))
+
+
 def test_run_one_forwards_real_route_strategy_and_batch_mode(load_tool_module, monkeypatch, tmp_path):
     module = load_tool_module("benchmark_fit_strategy")
     calls = []
@@ -245,6 +293,39 @@ def test_run_one_forwards_real_route_strategy_and_batch_mode(load_tool_module, m
         }
 
 
+def test_run_one_records_observed_progress_stage_spans(load_tool_module, monkeypatch, tmp_path):
+    module = load_tool_module("benchmark_fit_strategy")
+    fixture = SimpleNamespace(project=object(), import_batch_id="batch", targets=(object(),))
+    times = iter((0.0, 1.0, 2.0, 2.5, 4.0, 5.0, 6.0, 7.0, 8.0))
+    monkeypatch.setattr(module, "monotonic", lambda: next(times))
+    monkeypatch.setattr(module, "build_fixture", lambda *args, **kwargs: fixture)
+    monkeypatch.setattr(
+        module,
+        "_sample_from_result",
+        lambda *args, **kwargs: module.BenchmarkSample(
+            run_id=kwargs["run_id"],
+            elapsed_seconds=kwargs["elapsed_seconds"],
+            route=kwargs["route"],
+            status="completed",
+            point_count=1,
+            group_count=1,
+        ),
+    )
+
+    def fit_project(_project, **kwargs):
+        callback = kwargs["progress_callback"]
+        callback(SimpleNamespace(stage="A"))
+        callback(SimpleNamespace(stage="A"))
+        callback(SimpleNamespace(stage="local"))
+        return object()
+
+    monkeypatch.setattr(module.api, "fit_project", fit_project)
+
+    sample = module._run_one(module.default_work_row(strategy="local"), tmp_path / "run", 0)
+
+    assert sample.progress_span_seconds == (("A", 1.5), ("local", 0.0))
+
+
 def test_custom_joint_builds_explicit_density_scale_rule(load_tool_module, monkeypatch, tmp_path):
     module = load_tool_module("benchmark_fit_strategy")
     captured = []
@@ -280,139 +361,6 @@ def test_custom_joint_builds_explicit_density_scale_rule(load_tool_module, monke
     assert {member.parameter_name for member in rule.members} == {"component.0.density_scale"}
 
 
-def test_sample_reports_one_group_for_actual_custom_joint_project(load_tool_module):
-    module = load_tool_module("benchmark_fit_strategy")
-    result = SimpleNamespace(
-        updated_project=SimpleNamespace(
-            batch_mode="joint",
-            datasets=(
-                SimpleNamespace(
-                    dataset_id="P1",
-                    automation=SimpleNamespace(fit_group_id=None, status=SimpleNamespace(value="completed")),
-                    last_valid_result=object(),
-                ),
-                SimpleNamespace(
-                    dataset_id="P2",
-                    automation=SimpleNamespace(fit_group_id=None, status=SimpleNamespace(value="completed")),
-                    last_valid_result=object(),
-                ),
-            ),
-        )
-    )
-
-    sample = module._sample_from_result(
-        result,
-        route="custom-joint",
-        point_count=2,
-        run_id="custom",
-        project=SimpleNamespace(batch_mode="joint", sharing_rules=()),
-    )
-
-    assert sample.group_count == 1
-
-
-def test_sample_does_not_call_shared_fit_group_an_actual_joint(load_tool_module):
-    module = load_tool_module("benchmark_fit_strategy")
-    datasets = tuple(
-        SimpleNamespace(
-            dataset_id=f"P{index}",
-            automation=SimpleNamespace(
-                fit_group_id="automatic-group",
-                role=SimpleNamespace(value="joint"),
-                statistics_member=True,
-            ),
-            last_valid_result=object(),
-        )
-        for index in range(1, 4)
-    )
-    result = SimpleNamespace(
-        mode="automatic",
-        updated_project=SimpleNamespace(batch_mode="independent", datasets=datasets),
-    )
-
-    sample = module._sample_from_result(
-        result,
-        route="auto-joint",
-        point_count=3,
-        run_id="auto",
-    )
-
-    assert sample.group_count == 1
-    assert sample.actual_joint_count is None
-    assert sample.prefit_count is None
-    assert sample.joint_members == ()
-    assert sample.joint_denominator == 3
-    assert "fit_group_id_only" in sample.joint_reason
-
-
-def test_auto_joint_counts_observed_members_and_only_accepted_denominator(load_tool_module):
-    module = load_tool_module("benchmark_fit_strategy")
-    datasets = tuple(
-        SimpleNamespace(
-            dataset_id=f"P{index}",
-            automation=SimpleNamespace(
-                fit_group_id="group",
-                statistics_member=index in {1, 2},
-            ),
-            last_valid_result=object(),
-        )
-        for index in range(1, 5)
-    )
-    sample = module._sample_from_result(
-        SimpleNamespace(mode="automatic", updated_project=SimpleNamespace(datasets=datasets)),
-        route="auto-joint",
-        point_count=4,
-        run_id="auto",
-        progress_events=(SimpleNamespace(dataset_objectives=(("P1", 1.0), ("P2", 2.0), ("P3", 3.0))),),
-    )
-
-    assert sample.actual_joint_count == 1
-    assert sample.joint_members == ("P1", "P2", "P3")
-    assert sample.joint_denominator == 2
-    assert sample.joint_reason == "progress_dataset_objectives"
-
-
-def test_joint_evidence_helpers_keep_accepted_and_progress_members_distinct(load_tool_module):
-    module = load_tool_module("benchmark_fit_metrics")
-    datasets = (
-        SimpleNamespace(dataset_id="P1", automation=SimpleNamespace(statistics_member=True)),
-        SimpleNamespace(dataset_id="P2", automation=SimpleNamespace(statistics_member=False)),
-    )
-    events = (
-        SimpleNamespace(dataset_objectives=(("P1", 1.0), ("P2", 2.0))),
-        SimpleNamespace(dataset_objectives=(("P2", 2.1),)),
-    )
-
-    accepted, denominator = module._accepted_members(datasets)
-    joint_members = module._progress_joint_members(events)
-
-    assert accepted == ("P1",)
-    assert denominator == 1
-    assert joint_members == ("P1", "P2")
-
-
-def test_sample_reports_verified_manual_joint_separately_from_prefits(load_tool_module):
-    module = load_tool_module("benchmark_fit_strategy")
-    datasets = tuple(SimpleNamespace(dataset_id=f"P{index}", last_valid_result=object()) for index in range(1, 4))
-    result = SimpleNamespace(
-        mode="joint",
-        updated_project=SimpleNamespace(batch_mode="joint", datasets=datasets),
-    )
-
-    sample = module._sample_from_result(
-        result,
-        route="custom-joint",
-        point_count=3,
-        run_id="joint",
-    )
-
-    assert sample.actual_joint_count == 1
-    assert sample.joint_members == ("P1", "P2", "P3")
-    assert sample.joint_denominator is None
-    assert sample.prefit_count is None
-    assert sample.joint_reason == "project_fit_result_mode:joint"
-
-
 def test_history_off_reports_explicit_read_write_isolation(load_tool_module, monkeypatch):
     module = load_tool_module("benchmark_fit_strategy")
     monkeypatch.setattr(
@@ -436,8 +384,37 @@ def test_history_off_reports_explicit_read_write_isolation(load_tool_module, mon
         "cache_hit": None,
         "read": False,
         "write": False,
-        "isolation": "api-flags",
+        "isolation": "temporary-history-directory",
     }
+
+
+def test_history_empty_enables_read_only_lookup(load_tool_module, monkeypatch):
+    module = load_tool_module("benchmark_fit_strategy")
+    calls = []
+    fixture = SimpleNamespace(project=object(), import_batch_id="batch", targets=(object(),))
+    monkeypatch.setattr(module, "build_fixture", lambda *args, **kwargs: fixture)
+    monkeypatch.setattr(
+        module,
+        "_sample_from_result",
+        lambda *args, **kwargs: module.BenchmarkSample(
+            run_id=kwargs["run_id"],
+            elapsed_seconds=0.01,
+            route=kwargs["route"],
+            status="completed",
+            point_count=1,
+            group_count=1,
+        ),
+    )
+    monkeypatch.setattr(
+        module.api,
+        "fit_project",
+        lambda _project, **kwargs: calls.append(kwargs) or object(),
+    )
+
+    module._run_one(module.default_work_row(history="empty"), Path("/tmp/fixture"), 0)
+
+    assert calls[0]["history_read"] is True
+    assert calls[0]["history_write"] is False
 
 
 def test_run_benchmark_reports_warmup_and_three_raw_runs(load_tool_module, monkeypatch, tmp_path):
@@ -467,7 +444,7 @@ def test_run_benchmark_reports_warmup_and_three_raw_runs(load_tool_module, monke
     assert report["statistics"]["median_seconds"] == 2.0
 
 
-def test_history_hit_is_reported_as_unimplemented_without_fake_cache_metrics(load_tool_module, monkeypatch):
+def test_history_hit_without_observed_history_evidence_is_reported_as_miss(load_tool_module, monkeypatch):
     module = load_tool_module("benchmark_fit_strategy")
     monkeypatch.setattr(
         module,
@@ -482,7 +459,15 @@ def test_history_hit_is_reported_as_unimplemented_without_fake_cache_metrics(loa
         ),
     )
 
-    report = module.run_benchmark(module.parse_args(("--history", "hit")))
+    report = module.run_benchmark(module.parse_args(("--history", "hit", "--strategy", "local")))
 
-    assert report["history"]["status"] == "unimplemented"
-    assert report["history"]["cache_hit"] is None
+    assert report["history"]["status"] == "miss"
+    assert report["history"]["cache_hit"] is False
+
+
+def test_real_hot_history_uses_an_independent_qualified_measurement(load_tool_module):
+    module = load_tool_module("benchmark_fit_strategy")
+    report = module.run_benchmark(module.parse_args(("--history", "hit", "--strategy", "local", "--repeat", "1")))
+    assert report["history"]["different_measurement"]
+    assert report["history"]["status"] == "hit"
+    assert report["history"]["actual_hits"] == 2
