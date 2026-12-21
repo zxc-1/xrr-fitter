@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import signal
-from scipy.stats import spearmanr
+from scipy.stats import chi2, spearmanr
 
 from xrr_fitter.model.analysis import ResidualEvidence
 from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES
@@ -219,6 +219,25 @@ def _pattern_diagnostics(problem: object, data: _OrderedResiduals) -> tuple[Phys
     return tuple(unique.values())
 
 
+def _gaussian_scale(residual: np.ndarray) -> tuple[PhysicsDiagnostic, ...]:
+    # Compare with the known-sigma noise at the true model, not an estimated
+    # post-fit p-value. N is conservative and never subtracts shared axes twice.
+    limit = float(chi2.ppf(1.0 - 1e-6, residual.size))
+    if np.max(np.abs(residual)) <= np.sqrt(limit) and np.sum(residual**2) <= limit:
+        return ()
+    return (PhysicsDiagnostic("gaussian_residual_excess", "standardized residuals exceed Gaussian noise"),)
+
+
+def _incomplete_grid(problem, count):
+    if count < 10 or count != int(np.count_nonzero(problem.data.fit_mask)):
+        return "insufficient_finite_residuals"
+    if problem.config.noise_model == "gaussian" and (
+        count != problem.objective_point_count or np.any(problem.sampling_multipliers[problem.data.fit_mask] != 1)
+    ):
+        return "diagnostic_requires_full_observation_grid"
+    return None
+
+
 def build_residual_evidence(
     problem: FitEvaluationContext,
     residuals: np.ndarray,
@@ -229,9 +248,11 @@ def build_residual_evidence(
     physical = tuple(item for item in diagnostics if item.code not in RESIDUAL_ADVISORY_CODES)
     data = _ordered_data(problem, residuals)
     count = data.residual.size
-    if count < 10 or count != int(np.count_nonzero(problem.data.fit_mask)):
-        return ResidualEvidence(dataset_id, False, None, None, count, physical, "insufficient_finite_residuals")
+    if reason := _incomplete_grid(problem, count):
+        return ResidualEvidence(dataset_id, False, None, None, count, physical, reason)
     derived = _pattern_diagnostics(problem, data)
+    if problem.config.noise_model == "gaussian":
+        derived += _gaussian_scale(data.residual)
     autocorrelation = residual_autocorrelation_flag(data.residual)
     systematic = bool(derived) or autocorrelation
     if problem.config.noise_model == "poisson" and systematic:

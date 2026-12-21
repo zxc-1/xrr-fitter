@@ -38,6 +38,8 @@ def _optional_identity(evidence):
         yield evidence.preview
     if evidence.history_alternatives:
         yield tuple((key, dict(values)) for key, values in evidence.history_alternatives)
+    if evidence.decisions:
+        yield evidence.decisions
 
 
 def _replay_inputs(project, dataset, state, evidence):
@@ -105,6 +107,7 @@ class ExecutionLog:
         self.automatic = automatic
         self.progress = progress
         self.stages = {}
+        self.decisions = {}
         self.starts = {}
         self.seeds = {}
         self.observed = observed
@@ -126,10 +129,14 @@ class ExecutionLog:
             raise ValueError("checkpoint execution owner, members or initial values changed")
         self.resumed[dataset.dataset_id] = value
         self.stages[dataset.dataset_id] = dict.fromkeys(value.executed_stages)
+        self.decisions[dataset.dataset_id] = list(value.decisions)
 
     def __call__(self, event):
         if self.progress is not None:
             self.progress(event)
+        if event.decision is not None:
+            for owner in event.decision.members:
+                self.decisions.setdefault(owner, []).append(event.decision)
         if event.completed and event.stage in SEARCH_STAGES:
             owners = {name for name, _ in event.dataset_objectives or ()}
             if event.dataset_id is not None:
@@ -173,6 +180,7 @@ class ExecutionLog:
             history_initials=initials,
             preview=project.fit_config.skip_profiles,
             history_alternatives=alternatives if self.strategy == "smart" and "multistart" in stages else (),
+            decisions=tuple(self.decisions.get(key, ())),
         )
         return replace(value, replay=_replay(project, dataset, state, value, self.seeds[key]))
 

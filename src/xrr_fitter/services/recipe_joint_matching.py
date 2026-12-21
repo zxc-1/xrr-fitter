@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from xrr_fitter.evaluation import values_by_name
+from xrr_fitter.model.fit_history import QUALITY_VERSION
 from xrr_fitter.model.project import ALGORITHM_VERSION
 from xrr_fitter.model.provenance import _identity_sha256
 from xrr_fitter.services.fit_history import select_by_signature
@@ -68,7 +69,7 @@ def _compatible(record, signature, measurements):
 
 
 def _current_versions(record):
-    return record.algorithm_version == ALGORITHM_VERSION and record.quality_version == "quality-gate-v1"
+    return record.algorithm_version == ALGORITHM_VERSION and record.quality_version == QUALITY_VERSION
 
 
 def _same_winner(record):

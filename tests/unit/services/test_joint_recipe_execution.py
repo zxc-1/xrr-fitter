@@ -109,7 +109,7 @@ def test_joint_preview_is_not_a_qualified_group(tmp_path, store):
     assert not qualified(store)
 
 
-@pytest.mark.parametrize("cause", ["excluded", "missing_member", "broken_tie", "unit"])
+@pytest.mark.parametrize("cause", ["excluded", "missing_member", "broken_tie", "unit", "old_gate"])
 def test_incomplete_or_withdrawn_joint_history_cannot_supply_a_shared_value(tmp_path, store, monkeypatch, cause):
     record = _seed(tmp_path, store)
     role = record.shared_parameters[0]
@@ -121,6 +121,8 @@ def test_incomplete_or_withdrawn_joint_history_cannot_supply_a_shared_value(tmp_
             record = replace(record, quality_summary={record.members[0]: record.quality_summary[record.members[0]]})
         elif cause == "broken_tie":
             metadata[role] = {**metadata[role], "members": metadata[role]["members"][:1]}
+        elif cause == "old_gate":
+            record = replace(record, quality_version="quality-gate-v1")
         else:
             metadata[role] = {**metadata[role], "unit": "wrong"}
         monkeypatch.setattr(

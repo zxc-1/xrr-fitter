@@ -9,7 +9,7 @@ from math import isfinite
 from typing import Any
 
 from xrr_fitter.model.analysis import ConfidenceClass, FitResult
-from xrr_fitter.model.fit_history import FitHistoryRecord
+from xrr_fitter.model.fit_history import QUALITY_VERSION, FitHistoryRecord
 from xrr_fitter.model.fitting import final_summary
 from xrr_fitter.model.project import ALGORITHM_VERSION
 from xrr_fitter.model.provenance import _identity_sha256, residual_owner_sha256
@@ -143,7 +143,7 @@ def make_record(
         trusted=True,
         evidence_complete=True,
         algorithm_version=ALGORITHM_VERSION,
-        quality_version="quality-gate-v1",
+        quality_version=QUALITY_VERSION,
     )
     return record
 
@@ -243,7 +243,7 @@ def _reject_eligibility(record):
 def _reject_kind_and_version(record):
     if record.kind != "single":
         return "joint_record"
-    if record.algorithm_version != ALGORITHM_VERSION or record.quality_version != "quality-gate-v1":
+    if record.algorithm_version != ALGORITHM_VERSION or record.quality_version != QUALITY_VERSION:
         return "version"
     return None
 

@@ -32,6 +32,7 @@ from xrr_fitter.io.codec_inference import (
     residual_from_dict,
     residual_to_dict,
 )
+from xrr_fitter.io.codec_search import search_evidence_from_list, search_evidence_to_list
 from xrr_fitter.model.analysis import (
     ConfidenceClass,
     FitResult,
@@ -43,6 +44,7 @@ from xrr_fitter.model.analysis import (
 )
 from xrr_fitter.model.fit_intent import FitExecution, FitReplay
 from xrr_fitter.model.fitting import FitCheckpoint
+from xrr_fitter.model.search import RefinementDecision
 
 
 def _profile_to_dict(value: ParameterProfile) -> dict[str, object]:
@@ -366,6 +368,10 @@ def execution_to_dict(value: FitExecution) -> dict[str, object]:
         ]
     if value.preview is not None:
         payload["preview"] = value.preview
+    if value.decisions:
+        payload["decisions"] = [
+            {**d.summary(), "search_evidence": search_evidence_to_list(d.search_evidence)} for d in value.decisions
+        ]
     if replay := value.replay:
         payload.update(
             version=2,
@@ -402,9 +408,25 @@ def _history_alternatives(item):
         yield row["history_id"], tuple(row["initials"].items())
 
 
+def _execution_decision(raw):
+    totals = {"optimizer_nfev", "optimizer_nfev_limit", "remaining_nfev"}
+    fields = {"stage", "members", "reasons", "raw_reasons", "action", "search_evidence"} | totals
+    row = _mapping(raw, fields, "execution decision")
+    value = RefinementDecision(
+        row["stage"],
+        tuple(_sequence(row["members"], "decision members")),
+        tuple(_sequence(row["reasons"], "decision reasons")),
+        search_evidence_from_list(row["search_evidence"]),
+        tuple(tuple(_sequence(r, "member reasons")) for r in _sequence(row["raw_reasons"], "decision raw reasons")),
+    )
+    if any(type(row[k]) is not int for k in totals) or any(row[k] != v for k, v in value.summary().items()):
+        raise ProjectSchemaError("inconsistent fit execution decision")
+    return value
+
+
 def _execution_from_dict(raw) -> FitExecution:
     required = {"version", "strategy", "batch_fit_mode", "automatic", "executed_stages", "declared_sources"}
-    optional = {"history_id", "history_initials", "history_alternatives", "replay", "preview"}
+    optional = {"history_id", "history_initials", "history_alternatives", "replay", "preview", "decisions"}
     item = _mapping(raw, required, "fit execution", optional)
     if "preview" in item and not isinstance(item["preview"], bool):
         raise ProjectSchemaError("fit execution preview must be boolean")
@@ -424,6 +446,7 @@ def _execution_from_dict(raw) -> FitExecution:
         _replay_from_dict(item),
         preview=item.get("preview"),
         history_alternatives=tuple(_history_alternatives(item)),
+        decisions=tuple(_execution_decision(d) for d in _sequence(item.get("decisions", []), "execution decisions")),
     )
 
 

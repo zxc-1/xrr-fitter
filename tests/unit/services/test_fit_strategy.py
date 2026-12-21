@@ -5,6 +5,7 @@ import pytest
 from tests.unit.services.test_skip_profiles import _fast_single_project, _tiny_config, _write_compact_xy
 
 from xrr_fitter import api
+from xrr_fitter.services.fit_strategy import RefinementAssessment
 
 
 @pytest.mark.parametrize(
@@ -53,7 +54,11 @@ def test_worse_global_never_leaves_a_checkpoint_for_a_different_winner():
 
     first = SimpleNamespace(best_candidate=SimpleNamespace(objective=1.0))
     result = search_with_strategy(
-        request, run=run, extend=lambda *a: first, assess=lambda *a: "retryable", checkpoint=saved.append
+        request,
+        run=run,
+        extend=lambda *a: first,
+        assess=lambda *a: RefinementAssessment("retryable", ("systematic residual",)),
+        checkpoint=saved.append,
     )
     assert result is first
     assert saved == ["global", None]
@@ -155,12 +160,15 @@ def test_smart_preview_only_missing_support_stops_after_local(tmp_path, monkeypa
     from xrr_fitter.services import fitting
 
     project = _fast_single_project(tmp_path, skip_profiles=True)
-    decision = AutomaticQualityDecision(False, True, (), ("insufficient_cluster_support",))
+    decision = AutomaticQualityDecision(False, True, (), ("insufficient_cluster_support", "profiles_skipped"))
     monkeypatch.setattr(fitting, "assess_automatic_quality", lambda *a: decision)
     fitted = api.fit_project(project, strategy="smart")
     result = fitted.datasets[0].fit_result
     assert [s.stage for s in result.stage_summaries] == ["local", "uncertainty"], result.warnings
     assert result.confidence != api.ConfidenceClass.TRUSTED
+    (assessment,) = result.execution.decisions
+    assert assessment.reasons == ("preview_only",)
+    assert assessment.raw_reasons == (decision.reasons,)
 
 
 @pytest.mark.parametrize(
@@ -189,6 +197,10 @@ def test_joint_smart_preview_responds_to_member_quality(tmp_path, monkeypatch, r
     for item in outcome.datasets:
         stages = [s.stage for s in item.fit_result.stage_summaries if s.stage != "uncertainty"]
         assert stages == expected
+        decisions = item.fit_result.execution.decisions
+        assert decisions[0].raw_reasons == ((reason,), (reason,))
+        if len(expected) > 1:
+            assert decisions[1].raw_reasons == ((), ())
 
 
 def test_smart_multistart_compares_distinct_starts_without_repeating_first(tmp_path, monkeypatch):

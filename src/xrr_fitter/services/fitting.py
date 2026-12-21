@@ -102,6 +102,7 @@ from xrr_fitter.services.datasets import (
     service_seed_branches,
 )
 from xrr_fitter.services.fit_strategy import (
+    RefinementAssessment,
     effective_strategy,
     joint_search_with_strategy,
     run_local_multistart_once,
@@ -208,14 +209,19 @@ def _run_skippable_search(run_search, request, *, cancelled=None, **kwargs):
     return run_search(request, cancelled=cancelled, **kwargs)
 
 
+def _assessment(problem, result):
+    decision = assess_automatic_quality(problem, result)
+    reason = search_reason(decision, preview=problem.config.skip_profiles)
+    return RefinementAssessment(reason, decision.reasons)
+
+
 def _assess_refinement(request, search, *, progress=None, cancelled=None, task_runner=None):
     if search.best_candidate is None:
-        return "retryable"
+        return RefinementAssessment("retryable", ("no valid candidate",))
     # A provisional quality check must not publish a finalizing/100% event.
     probe = AnalysisRequest(request.dataset_id, request.problem, search, profile_names=(), bootstrap_enabled=False)
     result = run_analysis(probe, cancelled=cancelled, task_runner=task_runner)
-    decision = assess_automatic_quality(request.problem, result)
-    return search_reason(decision, preview=request.problem.config.skip_profiles)
+    return _assessment(request.problem, result)
 
 
 def _user_initial_names(prepared):
@@ -255,14 +261,13 @@ def _run_single_search(
 
 def _assess_joint_refinement(problem, searches, *, cancelled):
     if searches[0].best_candidate is None:
-        return ("retryable",)
+        return (RefinementAssessment("retryable", ("no valid candidate",)),) * len(searches)
     priors = ((),) * len(searches)
     results = _analyze_joint_searches(problem, searches, priors, cancelled=cancelled)
     reasons = []
     for member, key, result in zip(problem.problems, problem.dataset_ids, results, strict=True):
         local = _joint_member_quality_result(result, key)
-        decision = assess_automatic_quality(member, local)
-        reasons.append(search_reason(decision, preview=member.config.skip_profiles))
+        reasons.append(_assessment(member, local))
     return tuple(reasons)
 
 

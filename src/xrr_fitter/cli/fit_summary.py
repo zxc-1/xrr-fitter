@@ -97,6 +97,8 @@ def _frozen_fields(fitted: api.FitResult):
         fields["history_alternatives"] = [
             {"history_id": key, "initials": dict(values)} for key, values in execution.history_alternatives
         ]
+    if execution.decisions:
+        fields["decisions"] = [d.summary() for d in execution.decisions]
     return fields
 
 
@@ -219,6 +221,13 @@ def _reason_text(reason):
     return reason if label == reason else f"{label}（{reason}）"
 
 
+def _decision_text(row):
+    return (
+        f"{row['stage']} 判定={','.join(row['reasons'])} -> {row['action']}，"
+        f"求值={row['optimizer_nfev']}/{row['optimizer_nfev_limit']}，剩余={row['remaining_nfev']}"
+    )
+
+
 def _details(summary):
     yield progress.search_text(summary)
     if summary["preview"]:
@@ -227,6 +236,7 @@ def _details(summary):
         yield "完整实算路径=" + " -> ".join(summary["run_stages"])
     if summary["reasons"]:
         yield "原因=" + "；".join(map(_reason_text, summary["reasons"]))
+    yield from map(_decision_text, summary.get("decisions", ()))
     yield from _history_text(summary)
 
 

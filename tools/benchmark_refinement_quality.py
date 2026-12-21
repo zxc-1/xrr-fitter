@@ -19,6 +19,7 @@ import json
 import sys
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,11 +30,12 @@ import xrr_fitter.api as api
 from xrr_fitter.analysis.automatic import assess_automatic_quality
 from xrr_fitter.analysis.refinement_quality import search_reason
 from xrr_fitter.analysis.report import AnalysisRequest
-from xrr_fitter.evaluation import encode_physical_vector
+from xrr_fitter.evaluation import encode_physical_vector, values_by_name
 from xrr_fitter.fit.objective import evaluate_vector
-from xrr_fitter.fit.pipeline import FitSearchRequest, extend_refinement, run_fit_search
+from xrr_fitter.fit.pipeline import FitSearchRequest
 from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.io import examples
+from xrr_fitter.model.fit_history import QUALITY_VERSION
 from xrr_fitter.physics.reflectivity import instrument_reflectivity
 from xrr_fitter.physics.stack import expand_structure
 from xrr_fitter.services.datasets import service_seed_branches
@@ -60,6 +62,7 @@ class Pair:
     shape: str
     seed: int
     problems: tuple
+    protected_initial_names: tuple[tuple[str, ...], ...] = ()
 
     @property
     def cases(self):
@@ -82,13 +85,24 @@ def protocol():
         "analysis/residual_statistics",
         "analysis/covariance",
         "model/fitting",
+        "model/search",
+        "model/diagnostic_calibration",
+        "model/fit_history",
+        "evaluation_statistics",
         "io/examples",
         "fit/direct_refinement",
         "fit/pipeline",
+        "fit/smart_starts",
+        "fit/feature_starts",
+        "fit/thickness_features",
+        "fit/initialization",
+        "fit/global_search",
+        "services/fitting",
+        "services/fitting_phases/smart_starts",
     )
     files = [Path(__file__).resolve(), Path(manual.__file__), *(ROOT / f"src/xrr_fitter/{s}.py" for s in sources)]
     settings = {
-        "quality_version": "quality-gate-v1",
+        "quality_version": QUALITY_VERSION,
         "confidence": asdict(api.FitConfig.fast(0).confidence),
         "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
         "numpy": np.__version__,
@@ -176,12 +190,21 @@ def generated_pair(root, shape, model, points, seed):
 def reference_pair(shape):
     """Read only the two shipped synthetic example cases, without a project transaction."""
     problems = []
+    protected_names = []
     for case in CASES[shape]:
         project = manual.example_project(*manual.EXAMPLE_CASES[case])
         key = project.datasets[0].dataset_id
         seed = service_seed_branches(project)[0][key]
-        problems.append(prepare_dataset_fit(project, key, seed).problem)
-    return Pair(shape, {"single": 1101, "periodic": 2201}[shape], tuple(problems))
+        prepared = prepare_dataset_fit(project, key, seed)
+        problems.append(prepared.problem)
+        protected_names.append(
+            tuple(
+                setting.name
+                for setting in prepared.updated_dataset.parameter_settings
+                if setting.initial_source == "user"
+            )
+        )
+    return Pair(shape, {"single": 1101, "periodic": 2201}[shape], tuple(problems), tuple(protected_names))
 
 
 def _probe(request, search, truth, baseline):
@@ -234,18 +257,56 @@ def _paired_truth(pair):
     return _truth(pair.shape, first)
 
 
+class _GlobalSearchReached(Exception):
+    """Stop the benchmark after the real multistart assessment."""
+
+
+def _production_smart_probes(request, protected_initial_names=()):
+    from xrr_fitter.services import fitting
+    from xrr_fitter.services.fitting_phases import smart_starts
+
+    assessed = []
+    actual_search = fitting.run_fit_search
+
+    def run_without_global(stage, **kwargs):
+        if stage.strategy == "global":
+            raise _GlobalSearchReached
+        return actual_search(stage, **kwargs)
+
+    def assess(stage, search, **kwargs):
+        reason = fitting._assess_refinement(stage, search, **kwargs)
+        assessed.append((stage, search))
+        return reason
+
+    try:
+        smart_starts.run_single_search(
+            request,
+            protected_initial_names=protected_initial_names,
+            run_skippable_search=fitting._run_skippable_search,
+            run_fit_search=run_without_global,
+            extend_refinement=fitting.extend_refinement,
+            smart_physical_starts=fitting.smart_physical_starts,
+            run_local_multistart_once=fitting.run_local_multistart_once,
+            search_with_strategy=partial(fitting.search_with_strategy, compare_results=fitting.single_scores),
+            assess_refinement=assess,
+            values_by_name=values_by_name,
+        )
+    except _GlobalSearchReached:
+        pass
+    return tuple(assessed)
+
+
 def measure_pair(pair):
     truth = _paired_truth(pair)
     rows = []
-    for case, problem in zip(pair.cases, pair.problems, strict=True):
+    protected_names = pair.protected_initial_names or ((),) * len(pair.problems)
+    for case, problem, protected in zip(pair.cases, pair.problems, protected_names, strict=True):
         exact = evaluate_vector(problem, encode_physical_vector(problem, truth))
         if not exact.valid:
             raise ValueError(f"invalid truth for {case}: {exact.reason}")
-        request = FitSearchRequest(pair.shape, problem, strategy="local")
-        local = run_fit_search(request)
-        stages = [_probe(request, local, truth, exact.objective)]
-        if stages[0]["action"] == "multistart":
-            stages.append(_probe(request, extend_refinement(request, local), truth, exact.objective))
+        request = FitSearchRequest(pair.shape, problem, strategy="smart")
+        assessed = _production_smart_probes(request, protected)
+        stages = [_probe(request, search, truth, exact.objective) for _, search in assessed]
         rows.append(
             {
                 "case": case,

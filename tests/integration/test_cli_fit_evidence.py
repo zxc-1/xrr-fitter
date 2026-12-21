@@ -43,6 +43,28 @@ def test_smart_progress_reports_scope_and_work_as_it_happens(tmp_path, capsys, b
     assert any(
         row.get("stage") == "multistart" and row["executed_stages"] == ["local", "multistart"] for row in records
     )
+    _assert_smart_decisions(records, members)
+
+
+def _assert_smart_decisions(records, members):
+    decisions = [row for row in records if row.get("stage") == "search-decision"]
+    assert [row["decision"]["stage"] for row in decisions] == ["local", "multistart"]
+    assert all(row["members"] == members and row["reasons"] for row in decisions)
+    assert decisions[0]["decision"]["action"] == "multistart"
+    details = decisions[0]["decision"]["raw_reasons"]
+    assert len(details) == len(members)
+    assert any("insufficient_cluster_support" in row for row in details)
+    summaries = _terminals(records)
+    assert len(summaries) == len(members)
+    for row in summaries:
+        _assert_published_budget(row, decisions)
+
+
+def _assert_published_budget(row, decisions):
+    assert row["decisions"] == [event["decision"] for event in decisions]
+    for d in row["decisions"]:
+        assert 0 < d["optimizer_nfev"] <= d["optimizer_nfev_limit"]
+        assert d["remaining_nfev"] == d["optimizer_nfev_limit"] - d["optimizer_nfev"]
 
 
 def _mixed_project(tmp_path):

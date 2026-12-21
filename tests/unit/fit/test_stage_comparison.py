@@ -12,6 +12,9 @@ from xrr_fitter.fit.joint_pipeline import JointFitRequest, run_joint_fit
 from xrr_fitter.fit.objective import evaluate_vector
 from xrr_fitter.fit.pipeline import FitSearchRequest, run_fit_search
 from xrr_fitter.services import fitting
+from xrr_fitter.services.fit_strategy import RefinementAssessment
+
+RETRY = RefinementAssessment("retryable", ("systematic residual",))
 
 
 def _local(problem):
@@ -28,12 +31,12 @@ def test_smart_skip_retains_incomplete_global_checkpoint(monkeypatch, joint):
     if joint:
         problem = _joint_problem()
         members = tuple(replace(p, config=replace(p.config, manual_strategy="smart")) for p in problem.problems)
-        monkeypatch.setattr(fitting, "_assess_joint_refinement", lambda *_a, **_kw: ("retryable",) * 2)
+        monkeypatch.setattr(fitting, "_assess_joint_refinement", lambda *_a, **_kw: (RETRY,) * 2)
         monkeypatch.setattr(fitting, "joint_scores", lambda *_a: (0.0, 1.0))
         searches = fitting._run_joint_search(JointFitRequest(replace(problem, problems=members)), **options)
         checkpoints = probe.checkpoints[-1]
     else:
-        monkeypatch.setattr(fitting, "_assess_refinement", lambda *_a, **_kw: "retryable")
+        monkeypatch.setattr(fitting, "_assess_refinement", lambda *_a, **_kw: RETRY)
         monkeypatch.setattr(fitting, "single_scores", lambda *_a: (0.0, 1.0))
         request = FitSearchRequest("sample", resumable(seed=811), strategy="smart")
         searches = (fitting._run_single_search(request, **options),)
@@ -60,7 +63,7 @@ def test_smart_selects_by_current_objective_when_previous_scores_rank_backwards(
         evaluate_vector(problem, later.best_candidate.unit_vector, fit_only=True).objective
         > first.best_candidate.objective
     )
-    monkeypatch.setattr(fitting, "_assess_refinement", lambda *_args, **_kwargs: "retryable")
+    monkeypatch.setattr(fitting, "_assess_refinement", lambda *_args, **_kwargs: RETRY)
     monkeypatch.setattr(fitting, "extend_refinement", lambda *_args, **_kwargs: first)
     monkeypatch.setattr(fitting, "run_fit_search", lambda req, **_kw: first if req.strategy == "local" else later)
     saved = []
@@ -81,7 +84,7 @@ def test_joint_comparison_rebuilds_global_vector_when_only_second_member_changed
     expected = first if _joint_score(joint, first) <= _joint_score(joint, later) else later
     monkeypatch.setattr(fitting, "joint_refinements", lambda *a, **kw: (first,))
     monkeypatch.setattr(fitting, "_run_global_joint", lambda *a, **kw: later)
-    monkeypatch.setattr(fitting, "_assess_joint_refinement", lambda *a, **kw: ("retryable",) * 2)
+    monkeypatch.setattr(fitting, "_assess_joint_refinement", lambda *a, **kw: (RETRY,) * 2)
     assert fitting._run_joint_search(request) is expected
 
 

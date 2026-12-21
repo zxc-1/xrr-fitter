@@ -47,13 +47,19 @@ def test_truth_is_measured_after_optimization_without_a_sample_cost_cutoff(bench
 
 def test_protocol_pins_the_actual_quality_gate_and_split(bench):
     protocol = bench.protocol()
-    assert protocol["quality_version"] == "quality-gate-v1"
+    assert protocol["quality_version"] == "quality-gate-v2"
     assert protocol["seeds"] == {"development": [3701, 3702, 3703], "holdout": [3711, 3712, 3713]}
     assert protocol["noise_models"] == ["robust_log", "gaussian"]
     assert protocol["point_counts"] == [160, 320]
     assert protocol["confidence"]["strong_correlation"] == 0.95
     assert len(protocol["lock"]) == 64
-    assert "src/xrr_fitter/analysis/diagnostics.py" in protocol["source_sha256"]
+    assert {
+        "src/xrr_fitter/analysis/diagnostics.py",
+        "src/xrr_fitter/model/search.py",
+        "src/xrr_fitter/evaluation_statistics.py",
+        "src/xrr_fitter/services/fitting.py",
+        "src/xrr_fitter/services/fitting_phases/smart_starts.py",
+    } <= protocol["source_sha256"].keys()
 
 
 def test_holdout_requires_the_exact_protocol_before_generating_data(bench, tmp_path):
@@ -143,9 +149,53 @@ def test_real_paired_probes_use_one_curve_and_production_decisions(bench, shape,
     local = truth["stages"][0]
     assert "insufficient_cluster_support" in local["classification_evidence"]
     request = pipeline.FitSearchRequest(shape, pair.problems[0], strategy="local")
-    assert local["reason"] == fitting._assess_refinement(request, pipeline.run_fit_search(request))
+    assessment = fitting._assess_refinement(request, pipeline.run_fit_search(request))
+    assert local["reason"] == assessment.reason
+    assert local["reasons"] == list(assessment.raw_reasons)
     assert json.loads(json.dumps(truth, allow_nan=False)) == truth
     assert offset["stages"][-1]["verdict"] == {"periodic": "correct_pass", "single": "correct_block"}[shape]
+
+
+def test_measure_pair_runs_production_smart_physical_starts(bench, monkeypatch):
+    import numpy as np
+
+    from xrr_fitter.services import fitting
+
+    pair = bench.reference_pair("single")
+    calls = []
+    forwarded = []
+    actual = fitting.smart_physical_starts
+    actual_extend = fitting.extend_refinement
+
+    def capture(problem, baseline, **kwargs):
+        starts = actual(problem, baseline, **kwargs)
+        calls.append((kwargs.get("limit"), kwargs.get("protected_names"), starts))
+        return starts
+
+    def capture_extend(request, search, **kwargs):
+        forwarded.extend(kwargs.get("additional_starts", ()))
+        return actual_extend(request, search, **kwargs)
+
+    monkeypatch.setattr(fitting, "smart_physical_starts", capture)
+    monkeypatch.setattr(fitting, "extend_refinement", capture_extend)
+    bench.measure_pair(pair)
+
+    assert calls
+    assert calls[0][0] > 0
+    assert calls[0][1] == pair.protected_initial_names[0]
+    assert calls[0][2]
+    assert any(np.array_equal(start, forwarded_start) for start in calls[0][2] for forwarded_start in forwarded)
+
+
+def test_converged_periodic_gaussian_wrong_basin_cannot_pass_on_cluster_support(bench, tmp_path):
+    pair = bench.generated_pair(tmp_path, "periodic", "gaussian", 160, 3701)
+    truth, offset = bench.measure_pair(pair)
+    assert truth["stages"][-1]["verdict"] == "correct_pass"
+    bad = offset["stages"][-1]
+    assert bad["verdict"] == "correct_block"
+    assert bad["residual_autocorrelation"] is False
+    assert "gaussian_residual_excess" in bad["reasons"]
+    assert (bad["action"], bad["manual_action"]) == ("global", "ask")
 
 
 def test_report_is_exclusive_and_records_first_and_last_decisions(bench, tmp_path, monkeypatch):

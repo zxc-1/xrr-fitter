@@ -28,6 +28,17 @@ def test_declared_start_uses_compiled_values():
     np.testing.assert_array_equal(declared_start(problem), encode_physical_vector(problem, {}))
 
 
+@pytest.mark.parametrize("different", ["budget", "final_seed_count"])
+def test_joint_requires_a_common_solve_budget_not_a_common_master_seed(different):
+    left, right = _problem(seed=701), _problem(seed=702)
+    keys = ("left", "right")
+    compile_joint_problem(keys, (left, right), ())
+    values = {"budget": replace(right.config.budget, local_min_nfev=80), "final_seed_count": 1}
+    config = replace(right.config, **{different: values[different]})
+    with pytest.raises(ValueError, match="joint.*budget"):
+        compile_joint_problem(keys, (left, replace(right, config=config)), ())
+
+
 def test_strategy_preserves_legacy_identity_but_binds_explicit_intent():
     from xrr_fitter.fit.checkpoint import checkpoint_identity
     from xrr_fitter.model.provenance import _identity_sha256

@@ -12,6 +12,9 @@ SEARCH_STAGES = {"local", "multistart", "A", "B", "C", "D", "E"}
 
 
 def _owners(event: api.FitProgress) -> Iterator[str]:
+    if event.decision is not None:
+        yield from event.decision.members
+        return
     if event.dataset_id is not None:
         yield event.dataset_id
     for member, _ in event.dataset_objectives or ():
@@ -40,10 +43,14 @@ class SearchTrace:
         if not self.context:
             self._sink(event)
             return
-        # FitProgress has no quality decision. Preserve the original message
-        # and defer reasons until the published result provides them.
+        decision = event.decision
         self._sink(
-            event, **self.context, members=members, executed_stages=list(self._groups.get(members, ())), reasons=[]
+            event,
+            **self.context,
+            members=members,
+            executed_stages=list(self._groups.get(members, ())),
+            reasons=list(decision.reasons) if decision else [],
+            **({"decision": decision.summary()} if decision else {}),
         )
 
     def stages_for(self, dataset_id: str) -> list[str]:

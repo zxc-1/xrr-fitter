@@ -167,3 +167,97 @@ class SearchEvidence:
 
 def search_evidence_tuple(values: object) -> tuple[SearchEvidence, ...]:
     return _members(values, SearchEvidence, "search_evidence")
+
+
+BLOCKING_REASONS = {
+    "cancelled": "cancelled",
+    "skipped": "skipped",
+    "invalid_input": "fail",
+    "analysis_error": "fail",
+    "budget_exhausted": "review",
+}
+
+
+def refinement_action(stage: str, reasons: tuple[str, ...]) -> str:
+    """Decide for a whole group before allowing any member to advance."""
+    pending = set(reasons)
+    if not pending or stage not in {"local", "multistart", "global"}:
+        raise ValueError("invalid refinement stage or reasons")
+    if pending - BLOCKING_REASONS.keys() - {"accepted", "review_only", "preview_only", "retryable", "needs_support"}:
+        raise ValueError("unclassified refinement reason")
+    for reason, action in BLOCKING_REASONS.items():
+        if reason in pending:
+            return action
+    if pending & {"retryable", "needs_support"}:
+        return {"local": "multistart", "multistart": "global", "global": "review"}[stage]
+    return "finish" if pending == {"accepted"} else "review"
+
+
+def _raw_reasons(rows, members):
+    values = tuple(_members(row, str, "raw_reasons") for row in _members(rows, tuple, "raw_reasons"))
+    if len(values) != len(members):
+        raise ValueError("raw refinement reasons must align with members")
+    for row in values:
+        for text in row:
+            _identity(text, "raw reason")
+    return values
+
+
+@dataclass(frozen=True, slots=True)
+class RefinementDecision:
+    """One assessment shared by the live event and the persisted execution.
+
+    Reasons follow the joint layout order. Work belongs to the whole stage,
+    not to each projection of its winner. A multistart includes only the new
+    calls, never the first local solve. The unused allowance is not a credit
+    for another stage or a subsequent count reweighting round.
+    """
+
+    stage: str
+    members: tuple[str, ...]
+    reasons: tuple[str, ...]
+    search_evidence: tuple[SearchEvidence, ...]
+    raw_reasons: tuple[tuple[str, ...], ...]
+
+    def __post_init__(self):
+        members = _members(self.members, str, "members")
+        reasons = _members(self.reasons, str, "reasons")
+        for key in members:
+            _identity(key, "member")
+        if len(members) != len(set(members)) or len(members) != len(reasons):
+            raise ValueError("refinement reasons must align with distinct members")
+        if self.stage not in {"local", "multistart"}:
+            raise ValueError("invalid refinement decision stage")
+        refinement_action(self.stage, reasons)
+        object.__setattr__(self, "members", members)
+        object.__setattr__(self, "reasons", reasons)
+        object.__setattr__(self, "raw_reasons", _raw_reasons(self.raw_reasons, members))
+        object.__setattr__(self, "search_evidence", search_evidence_tuple(self.search_evidence))
+
+    @property
+    def action(self):
+        return refinement_action(self.stage, self.reasons)
+
+    @property
+    def optimizer_nfev(self):
+        return sum(e.optimizer_nfev for e in self.search_evidence)
+
+    @property
+    def optimizer_nfev_limit(self):
+        return sum(e.optimizer_nfev_limit for e in self.search_evidence)
+
+    @property
+    def remaining_nfev(self):
+        return self.optimizer_nfev_limit - self.optimizer_nfev
+
+    def summary(self):
+        return {
+            "stage": self.stage,
+            "members": list(self.members),
+            "reasons": list(self.reasons),
+            "raw_reasons": [list(row) for row in self.raw_reasons],
+            "action": self.action,
+            "optimizer_nfev": self.optimizer_nfev,
+            "optimizer_nfev_limit": self.optimizer_nfev_limit,
+            "remaining_nfev": self.remaining_nfev,
+        }

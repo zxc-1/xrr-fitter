@@ -6,6 +6,8 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
+from xrr_fitter.model.search import RefinementDecision
+
 
 def normalize_skipped_stages(value: tuple[str, ...]) -> tuple[str, ...]:
     if not isinstance(value, tuple | list):
@@ -145,8 +147,13 @@ class FitProgress:
     acceptance_rate: float | None = None
     step_size: float | None = None
     dataset_objectives: tuple[tuple[str, float], ...] | None = None
+    decision: RefinementDecision | None = None
 
     def __post_init__(self) -> None:
+        if self.decision is not None and (
+            self.stage != "search-decision" or not isinstance(self.decision, RefinementDecision)
+        ):
+            raise ValueError("invalid search decision event")
         if self.dataset_id is not None:
             _nonempty(self.dataset_id, "dataset_id")
         _nonempty(self.stage, "stage")

@@ -526,7 +526,8 @@ xrr-rewrite-r23/
 反向导入高层 model。`TYPE_CHECKING` 也遵守该图：
 
 ```text
-fitting -> data + instrument + structure + parameters
+fitting -> data + instrument + structure + parameters + progress + fit_intent + search + slab_stack
+progress + fit_intent -> search
 provenance -> fitting
 analysis -> data + parameters + fitting
 project -> data + instrument + structure + parameters + fitting + analysis

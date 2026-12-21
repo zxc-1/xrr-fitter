@@ -116,6 +116,7 @@ ROUTE_STAGE_WEIGHTS = {
 # would put English into the row for nothing. Two stages also name their method,
 # which is what explains why B alone takes a third of the run.
 STAGE_LABELS = {
+    "search-decision": "精修质量判定",
     "local": "局部精修",
     "multistart": "多起点复核",
     "A": "初筛候选 A",

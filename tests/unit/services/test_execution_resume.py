@@ -9,6 +9,7 @@ import xrr_fitter.api as api
 from xrr_fitter.io.fit_history import HistoryStore
 from xrr_fitter.io.project_codec import project_from_dict, project_to_dict
 from xrr_fitter.services import fitting
+from xrr_fitter.services.fit_strategy import RefinementAssessment
 
 
 @pytest.fixture
@@ -19,7 +20,8 @@ def snapshot(tmp_path, monkeypatch):
     (record,) = HistoryStore(root).read()
     project = _project(tmp_path / "target", shift=True)
     checkpoints = []
-    monkeypatch.setattr(fitting, "_assess_refinement", lambda *args, **kwargs: "retryable")
+    assessment = RefinementAssessment("retryable", ("systematic residual", "parameter boundary hit"))
+    monkeypatch.setattr(fitting, "_assess_refinement", lambda *args, **kwargs: assessment)
     api.fit_project(project, strategy="smart", checkpoint_callback=checkpoints.append, history_write=False)
     task = next(item for item in checkpoints if item.datasets[0].checkpoint is not None)
     path = tmp_path / "stopped.xrrproj.json"
@@ -46,6 +48,91 @@ def test_resume_owns_the_start_even_after_history_is_deleted(snapshot):
     assert fitted.execution.executed_stages[:2] == ("local", "multistart")
     assert fitted.execution.executed_stages[-1] == "E"
     assert result.updated_project.datasets[0].checkpoint.execution.history_id == record.record_id
+
+
+def test_smart_resume_preserves_each_assessment_and_its_own_optimizer_work(snapshot):
+    task, _ = snapshot
+    dataset = task.datasets[0]
+    decisions = dataset.checkpoint.execution.decisions
+    assert [(d.stage, d.action) for d in decisions] == [("local", "multistart"), ("multistart", "global")]
+    assert [len(d.search_evidence) for d in decisions] == [1, 3]
+    for decision in decisions:
+        assert decision.members == (dataset.dataset_id,)
+        assert decision.reasons == ("retryable",)
+        assert decision.raw_reasons == (("systematic residual", "parameter boundary hit"),)
+        assert decision.remaining_nfev == sum(
+            a.max_nfev - a.nfev for e in decision.search_evidence for a in e.budget_allocations
+        )
+    assert api.fit_project(task).datasets[0].fit_result.execution.decisions == decisions
+
+
+def test_resume_refuses_an_edited_upgrade_reason(snapshot):
+    task, _ = snapshot
+    payload = project_to_dict(task)
+    execution = payload["datasets"][0]["checkpoint"]["execution"]
+    execution["decisions"][0]["reasons"] = ["needs_support"]
+    with pytest.raises(ValueError, match="checkpoint execution"):
+        api.fit_project(project_from_dict(payload))
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("remaining_nfev", False),
+        ("action", "finish"),
+        ("members", []),
+        ("raw_reasons", []),
+        ("raw_reasons", ["invalid"]),
+        ("raw_reasons", [[""]]),
+    ],
+)
+def test_decision_readback_checks_members_action_and_budget(snapshot, field, value):
+    payload = project_to_dict(snapshot[0])
+    row = payload["datasets"][0]["checkpoint"]["execution"]["decisions"][0]
+    row[field] = value
+    with pytest.raises(ValueError):
+        project_from_dict(payload)
+
+
+def test_blocking_reason_does_not_hide_unknown_member_reason():
+    from xrr_fitter.model.search import RefinementDecision
+
+    with pytest.raises(ValueError, match="unclassified"):
+        RefinementDecision("local", ("a", "b"), ("budget_exhausted", "unknown"), (), ((), ()))
+
+
+def test_joint_smart_budget_stop_binds_all_reasons_and_counts_one_group(tmp_path, monkeypatch):
+    project = _custom(joint_project(tmp_path / "joint"))
+    reasons = iter(
+        (
+            (
+                RefinementAssessment("needs_support", ("insufficient_cluster_support",)),
+                RefinementAssessment("accepted", ()),
+            ),
+            (
+                RefinementAssessment("retryable", ("systematic residual",)),
+                RefinementAssessment("budget_exhausted", ("optimizer evaluation budget exhausted",)),
+            ),
+        )
+    )
+    monkeypatch.setattr(fitting, "_assess_joint_refinement", lambda *a, **kw: next(reasons))
+    run = api.fit_project(
+        project, strategy="smart", batch_fit_mode="custom-joint", history_read=False, history_write=False
+    )
+    left, right = run.datasets
+    decisions = left.fit_result.execution.decisions
+    assert decisions == right.fit_result.execution.decisions
+    assert decisions[0].raw_reasons == (("insufficient_cluster_support",), ())
+    assert [(d.reasons, d.action) for d in decisions] == [
+        (("needs_support", "accepted"), "multistart"),
+        (("retryable", "budget_exhausted"), "review"),
+    ]
+    for d, stage in zip(decisions, left.fit_result.stage_summaries[:2], strict=True):
+        assert d.members == (left.dataset_id, right.dataset_id)
+        assert d.search_evidence == stage.search_evidence
+        assert d.optimizer_nfev == stage.total_nfev
+    saved = project_from_dict(project_to_dict(run.updated_project))
+    assert saved.datasets[0].last_valid_result.execution.decisions == decisions
 
 
 def _objectives(run):

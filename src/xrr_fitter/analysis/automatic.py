@@ -212,7 +212,9 @@ def _physical_concern(best, report):
     diagnostics = report.diagnostics + tuple(
         item for item in best.diagnostics if item.code not in RESIDUAL_ADVISORY_CODES
     )
-    return any(item.code != "nevot_croce_applicability_exceeded" for item in diagnostics)
+    return any(
+        item.code not in {"nevot_croce_applicability_exceeded", "gaussian_residual_excess"} for item in diagnostics
+    )
 
 
 def _unidentified_structural_names(report):
@@ -265,6 +267,13 @@ def _coupled_nuisance(report):
     return covariance is not None and covariance.unavailable_reason == "unidentifiable_nuisance_constraint_coupling"
 
 
+def _residual_concerns(report):
+    return (
+        (report.systematic_residual or report.residual_autocorrelation, "systematic residual"),
+        (any(item.code == "gaussian_residual_excess" for item in report.diagnostics), "gaussian_residual_excess"),
+    )
+
+
 def _report_concerns(problem, best, report: object) -> tuple[list[str], set[str]]:
     """Keep measured correlations and zero nuisance limits as visible advisories."""
     hits = _blocking_boundaries(problem, best, report)
@@ -276,7 +285,7 @@ def _report_concerns(problem, best, report: object) -> tuple[list[str], set[str]
         ),
         (bool(hits), "parameter boundary hit"),
         (bool(correlations), "strong parameter correlation"),
-        (report.systematic_residual or report.residual_autocorrelation, "systematic residual"),
+        *_residual_concerns(report),
         (_physical_concern(best, report), "physical diagnostic"),
         (bootstrap_failure_blocks(report), "bootstrap failure rate exceeds 20%"),
     )

@@ -5,6 +5,11 @@ import numpy as np
 import pytest
 from tests.unit.fit.test_local_solver import _problem
 
+from xrr_fitter.services.fit_strategy import RefinementAssessment
+
+RETRY = RefinementAssessment("retryable", ("systematic residual",))
+EXHAUSTED = RefinementAssessment("budget_exhausted", ("optimizer evaluation budget exhausted",))
+
 
 @dataclass(frozen=True)
 class _Candidate:
@@ -25,7 +30,7 @@ def _request(problem):
     return FitSearchRequest("comparison", problem, strategy="smart")
 
 
-def _run_strategy(*, first, deep, deep_reason="retryable", compare_results=None):
+def _run_strategy(*, first, deep, compare_results=None):
     from xrr_fitter.services import fit_strategy
 
     request = _request(_problem())
@@ -39,7 +44,7 @@ def _run_strategy(*, first, deep, deep_reason="retryable", compare_results=None)
         request,
         run=run,
         extend=lambda _request, _search, **_options: first,
-        assess=lambda *_args, **_options: "retryable" if len(runs) == 1 else deep_reason,
+        assess=lambda *_args, **_options: RETRY,
         compare_results=compare_results,
     )
     return result, runs, request.problem
@@ -120,7 +125,7 @@ def test_budget_exhaustion_at_multistart_does_not_launch_global():
         _request(_problem()),
         run=run,
         extend=lambda *_args, **_options: calls.append("multistart") or first,
-        assess=lambda _request, search, **_options: "retryable" if len(calls) == 1 else "budget_exhausted",
+        assess=lambda _request, search, **_options: RETRY if len(calls) == 1 else EXHAUSTED,
     )
 
     assert result is first
@@ -134,7 +139,7 @@ def test_joint_member_budget_exhaustion_blocks_upgrade_of_entire_group():
     stages = tuple(
         (SimpleNamespace(stage_summaries=(SimpleNamespace(stage=name),)),) * 2 for name in ("local", "multistart")
     )
-    reasons = iter((("retryable", "accepted"), ("retryable", "budget_exhausted")))
+    reasons = iter(((RETRY, RefinementAssessment("accepted", ())), (RETRY, EXHAUSTED)))
     result = joint_search_with_strategy(
         request,
         stages=stages,
@@ -171,7 +176,7 @@ def test_joint_comparator_receives_aligned_result_groups():
     result = joint_search_with_strategy(
         request,
         stages=(first,),
-        assess=lambda *_args, **_options: ("retryable",),
+        assess=lambda *_args, **_options: (RETRY, RETRY),
         run=lambda *_args, **_options: deep,
         compare_results=lambda current, earlier, later: observed.append((current, earlier, later)) or (1.0, 2.0),
     )

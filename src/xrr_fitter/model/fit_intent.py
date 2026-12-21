@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from math import isfinite
 from re import fullmatch
 
+from xrr_fitter.model.search import RefinementDecision
+
 STRATEGIES = ("local", "smart", "global")
 BATCH_FIT_MODES = ("independent", "auto-joint", "custom-joint")
 SEARCH_STAGES = ("local", "multistart", "A", "B", "C", "D", "E")
@@ -110,6 +112,16 @@ def _names(items, *, unique=True):
     return values
 
 
+def _checked_decisions(execution):
+    values = tuple(execution.decisions)
+    for value in values:
+        if not isinstance(value, RefinementDecision) or execution.strategy != "smart":
+            raise ValueError("invalid fit execution decision")
+        if value.stage not in execution.executed_stages:
+            raise ValueError("missing fit execution decision stage")
+    return values
+
+
 @dataclass(frozen=True, slots=True)
 class FitReplay:
     """Frozen run membership and identity of an ordered set of candidates."""
@@ -146,6 +158,7 @@ class FitExecution:
     replay: FitReplay | None = None
     preview: bool | None = None
     history_alternatives: HistoryAlternatives = ()
+    decisions: tuple[RefinementDecision, ...] = ()
 
     def __post_init__(self):
         if self.preview is not None and not isinstance(self.preview, bool):
@@ -162,3 +175,4 @@ class FitExecution:
         _check_record(self.history_id, self.history_initials)
         _check_inputs(self.declared_sources, self.history_initials)
         object.__setattr__(self, "history_alternatives", _checked_alternatives(self))
+        object.__setattr__(self, "decisions", _checked_decisions(self))

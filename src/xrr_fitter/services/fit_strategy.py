@@ -1,39 +1,31 @@
 """Search intent and finite transitions between full-grid search stages."""
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from math import isfinite
 
-from xrr_fitter.model.fitting import FitConfig, candidate_selection_objective
+from xrr_fitter.model.fitting import FitConfig, FitProgress, candidate_selection_objective
 from xrr_fitter.model.progress import search_terminated_early
+from xrr_fitter.model.search import RefinementDecision, refinement_action
+
+
+@dataclass(frozen=True, slots=True)
+class RefinementAssessment:
+    reason: str
+    raw_reasons: tuple[str, ...]
 
 
 def effective_strategy(config: FitConfig, automatic: bool) -> str:
     return config.effective_strategy(automatic)
 
 
-def _terminal_action(reason: str) -> str | None:
-    if reason in {"cancelled", "skipped"}:
-        return reason
-    if reason in {"invalid_input", "analysis_error"}:
-        return "fail"
-    if reason in {"preview_only", "review_only", "budget_exhausted"}:
-        return "review"
-    if reason == "accepted":
-        return "finish"
-    return None
-
-
 def next_action(strategy: str, stage: str, reason: str) -> str:
-    if action := _terminal_action(reason):
-        return action
-    if reason not in {"needs_support", "retryable"}:
-        raise ValueError(f"unclassified reason: {reason}")
-    if strategy == "local":
-        return "ask"
-    if strategy == "smart":
-        return {"local": "multistart", "multistart": "global"}.get(stage, "review")
-    return "review"
+    if reason in {"needs_support", "retryable"}:
+        if strategy == "local":
+            return "ask"
+        if strategy != "smart":
+            return "review"
+    return refinement_action(stage, (reason,))
 
 
 def _primary(result):
@@ -55,11 +47,30 @@ def _prefer_earlier(first, global_search, problem, compare_results):
     return isfinite(earlier) and earlier <= later
 
 
-def _needs_joint_search(reasons, stage):
-    if set(reasons) & {"budget_exhausted", "invalid_input", "analysis_error", "cancelled", "skipped"}:
-        return False
-    target = "multistart" if stage == "local" else "global"
-    return any(next_action("smart", stage, reason) == target for reason in reasons)
+def _record_assessment(request, results, stage, assessments, progress):
+    reasons = tuple(item.reason for item in assessments)
+    if progress is None:
+        return refinement_action(stage, reasons)
+    summary = _primary(results).stage_summaries[-1]
+    members = request.problem.dataset_ids if isinstance(results, tuple) else (request.dataset_id,)
+    raw = tuple(item.raw_reasons for item in assessments)
+    decision = RefinementDecision(stage, members, reasons, summary.search_evidence, raw)
+    message = (
+        f"{stage}: {', '.join(reasons)} -> {decision.action}; "
+        f"nfev={decision.optimizer_nfev}/{decision.optimizer_nfev_limit}, remaining={decision.remaining_nfev}"
+    )
+    progress(
+        FitProgress(
+            members[0] if len(members) == 1 else None,
+            "search-decision",
+            1,
+            1,
+            summary.best_objective,
+            message,
+            decision=decision,
+        )
+    )
+    return decision.action
 
 
 def joint_search_with_strategy(
@@ -77,8 +88,9 @@ def joint_search_with_strategy(
         if not request.problem.global_variables:
             return results
         stage = results[0].stage_summaries[-1].stage
-        reasons = assess(request.problem, results, cancelled=options.get("cancelled"))
-        if not _needs_joint_search(reasons, stage):
+        assessments = assess(request.problem, results, cancelled=options.get("cancelled"))
+        action = _record_assessment(request, results, stage, assessments, options.get("progress"))
+        if action not in {"multistart", "global"}:
             return results
     deep = run(request, checkpoint=checkpoint, **options)
     if not _prefer_earlier(results, deep, request.problem, compare_results):
@@ -108,12 +120,12 @@ def search_with_strategy(
     search = run(local, **options)
     if not request.problem.variables:
         return search
-    reason = assess(request, search, **options)
-    if next_action("smart", "local", reason) != "multistart":
+    assessment = assess(request, search, **options)
+    if _record_assessment(request, search, "local", (assessment,), options.get("progress")) != "multistart":
         return search
     search = extend(local, search, **options)
-    reason = assess(request, search, **options)
-    if next_action("smart", "multistart", reason) != "global":
+    assessment = assess(request, search, **options)
+    if _record_assessment(request, search, "multistart", (assessment,), options.get("progress")) != "global":
         return search
     deep = run(global_request, checkpoint=checkpoint, **options)
     if not _prefer_earlier(search, deep, request.problem, compare_results):

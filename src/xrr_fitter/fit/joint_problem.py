@@ -51,6 +51,11 @@ def _validate_inputs(dataset_ids: tuple[str, ...], problems: tuple[object, ...])
         raise ValueError("joint dataset IDs must be nonempty and unique")
     if DRIFT_DATASET in dataset_ids:
         raise ValueError(f"joint dataset ID is reserved: {DRIFT_DATASET}")
+    first = problems[0].config
+    if any(
+        (p.config.budget, p.config.final_seed_count) != (first.budget, first.final_seed_count) for p in problems[1:]
+    ):
+        raise ValueError("joint members require a common optimizer budget and final seed count")
 
 
 def _global_variable(

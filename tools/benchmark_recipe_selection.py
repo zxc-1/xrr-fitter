@@ -22,7 +22,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from unittest.mock import patch
 
-from xrr_fitter.model.fit_history import FitHistoryRecord
+from xrr_fitter.model.fit_history import QUALITY_VERSION, FitHistoryRecord
 from xrr_fitter.model.project import ALGORITHM_VERSION
 from xrr_fitter.services import recipe_execution, recipe_snapshot
 from xrr_fitter.services.datasets import service_seed_branches
@@ -100,7 +100,7 @@ def make_records(prepared, truth, seed, size):
             trusted=True,
             evidence_complete=True,
             algorithm_version=ALGORITHM_VERSION,
-            quality_version="quality-gate-v1",
+            quality_version=QUALITY_VERSION,
             excluded=index == 2,
         )
 
@@ -239,7 +239,7 @@ def main(argv=None):
         "seeds": SEEDS,
         "sizes": SIZES,
         "algorithm_version": ALGORITHM_VERSION,
-        "quality_version": "quality-gate-v1",
+        "quality_version": QUALITY_VERSION,
         "python": platform.python_version(),
         "platform": platform.platform(),
         "query": "recipe_execution.select_start: synthetic Mo, 160 points, robust_log, declared 70 A",

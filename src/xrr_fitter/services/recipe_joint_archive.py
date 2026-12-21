@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from xrr_fitter.model.fit_history import FitHistoryRecord
+from xrr_fitter.model.fit_history import QUALITY_VERSION, FitHistoryRecord
 from xrr_fitter.model.project import ALGORITHM_VERSION
 from xrr_fitter.model.provenance import _identity_sha256
 from xrr_fitter.services.recipe_joint_quality import consistent_members, eligible_member
@@ -55,7 +55,7 @@ def make_joint_record(graph, rows, run_id):
         trusted=True,
         evidence_complete=True,
         algorithm_version=ALGORITHM_VERSION,
-        quality_version="quality-gate-v1",
+        quality_version=QUALITY_VERSION,
     )
 
 
