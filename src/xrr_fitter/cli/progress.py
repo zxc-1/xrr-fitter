@@ -19,17 +19,32 @@ def _owners(event: api.FitProgress) -> Iterator[str]:
 
 
 class SearchTrace:
-    """Forward progress and retain only search work observed in this invocation."""
+    """Track current-invocation work by event group and by individual owner.
 
-    def __init__(self, sink: Callable[[api.FitProgress], None]) -> None:
+    A joint event can follow different single-point prefits. Its group path
+    must not give one member credit for another member's earlier search.
+    """
+
+    def __init__(self, sink: Callable[..., None], **context: object) -> None:
         self._sink = sink
+        self.context = context
         self._stages: dict[str, dict[str, None]] = {}
+        self._groups: dict[tuple[str, ...], dict[str, None]] = {}
 
     def __call__(self, event: api.FitProgress) -> None:
-        self._sink(event)
-        if event.completed and event.stage in SEARCH_STAGES:
-            for owner in _owners(event):
+        members = tuple(dict.fromkeys(_owners(event)))
+        if members and event.completed and event.stage in SEARCH_STAGES:
+            self._groups.setdefault(members, {})[event.stage] = None
+            for owner in members:
                 self._stages.setdefault(owner, {})[event.stage] = None
+        if not self.context:
+            self._sink(event)
+            return
+        # FitProgress has no quality decision. Preserve the original message
+        # and defer reasons until the published result provides them.
+        self._sink(
+            event, **self.context, members=members, executed_stages=list(self._groups.get(members, ())), reasons=[]
+        )
 
     def stages_for(self, dataset_id: str) -> list[str]:
         return list(self._stages.get(dataset_id, {}))
@@ -39,12 +54,27 @@ def _objective(value: float) -> float | None:
     return value if isfinite(value) else None
 
 
-def render_text(progress: api.FitProgress) -> str:
+def render_text(progress: api.FitProgress, **context) -> str:
     """Render one progress event as a single human-readable line."""
     dataset = progress.dataset_id or "-"
     objective = _objective(progress.best_objective)
     best = "-" if objective is None else f"{objective:.6g}"
-    return f"[{dataset}] 阶段 {progress.stage} {progress.completed}/{progress.total} best={best} {progress.message}"
+    line = f"[{dataset}] 阶段 {progress.stage} {progress.completed}/{progress.total} best={best} {progress.message}"
+    if context:
+        line += " " + search_text(context)
+    return line
+
+
+def search_text(context) -> str:
+    """Use the same labels for live work and the final per-dataset report."""
+    scope = ",".join(context["scope"]) or "-"
+    members = ",".join(context["members"]) or "-"
+    path = " -> ".join(context["executed_stages"]) or "-"
+    route = "自动" if context["automatic"] else "手动"
+    return (
+        f"范围={scope} 实际成员={members} 入口={route} 批量={context['batch_fit_mode']} "
+        f"策略={context['strategy']} 实算路径={path}"
+    )
 
 
 def render_json(progress: api.FitProgress, **context: object) -> str:

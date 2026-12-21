@@ -1,3 +1,5 @@
+"""Exercise CLI strategy selection, escalation and opt-out switches."""
+
 import json
 from pathlib import Path
 
@@ -8,6 +10,8 @@ from tests.integration.test_joint_fit_workflow import _joint_project
 import xrr_fitter.api as api
 from xrr_fitter.cli import commands
 from xrr_fitter.cli.main import main
+
+ISOLATED_JSON = ("--json-progress", "--no-history-read", "--no-history-write")
 
 
 @pytest.mark.parametrize("batch", [(), ("--batch-fit", "independent")])
@@ -28,10 +32,17 @@ def test_cli_local_preview_reports_real_search_and_review(tmp_path: Path, batch)
 
 
 def _assert_search_context(records):
+    expected = {
+        "strategy": "local",
+        "batch_fit_mode": "independent",
+        "scope": ["single-layer"],
+        "members": ["single-layer"],
+        "executed_stages": ["local"],
+    }
     for record in records:
-        assert record["strategy"] == "local"
-        assert record["batch_fit_mode"] == "independent"
         assert record["preview"] is True
+        assert {key: record[key] for key in expected} == expected
+        assert "reasons" in record
 
 
 def _summaries(stdout):
@@ -43,25 +54,16 @@ def test_smart_escalation_separates_actual_search_from_selected_report(tmp_path,
     project = build()
     path = tmp_path / "smart.xrrproj.json"
     api.save_project(project, path)
-    result = _run(
-        (
-            "fit",
-            str(path),
-            "--strategy",
-            "smart",
-            "--skip-profiles",
-            "--json-progress",
-            "--no-history-read",
-            "--no-history-write",
-        ),
-        _guarded_environment(tmp_path),
-    )
+    args = ("fit", str(path), "--strategy", "smart", "--skip-profiles", *ISOLATED_JSON)
+    result = _run(args, _guarded_environment(tmp_path))
     assert result.returncode in {0, 1}, result.stderr
+    members = [dataset.dataset_id for dataset in project.datasets]
     summaries = _summaries(result.stdout)
-    assert set(summaries) == {dataset.dataset_id for dataset in project.datasets}
+    assert set(summaries) == set(members)
     for row in summaries.values():
         assert row["stages"] == list("ABCDE")
         assert row["executed_stages"] == ["local", "multistart", *"ABCDE"]
+        assert row["members"] == members
 
 
 def test_search_trace_uses_only_members_with_observed_work(tmp_path, monkeypatch, capsys):
@@ -78,8 +80,12 @@ def test_search_trace_uses_only_members_with_observed_work(tmp_path, monkeypatch
 
     monkeypatch.setattr(commands, "_fit_result", replay)
     main(["fit", str(path), "--strategy", "local", "--skip-profiles", "--json-progress"])
-    summaries = _summaries(capsys.readouterr().out)
+    stdout = capsys.readouterr().out
+    summaries = _summaries(stdout)
     assert {key: row["executed_stages"] for key, row in summaries.items()} == {"left": ["local"], "right": ["C"]}
+    events = [row for row in map(json.loads, stdout.splitlines()) if "stage" in row]
+    assert [row["members"] for row in events] == [["left"], [], ["right"], ["right", "other"], ["left"]]
+    assert [row["executed_stages"] for row in events] == [["local"], [], [], ["C"], ["local"]]
 
 
 def test_history_read_warning_is_in_job_summary_and_stderr(tmp_path):
@@ -109,18 +115,9 @@ def test_cli_explicit_batch_conflict_precedes_fitting(tmp_path: Path) -> None:
 def test_cli_opt_out_disables_both_history_operations(tmp_path):
     history = tmp_path / "history"
     env = dict(_guarded_environment(tmp_path), XRR_HISTORY_DIR=str(history))
-    result = _run(
-        (
-            "fit",
-            str(_write_example_project(tmp_path)),
-            "--strategy",
-            "local",
-            "--skip-profiles",
-            "--no-history-read",
-            "--no-history-write",
-            "--json-progress",
-        ),
-        env,
-    )
+    args = ("fit", str(_write_example_project(tmp_path)), "--strategy", "local", "--skip-profiles", *ISOLATED_JSON)
+    result = _run(args, env)
     assert result.returncode == 1, result.stderr
     assert not history.exists()
+    summary = _summaries(result.stdout)["single-layer"]
+    assert not {"history_id", "history_initials", "history_rejections"}.intersection(summary)

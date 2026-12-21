@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import xrr_fitter.api as api
-from xrr_fitter.cli import exit_codes
+from xrr_fitter.cli import exit_codes, fit_summary
 from xrr_fitter.cli import progress as progress_module
 
 
@@ -45,10 +45,10 @@ def _require_fresh_sources(project: api.XrrProject) -> None:
         raise CommandError(detail, exit_codes.STALE_SOURCE)
 
 
-def _progress_sink(as_json: bool, **context: object) -> Callable[[api.FitProgress], None]:
+def _progress_sink(as_json: bool) -> Callable[..., None]:
     if as_json:
-        return lambda event: print(progress_module.render_json(event, **context), flush=True)
-    return lambda event: print(progress_module.render_text(event), file=sys.stderr, flush=True)
+        return lambda event, **context: print(progress_module.render_json(event, **context), flush=True)
+    return lambda event, **context: print(progress_module.render_text(event, **context), file=sys.stderr, flush=True)
 
 
 def _noise_mode_message(noise_model: str) -> str:
@@ -83,11 +83,11 @@ def run_fit(arguments) -> int:
     if getattr(arguments, "skip_profiles", False):
         project = api.set_fit_config(project, replace(project.fit_config, skip_profiles=True))
     print(_noise_mode_message(project.fit_config.noise_model), file=sys.stderr, flush=True)
-    context = _search_context(
+    context = fit_summary.search_context(
         project, arguments.auto, getattr(arguments, "strategy", None), getattr(arguments, "batch_fit", None)
     )
-    sink = _progress_sink(arguments.json_progress, **context)
-    trace = progress_module.SearchTrace(sink) if arguments.json_progress and context else None
+    sink = _progress_sink(arguments.json_progress)
+    trace = progress_module.SearchTrace(sink, **context) if context else None
     result = _fit_result(project, arguments, trace or sink)
     if arguments.output is not None:
         _save_project_or_error(result.updated_project, arguments.output)
@@ -95,87 +95,36 @@ def run_fit(arguments) -> int:
     return exit_codes.fit_exit_code(result)
 
 
-def _search_context(project, automatic, strategy=None, batch=None):
-    config = project.fit_config
-    batch = batch or config.batch_fit_mode
-    automatic = automatic or batch == "auto-joint"
-    intent = strategy or (config.automatic_strategy if automatic else config.manual_strategy)
-    if not any((intent, batch, config.strategy_defaults)):
-        return {}
-    if batch is None:
-        batch = "legacy-auto" if automatic else ("custom-joint" if project.batch_mode == "joint" else "independent")
-    return {
-        "strategy": intent or config.effective_strategy(automatic),
-        "batch_fit_mode": batch,
-        "preview": config.skip_profiles,
-    }
-
-
-def _fit_summary(result, item):
-    dataset = next(value for value in result.updated_project.datasets if value.dataset_id == item.dataset_id)
-    candidate = item.fit_result.best_candidate
-    parameters = () if candidate is None else candidate.parameters
-    summary = {
-        "type": "fit_summary",
-        "dataset_id": item.dataset_id,
-        "status": dataset.automation.status.value if result.mode == "automatic" else "manual",
-        "confidence": item.fit_result.confidence.value,
-        "thickness_a": {value.name: value.value for value in parameters if value.name.endswith(".thickness_a")},
-    }
-    automatic = result.mode == "automatic"
-    context = _search_context(result.updated_project, automatic)
-    if context:
-        summary.update(context)
-        summary.update(_search_summary(item, dataset, automatic, context["preview"]))
-    return summary
-
-
-def _search_summary(item, dataset, automatic, preview):
-    fitted = item.fit_result
-    stages = [s.stage for s in fitted.stage_summaries if s.stage != "uncertainty"]
-    reasons = [*fitted.classification_evidence, *item.residual_review_reasons]
-    if automatic and dataset.automation.reason:
-        reasons.extend(dataset.automation.reason.split("; "))
-    fields = {"stages": stages, "reasons": list(dict.fromkeys(reasons))}
-    if fitted.best_candidate is None:
-        fields["status"] = "failed"
-    elif automatic:
-        fields["statistics_member"] = dataset.automation.statistics_member
-    elif item.residual_review_reasons:
-        fields["status"] = "review"
-    elif preview:
-        fields["status"] = "preview"
-    elif exit_codes.confidence_exit_code(fitted.confidence):
-        fields["status"] = "review"
-    return fields
-
-
-def _print_text_summary(item, summary):
-    layers = ", ".join(f"{name}={value:.8g} Å" for name, value in summary["thickness_a"].items())
-    print(f"{item.dataset_id}\t{summary['status']}\t{summary['confidence']}\t{layers or '厚度不可用'}", flush=True)
-    if summary.get("reasons"):
-        print(f"{item.dataset_id}: {', '.join(summary['reasons'])}", file=sys.stderr)
-
-
-def _print_fit_summaries(result, *, as_json, trace: progress_module.SearchTrace | None = None):
-    warnings = result.warning_messages
-    for warning in warnings:
+def _print_fit_warnings(result):
+    for warning in result.warning_messages:
         print(warning, file=sys.stderr)
     if result.mode == "automatic":
         for dataset in exit_codes.unpublished_automatic_issues(result):
             state = dataset.automation
             reason = f"（{state.reason_text}）" if state.reason_text else ""
             print(f"{dataset.dataset_id}: 本次未发布，当前状态为{state.status_label}{reason}", file=sys.stderr)
+
+
+def _print_summary(summary, as_json):
+    if as_json:
+        print(json.dumps(summary, ensure_ascii=False, allow_nan=False), flush=True)
+    else:
+        print(fit_summary.render_text(summary), flush=True)
+        if summary.get("reasons"):
+            print(f"{summary.get('dataset_id', '作业')}: {', '.join(summary['reasons'])}", file=sys.stderr)
+
+
+def _print_fit_summaries(result, *, as_json, trace: progress_module.SearchTrace | None = None):
+    _print_fit_warnings(result)
+    context = trace.context if trace else fit_summary.search_context(result.updated_project, result.mode == "automatic")
+    if context and not result.datasets:
+        _print_summary(fit_summary.empty_summary(result, context), as_json)
+    datasets = {dataset.dataset_id: dataset for dataset in result.updated_project.datasets}
     for item in result.datasets:
         if result.mode != "automatic" and (message := item.residual_review_message):
             print(f"{item.dataset_id}: {message}", file=sys.stderr)
-        summary = _fit_summary(result, item)
-        if as_json:
-            if trace is not None:
-                summary.update(executed_stages=trace.stages_for(item.dataset_id), job_warnings=warnings)
-            print(json.dumps(summary, ensure_ascii=False, allow_nan=False), flush=True)
-        else:
-            _print_text_summary(item, summary)
+        summary = fit_summary.dataset_summary(result, item, datasets[item.dataset_id], context, trace)
+        _print_summary(summary, as_json)
 
 
 def _fit_result(project, arguments, sink) -> api.ProjectFitResult:
