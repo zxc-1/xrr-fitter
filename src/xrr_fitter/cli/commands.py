@@ -38,8 +38,20 @@ def _save_project_or_error(project: api.XrrProject, path: str | Path) -> None:
         raise CommandError(f"工程写回失败：{error}", exit_codes.INVALID_INPUT) from error
 
 
-def _require_fresh_sources(project: api.XrrProject) -> None:
+def _source_validation(project: api.XrrProject, import_batch_id: str | None) -> api.ProjectValidation:
     validation = api.inspect_sources(project)
+    if import_batch_id is None:
+        return validation
+    outside = {d.dataset_id for d in project.datasets if d.automation.import_batch_id != import_batch_id}
+    return replace(
+        validation,
+        datasets=tuple(item for item in validation.datasets if item.dataset_id not in outside),
+        issues=tuple(item for item in validation.issues if item.dataset_id not in outside),
+    )
+
+
+def _require_fresh_sources(project: api.XrrProject, *, import_batch_id: str | None = None) -> None:
+    validation = _source_validation(project, import_batch_id)
     if not validation.valid:
         detail = "；".join(item.message for item in validation.issues) or "源文件校验失败"
         raise CommandError(detail, exit_codes.STALE_SOURCE)
@@ -77,13 +89,13 @@ def run_validate(arguments) -> int:
 def run_fit(arguments) -> int:
     """Run the fit pipeline, resuming automatically from any stored checkpoint."""
     project = _load(arguments.project)
-    _require_fresh_sources(project)
     if arguments.noise_model is not None:
         project = api.set_fit_config(project, replace(project.fit_config, noise_model=arguments.noise_model))
     if getattr(arguments, "skip_profiles", False):
         project = api.set_fit_config(project, replace(project.fit_config, skip_profiles=True))
-    print(_noise_mode_message(project.fit_config.noise_model), file=sys.stderr, flush=True)
     batch_id = fit_summary.frozen_automatic_batch(project)
+    _require_fresh_sources(project, import_batch_id=batch_id)
+    print(_noise_mode_message(project.fit_config.noise_model), file=sys.stderr, flush=True)
     context = fit_summary.search_context(
         project, arguments.auto, getattr(arguments, "strategy", None), getattr(arguments, "batch_fit", None)
     )

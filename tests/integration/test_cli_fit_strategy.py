@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from tests.integration.test_cli_workflow import _fast_single_project, _guarded_environment, _run, _write_example_project
 from tests.integration.test_joint_fit_workflow import _joint_project
-from tests.unit.services.test_automatic_restart_scope import _two_batches
+from tests.unit.services.test_automatic_restart_scope import _cancel_at, _mixed_automatic, _two_batches
 
 import xrr_fitter.api as api
 from xrr_fitter.cli import commands
@@ -80,6 +80,59 @@ def test_cli_automatic_restart_reports_only_the_frozen_batch(tmp_path, flags):
     assert {tuple(row["scope"]) for row in records} == {tuple(expected)}, (result.returncode, result.stderr)
     assert "本次未发布" not in result.stderr
     assert result.returncode == 0, result.stderr
+
+
+def test_cli_automatic_checkpoint_after_second_cancel_keeps_only_pending_member(tmp_path):
+    project = _mixed_automatic(tmp_path)
+    batch = project.datasets[0].automation.import_batch_id
+    stopped = _cancel_at(project, batch, None, "C", tmp_path / "first.xrrproj.json")
+    path = tmp_path / "second.xrrproj.json"
+    _cancel_at(stopped, None, None, "D", path)
+    result = _run(("fit", str(path), "--auto", *ISOLATED_JSON), _guarded_environment(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert list(_summaries(result.stdout)) == ["P2"]
+    records = list(map(json.loads, result.stdout.splitlines()))
+    assert {tuple(row["scope"]) for row in records} == {("P2",)}
+    assert "本次未发布" not in result.stderr
+
+
+def _save_with_stale_first_source(tmp_path, frozen_batch):
+    project = _two_batches(tmp_path, "smart")
+    left, *others = project.datasets
+    source = tmp_path / "first-left.xy"
+    content = Path(left.source_path).read_bytes()
+    source.write_bytes(content)
+    project = replace(project, datasets=(replace(left, source_path=str(source)), *others))
+    if frozen_batch is None:
+        path = tmp_path / "whole.xrrproj.json"
+        api.save_project(project, path)
+    else:
+        path = _save_cancelled_automatic(project, tmp_path, frozen_batch)
+    source.write_bytes(content + b"\n")
+    return path
+
+
+@pytest.mark.parametrize("flags", [("--auto",), ()], ids=["auto", "saved-auto-joint"])
+def test_cli_restart_ignores_stale_source_outside_frozen_batch(tmp_path, capsys, flags):
+    path = _save_with_stale_first_source(tmp_path, "second")
+    assert api.preflight_automatic_fit(api.load_project(path)).ready
+    code = main(["fit", str(path), *flags, *ISOLATED_JSON])
+    output = capsys.readouterr()
+    assert code == 0, output.err
+    assert list(_summaries(output.out)) == ["other-left", "other-right"]
+
+
+@pytest.mark.parametrize(
+    "frozen_batch, flags",
+    [("first", ()), (None, ()), ("second", ("--skip-profiles",))],
+    ids=["same-batch", "whole-project", "restart-cleared-by-config"],
+)
+def test_cli_fit_rejects_stale_source_in_scope(tmp_path, capsys, frozen_batch, flags):
+    path = _save_with_stale_first_source(tmp_path, frozen_batch)
+    assert main(["fit", str(path), "--auto", *flags, *ISOLATED_JSON]) == 3
+    output = capsys.readouterr()
+    assert "源文件" in output.err
+    assert not output.out
 
 
 @pytest.mark.parametrize(
