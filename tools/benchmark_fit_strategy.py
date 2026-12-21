@@ -261,10 +261,9 @@ def _project_for_row(fixture: object, row: Mapping[str, object]) -> object:
         return project
     if not hasattr(project, "datasets"):
         return project
-    members = tuple(
-        api.ParameterReference(dataset.dataset_id, "component.0.density_scale") for dataset in project.datasets
-    )
-    rule = api.SharingRule("benchmark-density-scale", members)
+    key, parameter = _shared_parameter(row["case"])
+    members = tuple(api.ParameterReference(dataset.dataset_id, parameter) for dataset in project.datasets)
+    rule = api.SharingRule(key, members)
     if hasattr(project, "fit_config"):
         return replace(project, sharing_rules=(rule,))
     values = vars(project)
@@ -449,15 +448,30 @@ def canonical_json(report: Mapping[str, object]) -> str:
 
 def _case(args):
     case = args.case or ("history-mo" if args.history == "hit" else None)
-    if case == "history-mo" and args.route != "batch-independent" and (args.route != "single" or args.points != 1):
-        raise ValueError("history-mo requires --route single --points 1 or --route batch-independent")
+    if case == "history-mo":
+        _check_history_route(args)
     return case or ("direct-sld" if args.points == 1 else "shared-local")
 
 
+def _check_history_route(args):
+    if args.route == "single" and args.points != 1:
+        raise ValueError("single history-mo requires --points 1")
+    if args.route in {"auto-joint", "custom-joint"} and (args.points < 2 or args.history == "hit"):
+        raise ValueError("joint history-mo requires multiple targets and cannot use a single-point donor")
+
+
+def _shared_parameter(case):
+    # The Mo fixture contains independent noisy measurements of one 73.5 A layer.
+    if case == "history-mo":
+        return "benchmark-thickness", "component.0.thickness_a"
+    return "benchmark-density-scale", "component.0.density_scale"
+
+
 def _benchmark_row(args: argparse.Namespace) -> dict[str, object]:
+    case = _case(args)
     return default_work_row(
         run_id=f"0-{args.route}-{args.points}",
-        case=_case(args),
+        case=case,
         seed=args.seed,
         skip_profiles=args.skip_profiles,
         strategy=args.strategy,
@@ -468,7 +482,7 @@ def _benchmark_row(args: argparse.Namespace) -> dict[str, object]:
         points=args.points,
         batch_fit_mode=args.route if args.route in {"auto-joint", "custom-joint"} else "independent",
         members=["D1"] if args.points == 1 else [f"P{index + 1}" for index in range(args.points)],
-        shared_layout=("benchmark-density-scale:component.0.density_scale" if args.route == "custom-joint" else "none"),
+        shared_layout=(":".join(_shared_parameter(case)) if args.route == "custom-joint" else "none"),
     )
 
 

@@ -99,3 +99,19 @@ def test_partial_adoption_cannot_pass_as_a_batch_hit(load_tool_module):
     audit = {"seed_records": 1, "seed_ids": ["r"], "different_measurement": True}
     tool._record_hits(audit, (sample,))
     assert audit["status"] == "miss" and audit["point_hits"] == [1]
+
+
+def test_identical_mo_batch_can_be_measured_with_both_joint_routes(load_tool_module):
+    tool = load_tool_module("benchmark_fit_strategy")
+    args = ("--case", "history-mo", "--points", "5", "--strategy", "local", "--repeat", "1", "--observe-work")
+    digests = set()
+    for route in ("batch-independent", "custom-joint", "auto-joint"):
+        report = tool.run_benchmark(tool.parse_args((*args, "--route", route)))
+        row = report["runs"][0]
+        assert row["status"] == "completed", row["error"]
+        assert len(row["physical_results"]) == 5
+        digests.add(row["workload"]["data_digest"])
+        if route == "custom-joint":
+            assert row["observed_work"]["calls"]["joint_least_squares"] > 0
+            assert len(row["joint_members"]) == 5
+    assert len(digests) == 1
