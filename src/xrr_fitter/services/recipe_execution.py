@@ -17,7 +17,12 @@ from xrr_fitter.services.fit_execution import ExecutionLog
 from xrr_fitter.services.fit_history import publish, qualified
 from xrr_fitter.services.fitting_phases.common import AutomaticPreparedResult
 from xrr_fitter.services.joint_recipe import JointHistory
-from xrr_fitter.services.recipe_snapshot import _candidate_layout, _record_signature, candidate_values, make_record
+from xrr_fitter.services.recipe_snapshot import (
+    _candidate_layout,
+    _record_signature,
+    candidate_values_with_rejections,
+    make_record,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,15 +45,17 @@ def _error_text(store, error):
 
 
 def _objective(problem, values):
+    """Evaluate one complete, already mapped start against the current problem."""
     unit = encode_physical_vector(problem, values)
     evaluation = evaluate_model(problem, unit, fit_only=True)
     return evaluation.objective if evaluation.valid else float("inf")
 
 
 def select_start(prepared, records):
-    candidates = candidate_values(prepared, records)
+    candidates, rejected_counts = candidate_values_with_rejections(prepared, records)
+    rejection_message = _rejection_message(rejected_counts)
     if not candidates:
-        return prepared, "历史未命中"
+        return prepared, "; ".join(filter(None, ("历史未命中", rejection_message)))
     problem = prepared.problem
     baseline = _objective(problem, {})
     best, selected, rejected = baseline, None, []
@@ -61,13 +68,22 @@ def select_start(prepared, records):
         if score < best:
             best, selected = score, (identifier, values)
     if selected is None:
-        return prepared, "; ".join(["历史候选未改善本次目标值，使用声明初值", *rejected])
+        return prepared, "; ".join(["历史候选未改善本次目标值，使用声明初值", rejection_message, *rejected])
     identifier, values = selected
     declared = {d.name: d.initial for d in problem.parameter_definitions}
     initials = tuple((key, value) for key, value in values.items() if value != declared[key])
     changes = ", ".join(f"{name}: {declared[name]:.9g} -> {value:.9g}" for name, value in initials)
     message = f"采用历史 {identifier}，本次目标值 {baseline:.9g} -> {best:.9g}，{changes}"
-    return replace(prepared, initials=initials, history_id=identifier), "; ".join([message, *rejected])
+    return replace(prepared, initials=initials, history_id=identifier), "; ".join(
+        [message, rejection_message, *rejected]
+    )
+
+
+def _rejection_message(counts):
+    if not counts:
+        return ""
+    reasons = ", ".join(f"{name}={count}" for name, count in counts.items())
+    return f"历史候选淘汰：{reasons}"
 
 
 def _read(store, warnings):

@@ -1,10 +1,15 @@
 from dataclasses import replace
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from tests.integration.test_automatic_publication_roundtrip import SINGLE_THICKNESS, _synthetic_project
+from tests.unit.services.test_joint_recipe_execution import _seed
 
 import xrr_fitter.api as api
 from xrr_fitter.services.fitting import prepare_dataset_fit, service_seed_branches
+from xrr_fitter.services.recipe_execution import select_start
+from xrr_fitter.services.recipe_joint_matching import _same_winner
 from xrr_fitter.services.recipe_matching import fill_defaults, physical_signature, rank_current
 from xrr_fitter.services.recipe_snapshot import candidate_values, make_record
 
@@ -55,13 +60,115 @@ def test_single_result_with_owned_residuals_is_reusable_only_for_other_measureme
     prepared, result = fitted
     record = make_record(prepared, result, run_id="trial", passed=True)
     assert record is not None and record.trusted and record.evidence_complete
-    assert set(record.source_summary) == {"measurement_id"}
+    assert {"measurement_id", "source_id", "schema_version", "recorded_at"} <= set(record.source_summary)
     assert record.parameter_metadata[SINGLE_THICKNESS]["unit"] == prepared.problem.parameter_definitions[0].unit
     assert candidate_values(replace(prepared, dataset_id="renamed"), (record,)) == ()
     other = replace(record, source_summary={"measurement_id": "other"})
     assert candidate_values(prepared, (other,)) == (
         (record.record_id, {SINGLE_THICKNESS: pytest.approx(73.5, abs=0.1)}),
     )
+
+
+def test_record_has_versioned_curve_summary_anonymous_source_and_utc_time(fitted):
+    prepared, result = fitted
+    record = make_record(prepared, result, run_id="trial", passed=True)
+
+    assert record.matching_features["feature_version"] == 1
+    assert record.matching_features["q_min"] < record.matching_features["q_max"]
+    assert "fringe_scale" in record.matching_features
+    assert "period_candidates" in record.matching_features
+    assert record.source_summary["schema_version"] == 1
+    assert record.source_summary["source_id"] == record.source_summary["measurement_id"]
+    recorded_at = datetime.fromisoformat(record.source_summary["recorded_at"])
+    assert recorded_at.tzinfo == UTC
+    assert len(record.source_summary["source_id"].removeprefix("measurement-")) == 64
+
+
+def test_candidate_range_filter_keeps_legacy_records_without_curve_features(fitted, historical):
+    prepared, _ = fitted
+    old_schema = replace(historical, matching_features={"noise_model": prepared.problem.config.noise_model})
+    disjoint = replace(
+        historical,
+        record_id="disjoint",
+        matching_features={
+            **historical.matching_features,
+            "q_min": 100.0,
+            "q_max": 101.0,
+        },
+    )
+
+    assert candidate_values(prepared, (disjoint, old_schema)) == (
+        (old_schema.record_id, {SINGLE_THICKNESS: pytest.approx(73.5, abs=0.001)}),
+    )
+
+
+@pytest.mark.parametrize("count", [1_000, 10_000])
+def test_candidate_deduplication_is_order_independent_for_large_history(fitted, historical, count):
+    prepared, _ = fitted
+    duplicate = replace(historical, record_id="duplicate", parameters=dict(historical.parameters))
+    records = tuple(replace(duplicate, record_id=f"r-{index:05d}") for index in range(count))
+
+    forward = candidate_values(prepared, records)
+    backward = candidate_values(prepared, reversed(records))
+
+    assert forward == backward
+    assert len(forward) == 1
+
+
+@pytest.mark.parametrize("count", [1_000, 10_000])
+def test_large_history_caps_exact_objective_evaluations(fitted, historical, count, monkeypatch):
+    import xrr_fitter.services.recipe_execution as execution
+
+    prepared, _ = fitted
+    definition = next(d for d in prepared.problem.parameter_definitions if d.name == SINGLE_THICKNESS)
+    span = definition.upper - definition.lower
+    records = tuple(
+        replace(
+            historical,
+            record_id=f"r-{index:05d}",
+            parameters={SINGLE_THICKNESS: definition.lower + span * (index + 1) / (count + 1)},
+        )
+        for index in range(count)
+    )
+    calls = []
+
+    def objective(problem, values):
+        calls.append(values)
+        return float(values.get(SINGLE_THICKNESS, definition.initial))
+
+    monkeypatch.setattr(execution, "_objective", objective)
+    select_start(prepared, records)
+
+    assert len(calls) <= 1 + 8
+
+
+def test_joint_history_rejects_malformed_quality_even_with_one_matching_winner():
+    record = SimpleNamespace(
+        members=("a", "b"),
+        quality_summary={
+            "a": {"passed": True, "winner": "winner"},
+            "b": {"passed": True, "winner": "winner"},
+        },
+    )
+
+    assert _same_winner(record)
+    record.quality_summary["b"] = {"passed": False, "winner": "winner"}
+
+    assert not _same_winner(record)
+
+
+def test_joint_record_has_versioned_anonymous_source_and_utc_time(tmp_path, monkeypatch):
+    from xrr_fitter.io.fit_history import HistoryStore
+
+    root = tmp_path / "history"
+    monkeypatch.setenv("XRR_HISTORY_DIR", str(root))
+    record = _seed(tmp_path, HistoryStore(root))
+
+    assert record.source_summary["schema_version"] == 1
+    assert len(record.source_summary["source_id"]) == 64
+    assert record.source_summary["measurements"]
+    recorded_at = datetime.fromisoformat(record.source_summary["recorded_at"])
+    assert recorded_at.utcoffset().total_seconds() == 0
 
 
 def test_rejects_incomplete_unowned_and_joint_evidence(fitted):
