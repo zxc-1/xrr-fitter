@@ -14,7 +14,7 @@ from xrr_fitter.model.slab_stack import PeriodicSpan, SlabStack
 from xrr_fitter.physics import _kernel
 from xrr_fitter.physics.parratt import parratt_reflectivity
 from xrr_fitter.physics.reflectivity import instrument_reflectivity
-from xrr_fitter.physics.resolution import RULES
+from xrr_fitter.physics.resolution import RULES, gauss_hermite_values
 from xrr_fitter.services.fitting import prepare_dataset_fit
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -55,6 +55,17 @@ def test_periodic_20_matches_full_stack() -> None:
         rtol=5e-12,
         atol=1e-14,
     )
+
+
+def test_periodic_and_expanded_smearing_match_at_each_quadrature_order() -> None:
+    periodic, expanded = _periodic_pair(repeats=20)
+    q = np.geomspace(0.005, 0.5, 160)
+    widths = 0.012 * q
+
+    for order in (17, 33, 65):
+        periodic_values = gauss_hermite_values(q, widths, lambda values: parratt_reflectivity(values, periodic), order)
+        expanded_values = gauss_hermite_values(q, widths, lambda values: parratt_reflectivity(values, expanded), order)
+        np.testing.assert_allclose(periodic_values, expanded_values, rtol=5e-12, atol=1e-14)
 
 
 def test_c_kernel_smear_parratt_handles_mixed_zero_widths_and_unconverged_indices() -> None:

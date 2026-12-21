@@ -22,6 +22,8 @@ from xrr_fitter.physics.parratt import parratt_reflectivity
 from xrr_fitter.physics.resolution import gaussian_smear
 from xrr_fitter.physics.stack import expand_structure
 
+MAX_SCREEN_QUERY_VALUES = 8192
+
 
 def screen_allowed(
     purpose: str,
@@ -75,9 +77,17 @@ def log_grid_screen(
     t, weights = _screen_kernel(relative_sigma, spacing)
     log_q = np.log(values)
     result = np.zeros_like(values)
-    for index, center in enumerate(log_q):
-        shifted = np.interp(center + t, log_q, ideal, left=ideal[0], right=ideal[-1])
-        result[index] = np.trapezoid(shifted * weights, t)
+    chunk_size = max(1, MAX_SCREEN_QUERY_VALUES // t.size)
+    for start in range(0, values.size, chunk_size):
+        stop = min(start + chunk_size, values.size)
+        shifted = np.interp(
+            (log_q[start:stop, None] + t).ravel(),
+            log_q,
+            ideal,
+            left=ideal[0],
+            right=ideal[-1],
+        ).reshape(stop - start, t.size)
+        result[start:stop] = np.trapezoid(shifted * weights, t, axis=1)
     return result
 
 
@@ -115,6 +125,9 @@ def build_comparison_report(
     exact_seconds: float,
     approximate_seconds: float,
     top_k: int,
+    candidate_exact_scores: np.ndarray | None = None,
+    candidate_approximate_scores: np.ndarray | None = None,
+    candidate_top_k: int | None = None,
 ) -> dict[str, object]:
     q_values = np.asarray(q, dtype=float)
     exact_values = np.asarray(exact, dtype=float)
@@ -123,6 +136,11 @@ def build_comparison_report(
         raise ValueError("q, exact, and approximate arrays must have the same shape")
     if isinstance(top_k, bool) or top_k <= 0 or top_k > q_values.size:
         raise ValueError("top_k must be within the q grid")
+    candidate_retention = _candidate_retention(
+        candidate_exact_scores,
+        candidate_approximate_scores,
+        candidate_top_k,
+    )
     absolute = np.abs(approximate_values - exact_values)
     relative = _relative_error(approximate_values, exact_values)
     exact_order = np.argsort(exact_values)
@@ -157,7 +175,74 @@ def build_comparison_report(
         "feature_errors": {
             name: _feature_error(exact_values, approximate_values, index) for name, index in feature_indices.items()
         },
+        **candidate_retention,
     }
+
+
+def _candidate_retention(
+    exact_scores: np.ndarray | None,
+    approximate_scores: np.ndarray | None,
+    top_k: int | None,
+) -> dict[str, int | float | None]:
+    if exact_scores is None and approximate_scores is None and top_k is None:
+        return {"candidate_top_k": None, "candidate_top_k_retained": None, "candidate_top_k_retention_fraction": None}
+    exact_values, approximate_values = _validated_candidate_scores(exact_scores, approximate_scores, top_k)
+    exact_top = set(np.argsort(exact_values)[:top_k].tolist())
+    approximate_top = set(np.argsort(approximate_values)[:top_k].tolist())
+    retained = len(exact_top & approximate_top)
+    return {
+        "candidate_top_k": int(top_k),
+        "candidate_top_k_retained": retained,
+        "candidate_top_k_retention_fraction": float(retained / top_k),
+    }
+
+
+def _validated_candidate_scores(
+    exact_scores: np.ndarray | None,
+    approximate_scores: np.ndarray | None,
+    top_k: int | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    if exact_scores is None or approximate_scores is None or top_k is None:
+        raise ValueError("candidate scores and candidate_top_k must be provided together")
+    exact_values = np.asarray(exact_scores, dtype=float)
+    approximate_values = np.asarray(approximate_scores, dtype=float)
+    _validate_candidate_arrays(exact_values, approximate_values)
+    _validate_candidate_top_k(top_k, exact_values.size)
+    return exact_values, approximate_values
+
+
+def _validate_candidate_arrays(exact: np.ndarray, approximate: np.ndarray) -> None:
+    if exact.ndim != 1 or exact.shape != approximate.shape or exact.size == 0:
+        raise ValueError("candidate scores must be matching finite one-dimensional arrays")
+    if np.any(~np.isfinite(exact)) or np.any(~np.isfinite(approximate)):
+        raise ValueError("candidate scores must be matching finite one-dimensional arrays")
+
+
+def _validate_candidate_top_k(top_k: int, candidate_count: int) -> None:
+    if isinstance(top_k, bool) or top_k <= 0 or top_k > candidate_count:
+        raise ValueError("candidate_top_k must be within the candidate count")
+
+
+def _candidate_scores(
+    q: np.ndarray,
+    observed: np.ndarray,
+    ideal: Callable[[np.ndarray], np.ndarray],
+    relative_sigma: float,
+    q_scales: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    exact_scores = np.empty(q_scales.size, dtype=float)
+    approximate_scores = np.empty(q_scales.size, dtype=float)
+    exact_started = perf_counter()
+    for index, scale in enumerate(q_scales):
+        curve = exact_gaussian_smear(q, lambda values, scale=scale: ideal(values * scale), relative_sigma)
+        exact_scores[index] = np.mean(np.square(np.log10(np.maximum(curve, 1e-300)) - np.log10(observed)))
+    exact_seconds = perf_counter() - exact_started
+    approximate_started = perf_counter()
+    for index, scale in enumerate(q_scales):
+        curve = log_grid_screen(q, lambda values, scale=scale: ideal(values * scale), relative_sigma)
+        approximate_scores[index] = np.mean(np.square(np.log10(np.maximum(curve, 1e-300)) - np.log10(observed)))
+    approximate_seconds = perf_counter() - approximate_started
+    return exact_scores, approximate_scores, exact_seconds, approximate_seconds
 
 
 def _digest(path: Path) -> str:
@@ -201,6 +286,10 @@ def run_benchmark(sample: Path, points: int, relative_sigma: float, top_k: int) 
     started = perf_counter()
     approximate = log_grid_screen(q, ideal, relative_sigma)
     approximate_seconds = perf_counter() - started
+    candidate_scales = np.linspace(0.98, 1.02, 41)
+    candidate_exact, candidate_approximate, candidate_exact_seconds, candidate_approximate_seconds = _candidate_scores(
+        q, exact, ideal, relative_sigma, candidate_scales
+    )
     report = build_comparison_report(
         q=q,
         exact=exact,
@@ -208,6 +297,9 @@ def run_benchmark(sample: Path, points: int, relative_sigma: float, top_k: int) 
         exact_seconds=exact_seconds,
         approximate_seconds=approximate_seconds,
         top_k=top_k,
+        candidate_exact_scores=candidate_exact,
+        candidate_approximate_scores=candidate_approximate,
+        candidate_top_k=min(top_k, candidate_scales.size),
     )
     report.update(
         {
@@ -215,6 +307,10 @@ def run_benchmark(sample: Path, points: int, relative_sigma: float, top_k: int) 
             "python": platform.python_version(),
             "q_min": float(q[0]),
             "q_max": float(q[-1]),
+            "candidate_parameter": "synthetic_q_scale",
+            "candidate_count": int(candidate_scales.size),
+            "candidate_exact_seconds": candidate_exact_seconds,
+            "candidate_approximate_seconds": candidate_approximate_seconds,
             **metadata,
         }
     )

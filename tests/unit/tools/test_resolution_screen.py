@@ -60,3 +60,38 @@ def test_screen_report_keeps_exact_values_for_decision(load_tool_module) -> None
     assert report["decision_source"] == "exact"
     assert report["top_k_retained"] == 1
     assert report["max_absolute_error"] == pytest.approx(0.1)
+
+
+def test_report_records_candidate_objective_ranking_retention(load_tool_module) -> None:
+    module = load_tool_module("benchmark_resolution_screen")
+
+    report = module.build_comparison_report(
+        q=np.array([0.01, 0.02, 0.03]),
+        exact=np.array([1.0, 0.5, 0.2]),
+        approximate=np.array([0.9, 0.6, 0.1]),
+        exact_seconds=2.0,
+        approximate_seconds=1.0,
+        top_k=1,
+        candidate_exact_scores=np.array([0.1, 0.2, 0.3, 0.4]),
+        candidate_approximate_scores=np.array([0.3, 0.1, 0.2, 0.4]),
+        candidate_top_k=2,
+    )
+
+    assert report["candidate_top_k_retained"] == 1
+    assert report["candidate_top_k_retention_fraction"] == pytest.approx(0.5)
+
+
+def test_screen_kernel_direction_and_single_peak_location(load_tool_module) -> None:
+    module = load_tool_module("benchmark_resolution_screen")
+    q = np.geomspace(0.03, 0.3, 3001)
+    peak_center = 0.11
+
+    def ideal(values):
+        return np.exp(-(((np.log(values) - np.log(peak_center)) / 0.025) ** 2))
+
+    t, weights = module._screen_kernel(0.05, float(np.diff(np.log(q))[0]))
+
+    assert np.trapezoid(t * weights, t) < 0.0
+    exact = module.exact_gaussian_smear(q, ideal, 0.05)
+    screened = module.log_grid_screen(q, ideal, 0.05)
+    assert q[int(np.argmax(screened))] == pytest.approx(q[int(np.argmax(exact))], rel=0.02)
