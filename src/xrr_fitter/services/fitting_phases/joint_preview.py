@@ -61,24 +61,59 @@ def _preview_converged(best: FitCandidate) -> bool:
     return best.stop_reason in CONVERGED_STOPS
 
 
-def _direct_stage(stage, result):
-    return stage is not None and stage.stage in DIRECT_STAGES and not result.skipped_stages
+def _global_preview_record(result, stage, best, config):
+    if config.batch_fit_mode != "auto-joint" or not config.skip_profiles:
+        return False
+    prefix = tuple(s.stage for s in result.stage_summaries if s.stage != "uncertainty")
+    if prefix != tuple("ABCDE"):
+        return False
+    ids = tuple(f"E-{index}" for index in range(config.final_seed_count))
+    return _complete_ensemble(result, stage, ids) and _global_lineage(stage, best)
 
 
-def _direct_preview_winner(result: FitResult) -> bool:
+def _complete_ensemble(result, stage, ids):
+    if stage.candidate_ids != ids:
+        return False
+    return tuple(c.candidate_id for c in result.candidates if c.candidate_id in ids) == ids
+
+
+def _global_lineage(stage, best):
+    records = tuple(e for e in stage.search_evidence if e.candidate_origin == best.candidate_id)
+    if records != best.search_evidence or not records:
+        return False
+    # A global winner can come from any restart, not necessarily the last one.
+    return _owned_allocations(records, best) and _has_converged_call(records, best.stop_reason)
+
+
+def _has_converged_call(records, reason):
+    return any(e.stop_reason == reason and e.optimizer_nfev > 0 for e in records)
+
+
+def _owned_allocations(records, best):
+    allocations = tuple(a for e in records for a in e.budget_allocations)
+    if not all(a.lineage_id == best.candidate_id for a in allocations):
+        return False
+    # The candidate also includes full-grid review evaluations.
+    return 0 < sum(a.nfev for a in allocations) <= best.nfev
+
+
+def _preview_winner(result: FitResult, config) -> bool:
     stage = final_summary(result.stage_summaries)
     best = result.best_candidate
-    if not _direct_stage(stage, result):
+    if stage is None or result.skipped_stages:
         return False
     if best is None or not best.valid or len(stage.candidate_ids) != len(stage.stop_reasons):
         return False
     stops = dict(zip(stage.candidate_ids, stage.stop_reasons, strict=True))
-    return (
-        stops.get(best.candidate_id) == best.stop_reason
-        and _preview_converged(best)
-        and _preview_layout(result, best)
-        and _preview_solver_record(result, best)
-    )
+    if stops.get(best.candidate_id) != best.stop_reason or not _preview_converged(best):
+        return False
+    return _preview_layout(result, best) and _owned_solver(result, stage, best, config)
+
+
+def _owned_solver(result, stage, best, config):
+    if stage.stage in DIRECT_STAGES:
+        return _preview_solver_record(result, best)
+    return _global_preview_record(result, stage, best, config)
 
 
 def _owned_preview_report(prefit: AutomaticPreparedResult) -> bool:
@@ -102,7 +137,7 @@ def _preview_eligible(prefit: AutomaticPreparedResult, reasons: tuple[str, ...])
         _only_preview_gaps(prefit, reasons)
         and result.confidence is not ConfidenceClass.MULTIPLE
         and result.parameter_definitions == prefit.prepared.problem.parameter_definitions
-        and _direct_preview_winner(result)
+        and _preview_winner(result, prefit.prepared.problem.config)
         and _owned_preview_report(prefit)
     )
 
