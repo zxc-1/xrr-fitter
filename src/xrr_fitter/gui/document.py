@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -90,6 +90,22 @@ def with_view(project: api.XrrProject, view: api.XrrProject, names: tuple[str, .
     return api.set_workspace_state(project, adopted)
 
 
+@dataclass(slots=True)
+class _DocumentStep:
+    """The snapshot before an edit and any history created by that edit."""
+
+    project: api.XrrProject
+    undo_fit_history: Callable[[], tuple[str, ...]] | None = None
+    report_warning: Callable[[str], None] | None = None
+
+    def bind_fit_history(
+        self, withdraw: Callable[[], tuple[str, ...]] | None, report_warning: Callable[[str], None]
+    ) -> None:
+        if withdraw is not None:
+            self.undo_fit_history = withdraw
+            self.report_warning = report_warning
+
+
 class ProjectDocument(QObject):
     """Own project identity, persistence path, and unsaved-change state."""
 
@@ -112,8 +128,8 @@ class ProjectDocument(QObject):
         self._dirty = False
         self._source_validation = api.inspect_sources(self._project)
         self._project_projections: list[Callable[[api.XrrProject], None]] = []
-        self._undo_stack: deque[api.XrrProject] = deque(maxlen=MAX_UNDO_DEPTH)
-        self._redo_stack: list[api.XrrProject] = []
+        self._undo_stack: deque[_DocumentStep] = deque(maxlen=MAX_UNDO_DEPTH)
+        self._redo_stack: list[_DocumentStep] = []
 
     @property
     def project(self) -> api.XrrProject:
@@ -189,7 +205,7 @@ class ProjectDocument(QObject):
         dirty: bool,
         source_validation: api.ProjectValidation | None,
         amend: bool,
-    ) -> None:
+    ) -> _DocumentStep:
         if not isinstance(project, api.XrrProject):
             raise TypeError("project must be an XrrProject")
         if source_validation is not None and not isinstance(
@@ -198,8 +214,9 @@ class ProjectDocument(QObject):
         ):
             raise TypeError("source_validation must be a ProjectValidation")
         self._precommit_project(project)
-        if not amend:
-            self._undo_stack.append(self._project)
+        if not amend or not self._undo_stack:
+            self._undo_stack.append(_DocumentStep(self._project))
+        step = self._undo_stack[-1]
         self._redo_stack.clear()
         self._project = project
         if source_validation is not None:
@@ -209,6 +226,7 @@ class ProjectDocument(QObject):
             self.source_validation_changed.emit(source_validation)
         self._set_dirty(dirty)
         self._emit_undo_state()
+        return step
 
     def apply_view(self, project: api.XrrProject) -> None:
         """Adopt a snapshot that changes only where the reader is looking.
@@ -230,7 +248,7 @@ class ProjectDocument(QObject):
         self._project = project
         self.project_changed.emit(project)
 
-    def adopt_operation_result(self, project: api.XrrProject, *, amend: bool = False) -> None:
+    def adopt_operation_result(self, project: api.XrrProject, *, amend: bool = False) -> _DocumentStep:
         """Commit what a background operation produced without moving the reader.
 
         The worker computed from the snapshot it started with, so its view is the
@@ -241,7 +259,9 @@ class ProjectDocument(QObject):
         Not announced as dropped results: a run that writes a checkpoint over the
         result it is replacing is doing its job, not losing the reader's work.
         """
-        self._commit(with_view(project, self._project, VIEW_FIELDS), dirty=True, source_validation=None, amend=amend)
+        return self._commit(
+            with_view(project, self._project, VIEW_FIELDS), dirty=True, source_validation=None, amend=amend
+        )
 
     def _precommit_project(self, project: api.XrrProject) -> None:
         previous = self._project
@@ -284,15 +304,20 @@ class ProjectDocument(QObject):
         """
         if not source:
             return False
-        restored = with_view(source[-1], self._project, LAYOUT_FIELDS)
+        step = source[-1]
+        restored = with_view(step.project, self._project, LAYOUT_FIELDS)
         self._precommit_project(restored)
         source.pop()
-        target.append(self._project)
+        # Redo restores the result only. Never replay a publication or its withdrawal.
+        target.append(_DocumentStep(self._project))
         self._project = restored
+        warnings = step.undo_fit_history() if step.undo_fit_history is not None else ()
         self.project_changed.emit(restored)
         # 撤销回存盘那一刻就不再算未保存：否则改一下再撤销，关窗时还要问一次存不存。
         self._set_dirty(not same_content(restored, self._saved_project))
         self._emit_undo_state()
+        if warnings and step.report_warning is not None:
+            step.report_warning("拟合已撤销，历史排除失败，以下记录仍可能被复用：" + "；".join(warnings))
         return True
 
     def _emit_undo_state(self) -> None:

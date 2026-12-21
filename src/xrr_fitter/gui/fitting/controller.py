@@ -221,6 +221,11 @@ class FitController(QObject):
     def accept_fit_result(self, result: api.ProjectFitResult) -> api.ProjectFitResult:
         return self._job.accept_fit_result(result)
 
+    @property
+    def fit_history_undo(self) -> Callable[[], tuple[str, ...]] | None:
+        """Only an API worker can provide a receipt for newly published history."""
+        return self._job.fit_history_undo if isinstance(self._job, api.OperationJob) else None
+
     def _finish(self) -> None:
         job = self._job
         if job is None:

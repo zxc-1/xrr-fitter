@@ -31,11 +31,12 @@ class PendingFit:
     result: ProjectFitResult
     records: tuple[tuple[str, FitHistoryRecord], ...]
 
-    def publish(self, store):
+    def publish(self, store, *, published_ids: list[str] | None = None):
         warnings = []
         for dataset_id, record in self.records:
             try:
-                publish(store, record)
+                if publish(store, record) and published_ids is not None:
+                    published_ids.append(record.record_id)
             except (OSError, TypeError, ValueError) as error:
                 warnings.append(f"{dataset_id}: 拟合完成，历史保存失败：{_error_text(store, error)}")
         return replace(self.result, warnings=(*self.result.warnings, *warnings)) if warnings else self.result

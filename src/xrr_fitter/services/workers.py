@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import multiprocessing
 import traceback as traceback_module
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from queue import Empty
 from time import monotonic
@@ -183,6 +185,22 @@ def _event(sequence: int, kind: str, payload) -> OperationEvent:
     return OperationEvent(sequence, kind, **{kind if kind != "cancelled" else "cancellation": payload})
 
 
+def _exclude_published_history(root: Path, record_ids: tuple[str, ...]) -> tuple[str, ...]:
+    # Searching for initial values can be off even when archiving is on.
+    # Use the original library with management access, independent of later settings.
+    store = HistoryStore(root)
+    warnings = []
+    for record_id in record_ids:
+        try:
+            # A user may have already excluded or removed the record in the
+            # history dialog. Both leave nothing eligible for undo to withdraw.
+            store.exclude(record_id)
+        except (OSError, TypeError, ValueError) as error:
+            detail = str(error).replace(str(root), "<history>")
+            warnings.append(f"{record_id}：{detail}")
+    return tuple(warnings)
+
+
 class OperationJob:
     """One concrete process job with a validated event stream."""
 
@@ -202,6 +220,7 @@ class OperationJob:
         self._store = store
         self._pending_fit = None
         self._confirmed_fit = None
+        self._fit_history_undo: Callable[[], tuple[str, ...]] | None = None
         self._cancel_requested = False
 
     @property
@@ -325,13 +344,35 @@ class OperationJob:
         return self._pending_terminal
 
     def accept_fit_result(self, result):
-        """Publish history once, only after the caller has adopted this job's result."""
+        """Publish history once, only after the caller has adopted this job's result.
+
+        A terminal event still has to pass document projection. Until acceptance
+        neither the library nor an undo step should claim the pending records.
+        Repeated acceptance returns the same result and keeps the first receipt.
+        """
         pending = self._pending_fit
         if self._closed or not self._stopped or pending is None or pending.result is not result:
             raise ValueError("expected this job's accepted terminal fit result")
         if self._confirmed_fit is None:
-            self._confirmed_fit = pending.publish(self._store)
+            # Another writer can win publication of the same record. Only the
+            # store's successful insert gives this job ownership for undo.
+            published_ids: list[str] = []
+            self._confirmed_fit = pending.publish(self._store, published_ids=published_ids)
+            if published_ids:
+                self._fit_history_undo = partial(
+                    _exclude_published_history, self._store.root.absolute(), tuple(published_ids)
+                )
         return self._confirmed_fit
+
+    @property
+    def fit_history_undo(self) -> Callable[[], tuple[str, ...]] | None:
+        """Return the accepted fit's withdrawal action, or None if it created no records.
+
+        The action survives close() without retaining the job or its result arrays.
+        Calling it returns one warning per failed exclusion so a bad record does
+        not prevent the remaining members of an independent batch being withdrawn.
+        """
+        return self._fit_history_undo
 
     def poll(self) -> tuple[OperationEvent, ...]:
         """Return all currently available events without blocking."""

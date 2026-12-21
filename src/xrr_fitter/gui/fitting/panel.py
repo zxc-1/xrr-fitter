@@ -551,8 +551,9 @@ class FitPanel(QWidget):
         self.checkpoint_published.emit(project)
 
     def _publish_fit_result(self, result: api.ProjectFitResult) -> None:
-        self.document.adopt_operation_result(result.updated_project, amend=self._run_written_back)
+        step = self.document.adopt_operation_result(result.updated_project, amend=self._run_written_back)
         result = self.controller.accept_fit_result(result)
+        step.bind_fit_history(self.controller.fit_history_undo, lambda text: self._show_status(text, kind="warn"))
         feedback = fit_result_feedback(result)
         self._show_status(feedback.text, kind=feedback.kind)
         if not feedback.completed or any(
