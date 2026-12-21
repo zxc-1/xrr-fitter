@@ -48,7 +48,11 @@ def _clear_all(project: XrrProject) -> XrrProject:
     A joint result is not publishable when any member transaction fails.
     """
 
-    return replace(project, datasets=tuple(map(_clear_dataset, project.datasets)))
+    return replace(
+        project,
+        datasets=tuple(map(_clear_dataset, project.datasets)),
+        ui_state=replace(project.ui_state, selected_candidate_ids=()),
+    )
 
 
 def _failure_result(dataset: DatasetProject, error: BaseException | str) -> FitResult:

@@ -4,6 +4,7 @@ The module coordinates project transactions around numerical service calls;
 dataset value updates belong to ``batch_publication``.
 Preparation failures remain dataset-scoped for independent and automatic work,
 while expert joint failures invalidate the complete joint result graph.
+Cooperative cancellation preserves the latest complete joint snapshot.
 
 Project checkpoints and terminal results are committed in stable dataset or
 fit-group order. Automatic results become statistics members only after their
@@ -478,23 +479,19 @@ def _publish_independent_row(
     return _commit_success(working, index, outcome.result), outcome.result
 
 
-def _joint_failure(project: XrrProject, error: BaseException) -> ProjectFitResult:
-    """Invalidate an expert joint graph after any member failure.
+def _joint_failure(project: XrrProject, error: BaseException, *, working: XrrProject) -> ProjectFitResult:
+    """Keep the latest joint snapshot on cancellation and invalidate failures.
 
-    Every member receives the same terminal error and cancellation classification.
+    The execution log uses the retained checkpoints to resume global search.
+    Without a checkpoint it can freeze the local start alongside prior results.
     """
 
-    cleared = _clear_all(project)
+    was_cancelled = _cancelled(error)
+    updated = working if was_cancelled else _clear_all(project)
     values = tuple(
-        DatasetFitResult(dataset.dataset_id, _failure_result(dataset, error)) for dataset in cleared.datasets
+        DatasetFitResult(dataset.dataset_id, _failure_result(dataset, error)) for dataset in updated.datasets
     )
-    return ProjectFitResult(
-        "joint",
-        values,
-        _warnings(values),
-        cleared,
-        _cancelled(error),
-    )
+    return ProjectFitResult("joint", values, _warnings(values), updated, was_cancelled)
 
 
 def _joint_fit(
@@ -518,8 +515,9 @@ def _joint_fit(
         None,
     )
     if source_error is not None:
-        return _joint_failure(project, source_error)
+        return _joint_failure(project, source_error, working=project)
     _independent, seed, _mcmc = seed_branches(project)
+    working = project
     try:
         prepared = tuple(prepare_dataset(project, dataset.dataset_id, seed) for dataset in project.datasets)
         working = replace(
@@ -562,7 +560,7 @@ def _joint_fit(
         )
         working = replace(working, datasets=datasets)
     except Exception as error:
-        return _joint_failure(project, error)
+        return _joint_failure(project, error, working=working)
     values = tuple(
         DatasetFitResult(dataset.dataset_id, result)
         for dataset, result in zip(working.datasets, fit_results, strict=True)
