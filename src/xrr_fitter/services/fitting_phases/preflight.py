@@ -191,6 +191,15 @@ def empty_automatic_message(project, batch_id):
     return "\n".join(("没有待运行的自动拟合数据集", *_scope_lines(project, (), batch_id), "预计分组：0 组"))
 
 
+def _start_summary(restart, prepared):
+    if restart is None:
+        return "起点为声明初值；预检不查询历史。"
+    checkpoints = [p.dataset_id for p in prepared if p.updated_dataset.checkpoint is not None]
+    if checkpoints:
+        return f"{'、'.join(checkpoints)} 从检查点继续；其余测点从冻结起点重算，不重新查询历史。"
+    return "从冻结起点重算，不重新查询历史。"
+
+
 def preflight_message(
     project, prepared, *, automatic=False, import_batch_id=None, joint=None, evaluation=None, preview=True
 ):
@@ -204,7 +213,7 @@ def preflight_message(
         *_scope_lines(project, prepared, import_batch_id),
         *_strategy_lines(config, automatic, project.refinement_restart),
         f"预计分组：{len(groups)} 组",
-        "从冻结起点重算，不重新查询历史。" if project.refinement_restart else "起点为声明初值；预检不查询历史。",
+        _start_summary(project.refinement_restart, prepared),
     ]
     if joint is not None and joint.sharing_rules:
         lines.append(_shared_start_line(joint, evaluation))

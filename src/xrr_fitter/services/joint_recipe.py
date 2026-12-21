@@ -102,6 +102,8 @@ class JointHistory:
         self.frozen = list(restart.joint_starts) if restart is not None else []
 
     def prepare(self, request, *, prefits, **callbacks):
+        if request.resume_checkpoints is not None:
+            return request
         problem = request.problem
         for key in problem.dataset_ids:
             self.original.setdefault(key, self.prepared[key])

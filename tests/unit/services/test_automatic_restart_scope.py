@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 from tests.unit.services import test_joint_recipe_execution as joint
 from tests.unit.services.test_refinement_restart import _reopen
@@ -39,6 +40,19 @@ def test_unspecified_batch_uses_frozen_scope_only(tmp_path, store, monkeypatch):
     readiness = api.preflight_automatic_fit(opened)
     assert readiness.ready and "本批 second" in readiness.message
     assert [d.dataset_id for d in api.fit_automatically(opened).datasets] == ["other-left", "other-right"]
+
+
+def test_edit_outside_frozen_batch_keeps_original_scope(tmp_path, store, monkeypatch):
+    project = _two_batches(tmp_path, "local")
+    result = automatic_worker_handler(project, "second", None, None, lambda: True, store=store)
+    opened = _reopen(result.updated_project, tmp_path, monkeypatch)
+    other = opened.datasets[0]
+    mask = np.array((False, *other.fit_mask[1:]))
+    changed = api.set_fit_mask(opened, other.dataset_id, mask)
+    assert changed.refinement_restart == opened.refinement_restart
+    readiness = api.preflight_automatic_fit(changed)
+    assert readiness.ready and "本批 second" in readiness.message
+    assert [d.dataset_id for d in api.fit_automatically(changed).datasets] == ["other-left", "other-right"]
 
 
 def test_second_group_interruption_never_reuses_completed_group_vector(tmp_path, store, monkeypatch):

@@ -57,6 +57,7 @@ from xrr_fitter.model.project import (
     ScalePriorState,
     SourceUpdatePreview,
     XrrProject,
+    unaffected_restart,
 )
 from xrr_fitter.model.structure import LayerSpec, StructureSpec
 from xrr_fitter.services.dataset_removal import (
@@ -590,7 +591,7 @@ def _replace_invalidated(
     selected = tuple(item for item in project.ui_state.selected_candidate_ids if item[0] not in affected)
     return replace(
         project,
-        refinement_restart=None,
+        refinement_restart=unaffected_restart(project, affected),
         datasets=tuple(datasets),
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )

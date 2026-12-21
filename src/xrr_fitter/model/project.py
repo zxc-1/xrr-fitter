@@ -670,6 +670,19 @@ def _replace_dataset(project: XrrProject, dataset_id: str, value: DatasetProject
     return replace(project, datasets=tuple(datasets))
 
 
+def unaffected_restart(project: XrrProject, affected: set[str]) -> RefinementRestart | None:
+    """An edit outside an explicitly scoped batch cannot broaden its next run."""
+    restart = project.refinement_restart
+    if restart is None or not affected:
+        return restart
+    batch = restart.import_batch_id
+    if batch is None or any(
+        d.dataset_id in affected and d.automation.import_batch_id == batch for d in project.datasets
+    ):
+        return None
+    return restart
+
+
 def with_active_dataset(project: XrrProject, dataset_id: str | None) -> XrrProject:
     """Return a project whose persisted workspace selects ``dataset_id``."""
     if dataset_id is not None and dataset_id not in {value.dataset_id for value in project.datasets}:

@@ -26,6 +26,7 @@ from xrr_fitter.model.project import (
     ProjectValidation,
     SourceStatus,
     XrrProject,
+    unaffected_restart,
     with_active_dataset,
     with_workspace_state,
 )
@@ -117,7 +118,7 @@ def _invalidated_sources(
     selected = tuple(item for item in project.ui_state.selected_candidate_ids if item[0] not in affected)
     return replace(
         project,
-        refinement_restart=None,
+        refinement_restart=unaffected_restart(project, affected),
         datasets=datasets,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )
@@ -302,7 +303,7 @@ def clear_fit_results(
     selected = tuple(item for item in project.ui_state.selected_candidate_ids if item[0] not in affected)
     return replace(
         project,
-        refinement_restart=None if affected else project.refinement_restart,
+        refinement_restart=unaffected_restart(project, affected),
         datasets=datasets,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )

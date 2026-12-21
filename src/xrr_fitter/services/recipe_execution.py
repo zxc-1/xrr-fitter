@@ -251,7 +251,8 @@ def _run(project, *args, transaction, store, automatic, assess, prepare_dataset,
     restart = project.refinement_restart
     validate_restart(project, automatic, args[0] if automatic else None, multistart_once)
     once = _configure_multistart(restart, multistart_once, options)
-    if any(d.checkpoint is not None for d in project.datasets) or _untracked_global(project, automatic, store):
+    resume_only = restart is None and any(d.checkpoint is not None for d in project.datasets)
+    if resume_only or _untracked_global(project, automatic, store):
         return transaction(project, *args, prepare_dataset=prepare_dataset, **options)
     warnings = []
     run_id = uuid4().hex

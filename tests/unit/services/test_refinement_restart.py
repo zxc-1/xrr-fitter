@@ -16,6 +16,7 @@ from xrr_fitter.fit import direct_refinement, joint_refinement
 from xrr_fitter.io.fit_history import HistoryStore
 from xrr_fitter.io.project_codec import project_from_dict, project_to_dict
 from xrr_fitter.services.batch_routing import resolve_fit
+from xrr_fitter.services.datasets import service_seed_branches
 from xrr_fitter.services.fitting import automatic_worker_handler, fit_worker_handler
 
 
@@ -104,11 +105,64 @@ def test_joint_restart_uses_frozen_shared_vector(tmp_path, store, monkeypatch):
     saved, _ = _interrupt(project, store, monkeypatch, joint_fit=True)
     store.exclude(record.record_id)
     opened = _reopen(saved, tmp_path, monkeypatch)
+    readiness = api.preflight_fit(opened)
+    shared = record.parameters[record.shared_parameters[0]]
+    assert readiness.ready and f"共享起点：another-label={shared:.9g}" in readiness.message
     starts = joint._starts(monkeypatch)
     result = api.fit_project(opened, history_write=False)
     assert starts == [pytest.approx([record.parameters[record.shared_parameters[0]]] * 2)]
     assert all(d.fit_result.execution.history_id == record.record_id for d in result.datasets)
     assert result.updated_project.refinement_restart is None
+
+
+def _mixed_project(tmp_path):
+    target = single._project(tmp_path / "target", shift=True)
+    (point,) = target.datasets
+    settings = tuple(
+        replace(s, initial=60.0, initial_source="user", freedom=api.ParameterFreedom.FREE)
+        if s.name == single.SINGLE_THICKNESS
+        else s
+        for s in point.parameter_settings
+    )
+    first = replace(point, dataset_id="P2", parameter_settings=settings)
+    project = replace(target, datasets=(first, point))
+    return resolve_fit(project, strategy="smart", batch_fit_mode="independent")[0]
+
+
+def test_mixed_cancel_preserves_completed_checkpoint_and_other_frozen_history(tmp_path, store, monkeypatch):
+    record = single._nearby_records(tmp_path, store.root)
+    project = _mixed_project(tmp_path)
+    snapshots = []
+    solve = direct_refinement.solve_local
+
+    def stop_recipient(problem, start, **kwargs):
+        if problem.config.master_seed == target_seed:
+            raise InterruptedError("cancelled")
+        return solve(problem, start, **kwargs)
+
+    target_id = project.datasets[1].dataset_id
+    target_seed = service_seed_branches(project)[0][target_id]
+    with monkeypatch.context() as patch:
+        patch.setattr(direct_refinement, "solve_local", stop_recipient)
+        result = fit_worker_handler(project, None, snapshots.append, lambda: False, store=store)
+    assert result.cancelled
+    saved = snapshots[-1]
+    completed, interrupted = saved.datasets
+    assert completed.checkpoint is not None and completed.checkpoint.stage == "E"
+    assert interrupted.checkpoint is None
+    assert saved.refinement_restart is not None
+    assert completed.last_valid_result.execution is not None
+    damaged = replace(saved, datasets=(replace(completed, checkpoint=None), interrupted))
+    assert not api.preflight_fit(damaged).ready
+    assert store.delete(record.record_id, confirmed=True)
+    reopened = _reopen(saved, tmp_path, monkeypatch)
+    message = api.preflight_fit(reopened).message
+    assert "P2 从检查点继续" in message and "从冻结起点重算" in message
+    starts = single._starts(monkeypatch)
+    replay = api.fit_project(reopened, history_write=False)
+    assert starts == pytest.approx([record.parameters[single.SINGLE_THICKNESS], 70.0, 72.5, 72.0])
+    assert replay.datasets[1].fit_result.execution.history_id == record.record_id
+    assert replay.updated_project.refinement_restart is None
 
 
 def test_automatic_joint_repeats_prefits_then_reuses_joint_vector(tmp_path, monkeypatch, store):

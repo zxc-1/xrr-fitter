@@ -13,7 +13,7 @@ from xrr_fitter.model.fitting import FitProgress
 from xrr_fitter.model.operations import FitReadiness, ProjectFitResult
 from xrr_fitter.model.project import XrrProject
 from xrr_fitter.services.datasets import mcmc_candidate_seed, service_seed_branches
-from xrr_fitter.services.refinement_restart import validate_restart
+from xrr_fitter.services.refinement_restart import joint_restart_vector, validate_restart
 
 from .base import _has_cross_dataset_constraints
 from .common import CancellationProbe, CheckpointCallback, ProgressCallback
@@ -68,12 +68,19 @@ def _compile_preflight_fit(
             project.sharing_rules,
             project.constraint_rules,
         )
-        initial = None if custom_joint_start is None else custom_joint_start(prepared, joint, project)
+        initial = _preflight_joint_start(project, prepared, joint, custom_joint_start)
         if initial is None:
             initial = initial_joint_vector(joint)
         evaluation = evaluate_joint_vector(joint, initial)
         _require_valid_initial(evaluation)
     return preflight_message(project, prepared, joint=joint, evaluation=evaluation)
+
+
+def _preflight_joint_start(project, prepared, joint, custom_joint_start):
+    restart = project.refinement_restart
+    if restart is not None and restart.joint_starts:
+        return joint_restart_vector(joint, restart.joint_starts[0])
+    return None if custom_joint_start is None else custom_joint_start(prepared, joint, project)
 
 
 def _require_valid_initial(evaluation: object) -> None:

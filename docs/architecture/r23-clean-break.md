@@ -528,9 +528,10 @@ xrr-rewrite-r23/
 ```text
 fitting -> data + instrument + structure + parameters + progress + fit_intent + search + slab_stack
 progress + fit_intent -> search
+refinement_restart -> fit_intent
 provenance -> fitting
 analysis -> data + parameters + fitting
-project -> data + instrument + structure + parameters + fitting + analysis
+project -> data + instrument + structure + parameters + fitting + analysis + refinement_restart
 operations -> fitting + analysis + project
 export -> data + fitting + analysis + project + operations
 automation + analysis + operations -> result_messages
