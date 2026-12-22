@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import re
 import runpy
 import shutil
 from statistics import median
+import struct
 import subprocess
 import sys
 import sysconfig
@@ -46,24 +48,58 @@ def variant(original):
     return changed, mapping
 
 
-def remarks(raw):
-    # Match numeric diagnostics independently of the host console's code page.
+def build_remarks(raw):
+    # Never ignore a bad switch or an unrecognized pragma. Preserve other
+    # messages byte-for-byte in compile.log even if no location can be read.
     require(not re.search(rb"\b(?:D[89]\d{3}|C4068|C5030|LNK4\d{3})\b", raw, re.I),
             "unexpected compiler or linker diagnostic, inspect raw log")
-    found = {"vectorized": [], "missed": []}
+    found = {"vectorized": [], "missed": [], "unparsed": []}
     for line in raw.splitlines():
-        m = re.search(rb"(?:^|[\\/\s])_kernel\.c\((\d+)(?:,\d+)?\).*?\bC500([12])\b", line, re.I)
-        if m:
-            found["vectorized" if m[2] == b"1" else "missed"].append(int(m[1]))
-        elif b"_kernel.c" in line.lower() and re.search(rb"\bC500\d\b", line, re.I):
-            raise RuntimeError("unparsed MSVC vectorization diagnostic, result UNCONFIRMED")
+        codes = re.findall(rb"\bC500(\d)\b", line, re.I)
+        if not codes or not re.search(rb'(?:^|[\\/\s"])_kernel\.c\b', line, re.I):
+            continue
+        positions = re.findall(rb'(?:^|[\\/\s"])_kernel\.c"?\s*\(\s*(\d+)(?:\s*[,-]\s*\d+)*\s*\)', line, re.I)
+        if codes not in ([b"1"], [b"2"]) or len(positions) != 1 or not int(positions[0]):
+            found["unparsed"].append(line.decode("ascii", "backslashreplace"))
+            continue
+        found["vectorized" if codes == [b"1"] else "missed"].append(int(positions[0]))
     return found
+
+
+def remarks(raw):
+    result = build_remarks(raw)
+    require(not result.pop("unparsed"), "unparsed MSVC vectorization diagnostic, result UNCONFIRMED")
+    return result
+
+
+def text_sha256(image):
+    """Compare the executable code separately from PE metadata and source paths."""
+    require(image[:2] == b"MZ" and len(image) >= 64, "expected PE image")
+    pe, = struct.unpack_from("<I", image, 60)
+    require(image[pe:pe+4] == b"PE\0\0" and pe+24 <= len(image), "missing PE header")
+    machine, count = struct.unpack_from("<HH", image, pe+4)
+    opt, = struct.unpack_from("<H", image, pe+20)
+    table = pe + 24 + opt
+    require(machine == 0x8664 and table + count * 40 <= len(image), "invalid x64 section table")
+    sections = [struct.unpack_from("<8sIIII", image, table + i*40) for i in range(count)]
+    code = [row for row in sections if row[0].rstrip(b"\0") == b".text"]
+    require(len(code) == 1, "expected one .text section")
+    _, length, _, raw_size, start = code[0]
+    require(0 < length <= raw_size and start+raw_size <= len(image), "invalid .text bounds")
+    return hashlib.sha256(image[start:start+length]).hexdigest()
+
+
+def check_history(out):
+    # Check every configured XRR_HISTORY_DIR, without walking Windows profiles.
+    for label in ("", "A", "B", *ORDER):
+        require(not (out / label / "history-off").exists(), "unexpected history output")
 
 
 def evidence(a, b, mapping, sha_a, sha_b):
     """Conservative. Require negative evidence at the same mapped source lines."""
     active = set(a["vectorized"])
-    if (sha_a == sha_b or not active or not active <= mapping.keys() or b["vectorized"]
+    if (a.get("unparsed") or b.get("unparsed")
+            or sha_a == sha_b or not active or not active <= mapping.keys() or b["vectorized"]
             or active.intersection(a["missed"])
             or not {mapping[i] for i in active} <= set(b["missed"])):
         return []
@@ -74,7 +110,7 @@ def commands(cl, link, include, libs, binary):
     # Relative inputs/outputs give both invocations identical argv, including source spelling.
     return (
         [str(cl), "/c", "/TC", "/MD", "/DNDEBUG", *FLAGS, "/Qvec-report:2", "/I" + str(include),
-         "/Fo_kernel.obj", "_kernel.c"],
+         "/FA", "/Fa_kernel.asm", "/Fo_kernel.obj", "_kernel.c"],
         [str(link), "/DLL", "/MACHINE:X64", "/INCREMENTAL:NO", *LINK_FLAGS, "/LIBPATH:" + str(libs),
          "/OUT:" + str(Path("stage/xrr_fitter/physics") / binary), "_kernel.obj", "python312.lib"],
     )
@@ -172,12 +208,19 @@ def build(root, data, cmds, name):
     src = root / "_kernel.c"
     src.write_bytes(data)
     compile_rec = invoke(root, "compile", cmds[0])
-    diag = remarks((root / "compile.log").read_bytes())
+    raw = (root / "compile.log").read_bytes()
+    for line in raw.splitlines():
+        if b"_kernel.c" in line.lower() and re.search(rb"\bC500\d\b", line, re.I):
+            print(root.name, line.decode("ascii", "backslashreplace"), flush=True)
+    diag = build_remarks(raw)
+    print(root.name, "diagnostics", {k: len(v) for k, v in diag.items()}, flush=True)
     link_rec = invoke(root, "link", cmds[1])
     remarks((root / "link.log").read_bytes())
     require(src.read_bytes() == data and expected.resolve(strict=True) == expected, "build path/source changed")
     result = dict(compile=compile_rec, link=link_rec, source_sha256=q.sha(src), diagnostics=diag,
-                  object_sha256=q.sha(root / "_kernel.obj"), binary=str(expected), sha256=q.sha(expected))
+                  object_sha256=q.sha(root / "_kernel.obj"), binary=str(expected), sha256=q.sha(expected),
+                  text_sha256=text_sha256(expected.read_bytes()), listing_sha256=q.sha(root / "_kernel.asm"))
+    print(root.name, "pyd", result["sha256"], ".text", result["text_sha256"], flush=True)
     write(root / "build.json", result)
     return result
 
@@ -252,6 +295,7 @@ def verify_files(metadata, builds, runs):
         q.check_binary(binary.resolve(strict=True), binary, build_info["sha256"])
         files[root / "_kernel.c"] = build_info["source_sha256"]
         files[root / "_kernel.obj"] = build_info["object_sha256"]
+        files[root / "_kernel.asm"] = build_info["listing_sha256"]
         for rec in (build_info["compile"], build_info["link"]):
             files[rec["log"]] = rec["log_sha256"]
     for run in runs.values():
@@ -277,19 +321,24 @@ def run(source, out):
     a, b = builds["A"], builds["B"]
     require(a["source_sha256"] == manifest["kernel_c"], "A source mismatch")
     matched = evidence(a["diagnostics"], b["diagnostics"], mapping, a["sha256"], b["sha256"])
-    write(out / "loops.json", dict(original_to_B=mapping, corroborated_original_lines=matched))
+    identical_text = a["text_sha256"] == b["text_sha256"]
+    if identical_text:
+        matched = []
+    write(out / "loops.json", dict(original_to_B=mapping, corroborated_original_lines=matched,
+                                   identical_text=identical_text))
     runs = measure(source, out, builds, host)
     verify_files(metadata, builds, runs)
     q.compare(manifest, q.snapshot(source))
     q.compare(host["thread_limits"], q.thread_limits())
     q.compare(drivers, {k: q.sha(HERE / k) for k in drivers})
-    require(not any(out.glob("**/history-off")), "unexpected history output")
+    check_history(out)
     changes = {i: runs["B" + i]["median_min_max_s"][0] / runs["A" + i]["median_min_max_s"][0] - 1
                for i in ("1", "2")}
     status = "MSVC_LOOP_REPORTS_DIFFER" if matched else "UNCONFIRMED"
     report = dict(status=status, host=host, source=manifest, drivers=drivers, toolchain=metadata,
                   builds=builds, order=ORDER, runs=runs, fit_B_over_A_minus_one=changes,
-                  corroborated_original_lines=matched, all_simd_disabled=None, speedup_proven=False)
+                  corroborated_original_lines=matched, identical_text=identical_text,
+                  all_simd_disabled=None, speedup_proven=False)
     write(out / "report.json", report)
     print(out / "report.json", status)
     return 0 if matched else 2

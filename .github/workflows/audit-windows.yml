@@ -1,5 +1,5 @@
 name: audit-windows
-run-name: XRR 1bf476c Windows x64 validation
+run-name: XRR 1bf476c Windows x64 numerical retest
 "on":
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [physics, packaging, cli]
+        part: [physics]
     defaults:
       run:
         shell: pwsh
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
@@ -49,7 +49,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $base = '1bf476c81892214b2dd9e50e363d3d1128e6fd2b'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne $base) { throw 'Unexpected revision' }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~2) -ne $base) { throw 'Unexpected revision' }
           git diff --exit-code $base HEAD -- src tests tools examples packaging pyproject.toml requirements-windows-x64-py312.lock
           if (git status --porcelain) { throw 'Checkout must be clean' }
           $drive = [IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)
@@ -99,97 +99,20 @@ jobs:
             }
           }
           & $env:PY -IB -X utf8 portable32/windows_simd.py --source $env:GITHUB_WORKSPACE --out "$env:REPORTS\simd"
-      - name: Build the project wheel with MSVC and install from the local directory
-        id: wheel
-        if: matrix.part != 'physics'
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $w = $env:WORK
-          git archive --format=zip HEAD~1 --output="$w\source.zip"
-          & $env:PY -IB -m zipfile -e "$w\source.zip" "$w\source"
-          & $env:PY -IB -m pip --isolated wheel -v --no-index --no-deps --no-build-isolation --no-cache-dir --wheel-dir "$w\dist" "$w\source" 2>&1 | Tee-Object -FilePath "$env:REPORTS\build.log"
-          $items = @(Get-ChildItem "$w\dist\xrr_fitter-*-cp312-cp312-win_amd64.whl")
-          if ($items.Count -ne 1) { throw 'Missing or ambiguous wheel' }
-          $wheel = $items[0].FullName
-          $sha = (Get-FileHash -Algorithm SHA256 $wheel).Hash.ToLowerInvariant()
-          & $env:PY -IB -m pip --isolated install --no-index --no-deps $wheel
-          & $env:PY -IB -m pip check
-          $module = & $env:PY -IB -c "from xrr_fitter.physics import _kernel as k; import sys,pathlib; p=pathlib.Path(k.__file__).resolve(); assert p.is_relative_to(pathlib.Path(sys.prefix).resolve()) and p.suffix=='.pyd'; print(p)"
-          @("WHEEL=$wheel","WHEEL_SHA=$sha","KERNEL_BINARY=$module") | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
-          @{ path=$wheel; sha256=$sha; kernel=$module; kernel_sha256=(Get-FileHash -Algorithm SHA256 $module).Hash.ToLowerInvariant() } | ConvertTo-Json | Set-Content "$env:REPORTS\wheel.json" -Encoding utf8
-      - name: Inspect actual MSVC compile and link flags
-        if: "!cancelled() && steps.wheel.outcome == 'success'"
-        run: |
-          & $env:PY -IB portable32/audit.py msvc "$env:REPORTS\build.log" $env:REPORTS
-      - name: Installed single-layer CLI with restart and ORT
-        if: "!cancelled() && steps.wheel.outcome == 'success' && matrix.part == 'cli'"
-        run: |
-          & $env:PY -IB -X utf8 portable32/cli_replay.py --case bounded --inputs portable32/bounded --out "$env:REPORTS\bounded" --cpu "$env:HOST_CPU" --runs 3 --save
-      - name: Installed 20-period full-grid CLI preview with restart and ORT
-        if: "!cancelled() && steps.wheel.outcome == 'success' && matrix.part == 'cli'"
-        run: |
-          & $env:PY -IB -X utf8 portable32/cli_replay.py --case mo-si-periodic --inputs examples --out "$env:REPORTS\periodic" --cpu "$env:HOST_CPU" --runs 3 --save
-      - name: Installed GUI and ordered worker replay
-        if: "!cancelled() && steps.wheel.outcome == 'success' && matrix.part == 'packaging'"
-        run: |
-          & $env:PY -IB -X utf8 portable32/installed/replay.py --wheel $env:WHEEL --sha256 $env:WHEEL_SHA --out "$env:REPORTS\installed"
-      - name: Render and exercise native Windows Qt
-        if: "!cancelled() && steps.wheel.outcome == 'success' && matrix.part == 'packaging'"
-        run: |
-          $env:QT_QPA_PLATFORM = 'windows'
-          & $env:PY -IB -X utf8 tools/native_gui_acceptance.py --expected-platform windows --report-dir "$env:REPORTS\native"
-      - name: Build the unchanged GUI spec and verify collected data and startup
-        if: "!cancelled() && steps.wheel.outcome == 'success' && matrix.part == 'packaging'"
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:XRR_SOURCE_ROOT = $env:GITHUB_WORKSPACE
-          $w = $env:WORK
-          & $env:PY -IB -m PyInstaller --noconfirm --clean --distpath "$w\standalone" --workpath "$w\prod" packaging/windows/xrr-fitter.spec 2>&1 | Tee-Object -FilePath "$env:REPORTS\production.log"
-          & $env:PY -IB -X utf8 portable32/audit.py gui "$w\standalone\xrr-fitter.exe" $env:REPORTS
-      - name: Verify a separately instrumented frozen GUI across a real spawn and restart
-        if: "!cancelled() && steps.wheel.outcome == 'success' && matrix.part == 'packaging'"
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:XRR_SOURCE_ROOT = $env:GITHUB_WORKSPACE
-          $w = $env:WORK
-          $probe = "$env:GITHUB_WORKSPACE\portable32\frozen"
-          & $env:PY -IB "$probe\test_frozen.py" -v
-          & $env:PY -IB "$probe\frozen_probe.py" spec --source $env:XRR_SOURCE_ROOT --out "$w\probe.spec"
-          & $env:PY -IB -m PyInstaller --noconfirm --clean --distpath "$w\instrumented" --workpath "$w\probe-build" "$w\probe.spec" 2>&1 | Tee-Object -FilePath "$env:REPORTS\probe.log"
-          & $env:PY -IB "$probe\frozen_probe.py" run --exe "$w\instrumented\xrr-fitter-probe.exe" --inputs portable32/bounded --out "$env:REPORTS\frozen" --qt windows
-      - name: Build frozen CLI, fit, relaunch, validate, and verify all nine ORT export files
-        if: "!cancelled() && steps.wheel.outcome == 'success' && matrix.part == 'packaging'"
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $w = $env:WORK
-          $out = "$env:REPORTS\console"
-          New-Item -ItemType Directory -Path $out | Out-Null
-          & $env:PY -IB -m PyInstaller --noconfirm --clean --onefile --console --name xrr-fitter-cli --paths src --add-binary "$env:KERNEL_BINARY;xrr_fitter/physics" --hidden-import xrr_fitter.physics._kernel --exclude-module PySide6 --collect-data periodictable --collect-data orsopy --hidden-import xlsxwriter --distpath "$w\console" --workpath "$w\console-build" --specpath "$w" src/xrr_fitter/cli/main.py 2>&1 | Tee-Object -FilePath "$out\freeze.log"
-          $exe = "$w\console\xrr-fitter-cli.exe"
-          & $exe --help
-          & $exe fit portable32/bounded/bounded.xrrproj.json --output "$out\fit.xrrproj.json" --strategy global --no-history-read --no-history-write --skip-profiles --json-progress > "$out\fit.jsonl"
-          & $exe validate "$out\fit.xrrproj.json"
-          & $exe export "$out\fit.xrrproj.json" "$out\export" --ort > "$out\export.stdout"
-          & $env:PY -B -X utf8 portable32/audit.py cli $exe $out
-      - name: Run applicable distribution tests (the standalone bin/python symlink test runs on macOS)
-        if: "!cancelled() && steps.wheel.outcome == 'success' && matrix.part == 'packaging'"
-        run: |
-          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\src"
-          & $env:PY -m pytest --import-mode=importlib -p no:cacheprovider --basetemp "$env:WORK\test" --junitxml "$env:REPORTS\distribution.xml" -q tests/unit/tools/test_c_extension_distribution.py tests/unit/tools/test_verify_distribution.py --deselect tests/unit/tools/test_verify_distribution.py::test_smoke_environment_links_the_base_interpreter_before_running_pip
       - name: Check that the source tree was untouched
         if: "!cancelled() && steps.deps.outcome == 'success'"
         run: |
           if (git status --porcelain --untracked-files=all) { throw 'Changed source tree' }
           git rev-parse HEAD
+      - name: Collect named reports without scanning profile or cache directories
+        if: always()
+        run: |
+          python -IB portable32/collect.py "$env:REPORTS" "$env:WORK\publish"
       - name: Save only synthetic results, build records and logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: xrr-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORTS }}
+          path: ${{ env.WORK }}/publish
           if-no-files-found: error
           retention-days: 7
