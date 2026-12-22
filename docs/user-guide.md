@@ -345,7 +345,7 @@ B/E 等 generation seeds 再由 `SeedSequence(runtime_master_seed).spawn(count)`
 
 ### 独立拟合
 
-`batch_mode="independent"` 是默认值。每个 dataset 独立编译参数、搜索、生成
+明确选择 `batch_fit_mode="independent"` 时，每个 dataset 独立编译参数、搜索、生成
 confidence/uncertainty；一个 dataset 的失败不会伪装成成功，也不会覆盖另一个
 dataset 的有效结果。
 
@@ -379,6 +379,13 @@ compile。joint 不合法或 resume 失败时不得静默 fallback 到 independe
 SLD；吸收项仅在每个出现位置都有显式释放证据时归组。粗糙度按相同结构路径
 可选共享，thickness 与 instrument 参数不会自动共享。因此手动与自动结果或
 耗时不能直接当作相同共享约束下的比较。
+
+周期膜不靠文件名或单个频谱峰识别。导入曲线后可在一个测点建好周期模型，再用
+`project = api.bind_periodic_template(project, dataset_ids, template)` 将它应用于选定测点。
+`template` 可以是已建的 `StructureSpec`，也可以是来源测点 ID。应先核对成员和层序；
+绑定会逐点校验，遇到不兼容项则整批拒绝。选择「自动联合」时，20 次重复的 Mo/Si
+按一个周期块的两个子层处理，不会产生 40 个独立厚度样本。重复次数、层序或测量条件
+不兼容的测点不会强行并入原组。预拟合异常的测点可被隔离，其结果单独判定。
 
 批量模式有三种：
 
@@ -724,15 +731,20 @@ export_result(result, output_dir, *, formats=DEFAULT_FORMATS)
 历史初值只在调用方显式提供 `XRR_HISTORY_DIR` 时读写。应把它指向一次性临时目录，
 例如 `XRR_HISTORY_DIR="$(mktemp -d)"`；软件不会启用或创建任何本机默认历史目录。
 同步 `fit_project()` 和 `fit_automatically()` 均支持 `history_read` 与
-`history_write`，可以分别关闭读取或写入。历史可用于手动独立、自动单点和自动预拟合
-评分；只有最终、可信、非预览、非恢复的独立结果和自动单点结果可以发布历史记录。
+`history_write`，可以分别关闭读取或写入。历史只补允许优化且来源为默认值的结构参数，
+不会覆盖手填值、固定项、表达式或来源不明的旧初值。先在本次数据、掩码和权重下比较
+补值与原声明，平分保留声明。显式 `global` 保留原全局搜索。独立批次可使用同结构的
+合格首片；联合记录按组校验并重新评分，不能把未通过的联合成员拆成合格单片。
 后台作业也接受这两个开关。调用方接收最终结果后、关闭作业前调用
 `result = job.accept_fit_result(event.fit_result)` 确认留档，可从 `result.warnings`
 查看写入错误。直接关闭、取消或异常退出均不会发布。GUI 在工程接纳最终结果后自动确认。
-目前没有 GUI 历史管理页面，联合结果也不会跨批次复用。
+拟合卡中「自动查找」和「自动留档」只控制本次打开的项目。可从「历史」查看、排除或
+确认删除记录。两项都关闭即可让本次拟合不读写历史。合格联合记录可跨批参考，但自动
+组队只使用本次范围内同一导入批次的兼容测点。恢复检查点时用冻结的起点、分组及种子，
+不因历史记录新增或删除而重新选值。
 
 使用新策略或批量方式的结果可在工程的 `FitResult.execution`、JSON 的
-`run_info.fit_execution`、工作簿和运行日志中核对。实际执行阶段按进度记录，
+`run_info.fit_execution`、CSV、ORT、工作簿、运行清单和日志中核对。实际执行阶段按进度记录，
 与最终候选保留的阶段摘要分开；未执行的跳过阶段不计入。采用历史补值时只记录匿名
 来源 ID 和本次采用的初值，不导出历史库目录。旧工程没有执行记录时不会补造。
 
@@ -896,6 +908,12 @@ scale weak prior。顶栏和拟合控制区的批量方式与搜索策略分别�
 旧工程未指定批量方式时沿用原路由：原「独立」布局下的自动入口仍按批次和物理签名
 分组，原「联合」保留已有共享规则。要让同批曲线各自独立求解，请明确选择「独立」。
 
+点「预检」可查看本次范围、可运行和排除的文件、预计分组、共享与独立参数、声明起点和
+求值预算，预检本身不查库。参数表中的「临时窄窗」先显示与现有边界的交集，确认后才
+应用。它改变确定性求解范围，和 MCMC 先验是两件事。手动精修需要复核时，可以「调整参数」、
+「尝试多个初值」或「扩大搜索」。多初值只复核一次，不会自行进入全局；扩大搜索时可选择
+还原临时窄窗或保留现有边界。已有检查点时可按原设置继续、按新设置重跑或取消切换。
+
 profile likelihood 证据位于结果不确定度区；开启高级选项还会显示中央下方的
 SLD 深度剖面窗格（与反射率图上下并置，可用分隔条调整高度）。选择具有当前
 candidate-owned uncertainty evidence 的有效候选后，结果区显示“不确定度分析…”
@@ -1028,7 +1046,9 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src \
 
 ```text
 xrr-fitter-cli validate <project>
-xrr-fitter-cli fit <project> [--auto] [--output PATH] [--json-progress]
+xrr-fitter-cli fit <project> [--auto] [--output PATH] [--json-progress] \
+    [--strategy local|smart|global] [--batch-fit independent|auto-joint|custom-joint] \
+    [--no-history-read] [--no-history-write] [--skip-profiles]
 xrr-fitter-cli mcmc <project> --dataset ID --candidate ID \
     --walkers N --burn-in N --steps N [--output PATH] [--json-progress]
 xrr-fitter-cli export <project> <output_dir> [--ort]
@@ -1040,6 +1060,8 @@ xrr-fitter-cli export <project> <output_dir> [--ort]
   各层厚度（Å）；警告在 stderr 使用与 GUI 相同的中文解释，并保留原始警告码。
   `--json-progress` 把进度写成 stdout 的 JSON Lines，并在最后追加 `type="fit_summary"`
   的摘要记录；否则进度写成 stderr 的文本行。原进度记录字段保持不变。
+  `--strategy` 控制搜索深度，`--batch-fit` 控制分组；`--no-history-read` 和
+  `--no-history-write` 分别禁用查找与留档。`--skip-profiles` 是预览，不是正式通过。
 - `mcmc` 对选定候选运行采样并持久化增广后的工程。
 - `export` 原子发布已有结果，并在 stdout 打印运行目录；`--ort` 额外生成每个
   dataset 的 ORSO `fit_result.ort`。
