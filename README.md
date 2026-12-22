@@ -160,7 +160,9 @@ the setting invalidates prior fit results and checkpoints.
 Stages A, B and E can interpolate the ideal reflectivity at Gauss–Hermite
 nodes on eligible monochromatic scans. This requires 600–2500 positive samples
 uniformly spaced in log(q), a well-resolved peak shape, and relative q width
-in (0, 0.1] without other broadening. Each trial is checked independently.
+in (0, 0.1] without other broadening. The largest q gap must still allow six
+samples per fringe estimated from the total film thickness. Each trial is
+checked independently.
 The review evidence records usage and reasons for exact evaluation.
 
 At least eight distinct leaders, or all available candidates if fewer, are

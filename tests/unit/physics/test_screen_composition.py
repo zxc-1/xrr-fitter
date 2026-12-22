@@ -98,3 +98,37 @@ def test_peak_probe_rejects_unresolved_fringe(scan, monkeypatch):
         emit_warning=False,
     )
     assert records == ["peak_undersampled"]
+
+
+@pytest.mark.parametrize("depth", [100000.0, 99550.0, 25000.0])
+def test_weak_contrast_fringes_need_phase_sampling_even_without_visible_peaks(depth):
+    from xrr_fitter.model.slab_stack import SlabStack
+
+    q = np.geomspace(0.04, 0.49, 600)
+    beam = BeamSpec("monochromatic")
+    theta = np.rad2deg(np.arcsin(q * beam.wavelength_a / (4 * np.pi)))
+    stack = SlabStack([0, depth, 0], [0j, 1e-5 + 0j, 1.02e-5 + 0j], [0.0, 0.0])
+    opts = dict(relative_sigma=0.02, emit_warning=False)
+    exact = reflectivity.instrument_reflectivity(theta, stack, beam, **opts)
+    notes = []
+    trial = reflectivity.instrument_reflectivity(theta, stack, beam, screen_decision=notes.append, **opts)
+    assert notes == ["fringe_undersampled"]
+    np.testing.assert_array_equal(trial, exact)
+
+
+def test_phase_guard_uses_total_stack_depth_at_each_candidate(scan):
+    from dataclasses import replace
+
+    layers = scan.stack.thickness_a
+    events = []
+    for scale in (1.0, 2.0, 1.0):
+        stack = replace(scan.stack, thickness_a=scale * layers)
+        reflectivity.instrument_reflectivity(
+            scan.theta,
+            stack,
+            BeamSpec("monochromatic"),
+            relative_sigma=0.02,
+            screen_decision=events.append,
+            emit_warning=False,
+        )
+    assert events == ["grid-gh-v1", "fringe_undersampled", "grid-gh-v1"]

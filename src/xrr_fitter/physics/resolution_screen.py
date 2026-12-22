@@ -18,6 +18,7 @@ Q_FLOOR = 1e-10
 MAX_R = 0.1
 MIN_SIGMA_SAMPLES = 2
 MIN_PEAK_SAMPLES = 3
+MIN_FRINGE_SAMPLES = 6
 PROBE_FACTOR = 4
 PEAK_PROMINENCE_DECADES = 0.05
 MAX_PADDING = 65536
@@ -76,11 +77,17 @@ def screen_eligibility(
     r: float,
     *,
     restriction: str | None = None,
+    depth_a: float = 0.0,
 ) -> tuple[str | None, float | None]:
     values = np.asarray(q, dtype=float)
     reason = restriction or _restriction(values, r)
     if reason:
         return reason, None
+    # Weak fringes can evade prominence and fourth-difference checks at the
+    # same time. Bound the phase step q*d on the coarsest source interval,
+    # using the full expanded film (including every period) for each trial.
+    if depth_a > math.tau / (MIN_FRINGE_SAMPLES * float(np.max(np.diff(values)))):
+        return "fringe_undersampled", None
     samples = _peak_samples(values, ideal)
     return ("peak_undersampled" if samples is not None and samples < MIN_PEAK_SAMPLES else None), samples
 
@@ -109,7 +116,9 @@ def screen_reason(q, stack, beam, resolution, point) -> str | None:
         return "short_grid"
     if q.size > 2500 or q[-1] - q[0] < 0.1 * q[-1]:
         return "outside_grid_study"
-    return screen_eligibility(q, lambda x: parratt.parratt_reflectivity(x, stack), resolution[1])[0]
+    with np.errstate(over="ignore"):
+        depth = float(np.sum(stack.thickness_a[1:-1]))
+    return screen_eligibility(q, lambda x: parratt.parratt_reflectivity(x, stack), resolution[1], depth_a=depth)[0]
 
 
 def try_screen(q, stack, beam, resolution, point, record):

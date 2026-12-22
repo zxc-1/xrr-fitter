@@ -92,6 +92,7 @@ from xrr_fitter.fit.progress import (
 from xrr_fitter.fit.progress import (
     emit_progress as _emit,
 )
+from xrr_fitter.fit.progress import generation_progress, preview_tracker
 from xrr_fitter.fit.resolution_screen import stage_a_reason
 from xrr_fitter.fit.screening import FringeScreenResult, fringe_count_screen
 from xrr_fitter.fit.stage_schedule import (
@@ -321,6 +322,7 @@ def _evaluate_stage_a_pool(
     invalid_count = 0
     best = float("inf")
     incumbent: FitCandidate | None = None
+    preview_for = preview_tracker(problem.config.resolution_screen is not None)
     candidates = ordered_candidates(
         len(pool), lambda index: _stage_a_candidate(problem, pool[index], index), task_runner, partial(_poll, cancelled)
     )
@@ -331,7 +333,7 @@ def _evaluate_stage_a_pool(
             evaluated.append((pool[index], candidate))
             if candidate.objective < best:
                 best = candidate.objective
-                incumbent = _stage_a_preview(problem, candidate, progress)
+                incumbent = preview_for(_stage_a_preview(problem, candidate, progress))
         else:
             invalid_count += 1
         message = (
@@ -569,24 +571,6 @@ def _stage_b_candidate(
             (0,),
         )
 
-        #
-        # B gen callback
-        #
-        def _b_gen_callback(xk: np.ndarray, best_obj: float, generation: int, nfev: int) -> None:
-            preview = _published_candidate(problem, coarse_problem, xk, f"B-{index}", index, "running", 0)
-            _emit(
-                progress,
-                dataset_id,
-                "B",
-                index + 1,
-                total_launches,
-                preview.objective if problem.config.resolution_screen else best_obj,
-                f"DE generation (launch {index + 1})",
-                preview,
-                iteration=generation,
-                nfev=nfev,
-            )
-
         solved = solve_global(
             coarse_problem,
             unit,
@@ -594,7 +578,15 @@ def _stage_b_candidate(
             seed=seed,
             maxiter=problem.config.budget.short_de_maxiter,
             cancelled=cancelled,
-            generation_callback=_b_gen_callback if progress else None,
+            generation_callback=generation_progress(
+                progress,
+                dataset_id,
+                "B",
+                index,
+                total_launches,
+                lambda unit: _published_candidate(problem, coarse_problem, unit, f"B-{index}", index, "running", 0),
+                screened=problem.config.resolution_screen is not None,
+            ),
             task_runner=task_runner,
         )
         reviewed, record = review_single_population(
@@ -1289,32 +1281,6 @@ def _stage_e_seed(
         tuple(3 * index for index in range(len(setup.centers))),
     )
 
-    #
-    # E gen callback
-    #
-    def _e_gen_callback(xk: np.ndarray, best_obj: float, generation: int, nfev: int) -> None:
-        preview = _published_candidate(
-            problem,
-            setup.coarse_problem,
-            xk,
-            f"E-{seed_index}",
-            seed_index,
-            "running",
-            0,
-        )
-        _emit(
-            progress,
-            dataset_id,
-            "E",
-            seed_index + 1,
-            total_seeds,
-            preview.objective if problem.config.resolution_screen else best_obj,
-            f"DE generation (seed {seed_index + 1})",
-            preview,
-            iteration=generation,
-            nfev=nfev,
-        )
-
     solved = solve_global(
         setup.coarse_problem,
         setup.centers[0],
@@ -1322,7 +1288,17 @@ def _stage_e_seed(
         seed=child_seed,
         maxiter=problem.config.budget.full_de_maxiter,
         cancelled=cancelled,
-        generation_callback=_e_gen_callback if progress else None,
+        generation_callback=generation_progress(
+            progress,
+            dataset_id,
+            "E",
+            seed_index,
+            total_seeds,
+            lambda unit: _published_candidate(
+                problem, setup.coarse_problem, unit, f"E-{seed_index}", seed_index, "running", 0
+            ),
+            screened=problem.config.resolution_screen is not None,
+        ),
         task_runner=task_runner,
     )
     population_starts, evidence = review_single_population(
