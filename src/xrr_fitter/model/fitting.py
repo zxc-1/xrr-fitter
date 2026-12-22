@@ -253,6 +253,7 @@ class FitConfig:
     automatic_strategy: str | None = None
     batch_fit_mode: str | None = None
     strategy_defaults: str | None = None
+    resolution_screen: str | None = None
 
     def effective_strategy(self, automatic: bool) -> str:
         return effective_strategy(self, automatic)

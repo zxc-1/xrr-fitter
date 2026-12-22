@@ -83,7 +83,7 @@ from xrr_fitter.fit.global_search import (
 )
 from xrr_fitter.fit.local_budget import local_stage_setups, next_local_round, optimizer_evidence
 from xrr_fitter.fit.local_search import LocalSearchResult, SearchCancelled, solve_local
-from xrr_fitter.fit.objective import evaluate_vector
+from xrr_fitter.fit.objective import evaluate_screen_trial, evaluate_vector
 from xrr_fitter.fit.perturbations import bounded_perturbations, sensitivity_scaled_start
 from xrr_fitter.fit.problem import compile_stage_problem
 from xrr_fitter.fit.progress import (
@@ -92,6 +92,7 @@ from xrr_fitter.fit.progress import (
 from xrr_fitter.fit.progress import (
     emit_progress as _emit,
 )
+from xrr_fitter.fit.resolution_screen import stage_a_reason
 from xrr_fitter.fit.screening import FringeScreenResult, fringe_count_screen
 from xrr_fitter.fit.stage_schedule import (
     STAGE_ORDER,  # noqa: F401
@@ -100,6 +101,7 @@ from xrr_fitter.fit.stage_schedule import (
     reserve_child_seeds,  # noqa: F401
 )
 from xrr_fitter.fit.tasking import Cancellation, Progress, TaskRunner, ordered_candidates, run_local_tasks
+from xrr_fitter.model.fit_intent import GRID_GH
 from xrr_fitter.model.fitting import FitCandidate, FitEvaluationContext, FitProgress, FitStageSummary
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
 from xrr_fitter.model.search import GridReview, SearchEvidence
@@ -286,15 +288,20 @@ def _stage_a_candidate(problem: FitEvaluationContext, start: CandidateStart, ind
         unit = encode_physical_vector(problem, dict(start.values))
     except (EvaluationConstraintError, PhysicalValueError):
         return None
-    evaluation = evaluate_vector(problem, unit)
+    if problem.config.resolution_screen is None:
+        evaluation, reason = evaluate_vector(problem, unit), "evaluated"
+    else:
+        evaluation, decision = evaluate_screen_trial(problem, unit)
+        reason = stage_a_reason(decision)
+    return candidate_from_evaluation(problem, unit, evaluation, f"A-{index}", -1, reason, 1)
+
+
+def _stage_a_preview(problem: FitEvaluationContext, candidate: FitCandidate, progress: Progress) -> FitCandidate:
+    if progress is None or candidate.stop_reason != GRID_GH:
+        return candidate
+    unit = candidate.unit_vector
     return candidate_from_evaluation(
-        problem,
-        unit,
-        evaluation,
-        f"A-{index}",
-        -1,
-        "evaluated",
-        1,
+        problem, unit, evaluate_vector(problem, unit), candidate.candidate_id, -1, "running", 1
     )
 
 
@@ -324,7 +331,7 @@ def _evaluate_stage_a_pool(
             evaluated.append((pool[index], candidate))
             if candidate.objective < best:
                 best = candidate.objective
-                incumbent = candidate
+                incumbent = _stage_a_preview(problem, candidate, progress)
         else:
             invalid_count += 1
         message = (
@@ -344,7 +351,7 @@ def _evaluate_stage_a_pool(
             "A",
             index + 1,
             len(pool) + 1,
-            best,
+            incumbent.objective if incumbent is not None else best,
             message,
             incumbent,
             nfev=index + 1 - rejected_count,
@@ -573,7 +580,7 @@ def _stage_b_candidate(
                 "B",
                 index + 1,
                 total_launches,
-                best_obj,
+                preview.objective if problem.config.resolution_screen else best_obj,
                 f"DE generation (launch {index + 1})",
                 preview,
                 iteration=generation,
@@ -1301,7 +1308,7 @@ def _stage_e_seed(
             "E",
             seed_index + 1,
             total_seeds,
-            best_obj,
+            preview.objective if problem.config.resolution_screen else best_obj,
             f"DE generation (seed {seed_index + 1})",
             preview,
             iteration=generation,

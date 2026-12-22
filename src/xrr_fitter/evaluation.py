@@ -361,6 +361,12 @@ def evaluate_model(*args, **kwargs):
     return _model_impl.evaluate_model(*args, **kwargs)
 
 
+@wraps(_model_impl.evaluate_screen_model)
+def evaluate_screen_model(*args, **kwargs):
+    _sync_compatibility_hooks()
+    return _model_impl.evaluate_screen_model(*args, **kwargs)
+
+
 @wraps(_model_impl.expanded_structure_jacobian)
 def expanded_structure_jacobian(*args, **kwargs):
     _sync_compatibility_hooks()

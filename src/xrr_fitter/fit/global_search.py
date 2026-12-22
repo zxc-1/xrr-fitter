@@ -27,10 +27,12 @@ or data-row layouts that differ between a population and its objective.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields, replace
 from itertools import product
 from math import prod
+from threading import Lock
 
 import numpy as np
 from scipy.optimize import differential_evolution
@@ -39,11 +41,12 @@ from scipy.stats import qmc
 from xrr_fitter.fit.adaptive_grid import GenerationStagnation
 from xrr_fitter.fit.initialization import InitialCandidates
 from xrr_fitter.fit.local_search import SearchCancelled
-from xrr_fitter.fit.objective import evaluate_vector
+from xrr_fitter.fit.objective import evaluate_screen_trial, evaluate_vector
 from xrr_fitter.fit.population_map import population_objective
 from xrr_fitter.fit.tasking import TaskRunner
 from xrr_fitter.model.data import fit_ready
 from xrr_fitter.model.evaluation import ModelEvaluation
+from xrr_fitter.model.fit_intent import GRID_GH
 from xrr_fitter.model.fitting import FitEvaluationContext
 from xrr_fitter.model.structure import (
     GradientLayerSpec,
@@ -448,6 +451,7 @@ class GlobalSearchResult:
     stop_reason: str
     nfev: int
     evaluated_problem: FitEvaluationContext | None = field(default=None, compare=False, repr=False)
+    screen_counts: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "unit_vector", _readonly(self.unit_vector))
@@ -460,7 +464,7 @@ class GlobalSearchResult:
 
     def __reduce__(self) -> tuple[object, tuple[object, ...]]:
         # A deserialized population cannot certify a new search's evaluations.
-        return type(self), tuple(getattr(self, f.name) for f in fields(self) if f.name != "evaluated_problem")
+        return type(self), tuple(None if f.name == "evaluated_problem" else getattr(self, f.name) for f in fields(self))
 
 
 def _validate_layout(problem: object, start: np.ndarray, population: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -500,6 +504,21 @@ def _scipy_seed(seed: int) -> int | np.random.Generator:
     return np.random.default_rng(value)
 
 
+def _population_scorer(problem: FitEvaluationContext, counts: Counter[str]) -> Callable[[np.ndarray], float]:
+    if problem.config.resolution_screen is None:
+        return lambda value: evaluate_vector(problem, value, fit_only=True).objective
+
+    lock = Lock()
+
+    def score(value: np.ndarray) -> float:
+        evaluation, decision = evaluate_screen_trial(problem, value, fit_only=True)
+        with lock:
+            counts[decision] += 1
+        return evaluation.objective
+
+    return score
+
+
 def solve_global(
     problem: FitEvaluationContext,
     start: np.ndarray,
@@ -528,8 +547,8 @@ def solve_global(
         if cancelled is not None and cancelled():
             raise SearchCancelled("search cancelled")
 
-    def score(value: np.ndarray) -> float:
-        return evaluate_vector(problem, value, fit_only=True).objective
+    counts: Counter[str] = Counter()
+    score = _population_scorer(problem, counts)
 
     def commit(value: np.ndarray, cost: float) -> None:
         trace.append(cost)
@@ -571,5 +590,6 @@ def solve_global(
         tuple(trace),
         "three_generation_stagnation" if stagnation.stopped else str(optimized.message),
         int(optimized.nfev),
-        evaluated_problem=problem if len(trace) == optimized.nfev >= len(members) else None,
+        evaluated_problem=problem if not counts[GRID_GH] and len(trace) == optimized.nfev >= len(members) else None,
+        screen_counts=tuple(sorted(counts.items())),
     )

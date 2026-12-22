@@ -16,7 +16,9 @@ from xrr_fitter.fit.joint_constraint_compilation import definitions_by_reference
 from xrr_fitter.fit.joint_problem import JointFitProblem
 from xrr_fitter.fit.local_search import SearchCancelled
 from xrr_fitter.fit.objective import evaluate_vector
+from xrr_fitter.fit.resolution_screen import distinct_indices, expanded_indices, review_reason, stage_a_counts
 from xrr_fitter.model.data import PreparedData
+from xrr_fitter.model.fit_intent import GRID_GH
 from xrr_fitter.model.fitting import FitEvaluationContext, GridReview, SearchAllocation, SearchEvidence
 
 
@@ -201,7 +203,11 @@ def review_stage_a(problem, evaluated, initial_evaluations, cancelled, *, evalua
 
     units = _unit_matrix([candidate.unit_vector for _start, candidate in evaluated], len(problem.variables))
     costs = np.asarray([candidate.objective for _start, candidate in evaluated])
-    snapshots, verified, reason = _stage_a_cache(contexts, evaluated_problem, evaluated, units, costs, cancelled)
+    counts = stage_a_counts(evaluated)
+    if counts[GRID_GH]:
+        snapshots, verified, reason = {}, {}, "screened"
+    else:
+        snapshots, verified, reason = _stage_a_cache(contexts, evaluated_problem, evaluated, units, costs, cancelled)
     geometry = [
         index
         for index, coordinate in enumerate(problem.variables)
@@ -218,7 +224,8 @@ def review_stage_a(problem, evaluated, initial_evaluations, cancelled, *, evalua
         cancelled=cancelled,
         mandatory_indices=_declared_baseline_indices(evaluated),
         verified_costs=verified,
-        reuse_reason=reason,
+        reuse_reason=review_reason(counts, reason),
+        screened=bool(counts[GRID_GH]),
     )
     candidates = tuple(
         (
@@ -314,10 +321,10 @@ def _validated_mandatory_indices(values, candidate_count: int) -> tuple[int, ...
     return tuple(int(index) for index in indices)
 
 
-def _initial_costs(full_index, verified_costs):
+def _initial_costs(full_index, verified_costs, screened):
     # Only a full-resolution first level can supply verified scores. Later
     # levels share the original, lazily populated review cache.
-    if full_index or verified_costs is None:
+    if screened or full_index or verified_costs is None:
         return {}
     return dict(verified_costs)
 
@@ -335,6 +342,7 @@ def review_on_grids(
     mandatory_indices: tuple[int, ...] = (),
     verified_costs: dict[tuple[float, ...], float] | None = None,
     reuse_reason: str | None = None,
+    screened: bool = False,
 ) -> ReviewedPopulation:
     """Review before elimination; retain every reviewed full-cost winner."""
     units = _unit_matrix(unit_vectors)
@@ -345,7 +353,9 @@ def review_on_grids(
     if not grid_points:
         raise ValueError("review requires at least one numerical grid")
     full_index = len(grid_points) - 1
-    complete = _initial_costs(full_index, verified_costs)
+    if screened:
+        mandatory = expanded_indices(units, costs, candidate_ids, mandatory)
+    complete = _initial_costs(full_index, verified_costs, screened)
     reuses = len(complete)
     full_costs: dict[int, float] = {}
     reviews = []
@@ -413,6 +423,9 @@ def _review_de(contexts, solved, population, origin, grid_points, geometry, eval
         else:
             # No coarse selection is needed; full review resolves every row.
             energies = np.full(len(population), np.inf)
+    counts = dict(getattr(solved, "screen_counts", ()))
+    if counts.get(GRID_GH):
+        reason = "screened"
     costs = verified_cost_map(population, energies, equivalent=reason == "verified_exact")
     if reason == "verified_exact" and np.any(np.isposinf(energies)):
         reason = "invalid_energy"
@@ -426,7 +439,8 @@ def _review_de(contexts, solved, population, origin, grid_points, geometry, eval
         geometry=geometry,
         cancelled=cancelled,
         verified_costs=costs,
-        reuse_reason=reason,
+        reuse_reason=review_reason(counts, reason),
+        screened=bool(counts.get(GRID_GH)),
     )
 
 
@@ -463,7 +477,11 @@ def review_single_population(
     )
     allocation = SearchAllocation(origin, origin, 0, max_nfev, solved.nfev)
     evidence = SearchEvidence(origin, seed, reviewed.reviews, (allocation,), solved.stop_reason)
-    return tuple(np.array(population[index], copy=True) for index in reviewed.indices), evidence
+    ranked = reviewed.indices
+    if dict(getattr(solved, "screen_counts", ())).get(GRID_GH):
+        # Duplicate identities remain in the evidence but cannot consume local slots.
+        ranked = distinct_indices(population, ranked)
+    return tuple(np.array(population[index], copy=True) for index in ranked), evidence
 
 
 def _joint_structure_axes(problem) -> list[int]:

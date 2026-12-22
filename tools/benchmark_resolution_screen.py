@@ -20,6 +20,7 @@ from time import perf_counter
 import numpy as np
 
 from xrr_fitter.physics.parratt import parratt_reflectivity
+from xrr_fitter.physics.resolution_screen import MAX_R
 from xrr_fitter.physics.stack import expand_structure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +28,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.resolution_screen_grid import (  # noqa: E402
-    MAX_R,
     _screen_kernel,
     compare_relative,
     exact_gaussian_smear,

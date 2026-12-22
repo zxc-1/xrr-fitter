@@ -8,20 +8,18 @@ from dataclasses import dataclass
 from time import perf_counter
 
 import numpy as np
-from scipy.signal import find_peaks
 
 from xrr_fitter.physics.resolution import gaussian_smear
-
-type Curve = Callable[[np.ndarray], np.ndarray]
-
-# Conservative experimental limits, not new instrument validation rules.
-Q_FLOOR = 1e-10
-MAX_R = 0.1
-MIN_SIGMA_SAMPLES = 2
-MIN_PEAK_SAMPLES = 3
-PROBE_FACTOR = 4
-PEAK_PROMINENCE_DECADES = 0.05
-MAX_PADDING = 65536
+from xrr_fitter.physics.resolution_screen import (
+    MAX_PADDING,
+    Curve,
+    evaluate_ideal,
+    kernel_half_width,
+    log_spacing,
+)
+from xrr_fitter.physics.resolution_screen import (
+    screen_eligibility as _eligibility,
+)
 
 
 @dataclass(frozen=True)
@@ -35,34 +33,20 @@ class Comparison:
     min_peak_samples: float | None
 
 
-def _log_spacing(q: np.ndarray) -> float | None:
-    if q.size < 3:
-        return None
-    steps = np.diff(np.log(q))
-    if np.any(steps <= 0.0) or not np.allclose(steps, steps[0], rtol=2e-8, atol=2e-12):
-        return None
-    return float(np.mean(steps))
-
-
 def _validated_log_grid(q: np.ndarray, r: float) -> tuple[np.ndarray, float]:
     values = np.asarray(q, dtype=float)
     if values.ndim != 1 or values.size < 3 or np.any(~np.isfinite(values)) or np.any(values <= 0.0):
         raise ValueError("q grid must be positive")
     if not math.isfinite(r) or r <= 0.0:
         raise ValueError("relative width must be positive")
-    spacing = _log_spacing(values)
+    spacing = log_spacing(values)
     if spacing is None:
         raise ValueError("q grid must be uniform log q")
     return values, spacing
 
 
-def _half_width(r: float) -> float:
-    # At the upper experimental bound, -8*r would truncate at only -5.5 sigma in q.
-    return -math.log1p(-8.0 * r) if r <= MAX_R else 8.0 * r
-
-
 def _screen_kernel(r: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
-    width = _half_width(r)
+    width = kernel_half_width(r)
     if width / spacing > MAX_PADDING - 1:
         raise ValueError("kernel exceeds grid padding budget")
     half_count = max(128, math.ceil(width / spacing))
@@ -76,13 +60,6 @@ def _screen_kernel(r: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
     return t, weights / np.trapezoid(weights, t)
 
 
-def _evaluate(ideal: Curve, values: np.ndarray) -> np.ndarray:
-    curve = np.asarray(ideal(values), dtype=float)
-    if curve.shape != values.shape or np.any(~np.isfinite(curve)):
-        raise ValueError("ideal_reflectivity must return finite values with q shape")
-    return curve
-
-
 def _integrate(q: np.ndarray, ideal: Curve, r: float, refinement: int) -> tuple[np.ndarray, dict]:
     values, step = _validated_log_grid(q, r)
     spacing = step / refinement
@@ -92,7 +69,7 @@ def _integrate(q: np.ndarray, ideal: Curve, r: float, refinement: int) -> tuple[
     padding = math.ceil(t[-1] / spacing) + 1
     log_q = np.log(values)
     nodes = log_q[0] + spacing * np.arange(-padding, (q.size - 1) * refinement + padding + 1)
-    curve = _evaluate(ideal, np.exp(nodes))
+    curve = evaluate_ideal(ideal, np.exp(nodes))
     # Only the ideal grid and kernel are refined. Query locations remain fixed.
     result = np.empty_like(values)
     chunk = max(1, 32768 // t.size)
@@ -118,47 +95,6 @@ def log_grid_screen(q: np.ndarray, ideal_reflectivity: Curve, relative_sigma: fl
 
 def exact_gaussian_smear(q: np.ndarray, ideal_reflectivity: Curve, relative_sigma: float) -> np.ndarray:
     return gaussian_smear(q, ideal_reflectivity, relative_sigma=relative_sigma, emit_warning=False)
-
-
-def _restriction(q: np.ndarray, r: float) -> str | None:
-    if r == 0.0:
-        return "zero_width"
-    if r > MAX_R:
-        return "outside_width_study"
-    if np.any(q <= Q_FLOOR):
-        return "near_zero_q"
-    spacing = _log_spacing(q)
-    if spacing is None:
-        return "irregular_grid"
-    if r < MIN_SIGMA_SAMPLES * spacing:
-        return "width_undersampled"
-    if _half_width(r) / spacing > MAX_PADDING - 1:
-        return "padding_budget"
-    return None
-
-
-def _peak_samples(q: np.ndarray, ideal: Curve) -> float | None:
-    # A denser independent probe catches narrow maxima between input samples.
-    fine = np.geomspace(q[0], q[-1], (q.size - 1) * PROBE_FACTOR + 1)
-    signal = np.log10(np.maximum(_evaluate(ideal, fine), 1e-300))
-    _, properties = find_peaks(signal, prominence=PEAK_PROMINENCE_DECADES, width=(None, None))
-    widths = properties["widths"]
-    return float(np.min(widths) / PROBE_FACTOR) if widths.size else None
-
-
-def _eligibility(
-    q: np.ndarray,
-    ideal: Curve,
-    r: float,
-    *,
-    restriction: str | None = None,
-) -> tuple[str | None, float | None]:
-    values = np.asarray(q, dtype=float)
-    reason = restriction or _restriction(values, r)
-    if reason:
-        return reason, None
-    samples = _peak_samples(values, ideal)
-    return ("peak_undersampled" if samples is not None and samples < MIN_PEAK_SAMPLES else None), samples
 
 
 def eligibility_reason(

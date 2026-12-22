@@ -10,17 +10,7 @@ from time import perf_counter
 
 import numpy as np
 from tools.benchmark_exact_kernel import sample_stacks
-from tools.resolution_screen_grid import (
-    MAX_R,
-    MIN_PEAK_SAMPLES,
-    MIN_SIGMA_SAMPLES,
-    PEAK_PROMINENCE_DECADES,
-    PROBE_FACTOR,
-    Q_FLOOR,
-    Comparison,
-    compare_relative,
-    grid_convergence,
-)
+from tools.resolution_screen_grid import Comparison, compare_relative, grid_convergence
 from tools.resolution_screen_metrics import (
     LOCAL_SLOTS,
     R_FLOOR,
@@ -35,6 +25,14 @@ from xrr_fitter.model.data import BeamSpec
 from xrr_fitter.model.slab_stack import SlabStack
 from xrr_fitter.physics.parratt import parratt_reflectivity
 from xrr_fitter.physics.reflectivity import instrument_reflectivity, qz_from_theta_deg
+from xrr_fitter.physics.resolution_screen import (
+    MAX_R,
+    MIN_PEAK_SAMPLES,
+    MIN_SIGMA_SAMPLES,
+    PEAK_PROMINENCE_DECADES,
+    PROBE_FACTOR,
+    Q_FLOOR,
+)
 
 MONO = BeamSpec("monochromatic")
 

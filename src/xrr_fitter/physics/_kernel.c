@@ -1983,6 +1983,226 @@ cleanup:
     return ret;
 }
 
+/* --- Screen-only relative-q smearing. The exact and derivative paths never use this grid. --- */
+
+#define SCREEN_GRID_LIMIT 1048576  /* At most 8 MiB of ideal intensities per call. */
+
+typedef struct {
+    int order;
+    Py_buffer nodes;
+    Py_buffer weights;
+    double weight_sum;
+} ScreenRule;
+
+typedef struct {
+    double step;
+    double substrate_edge;
+    Py_ssize_t count;
+    double *ideal;
+} ScreenGrid;
+
+static int screen_grid_size(
+    const double *q, Py_ssize_t n, double relative_sigma, ScreenGrid *grid
+) {
+    if (!(relative_sigma > 0.0 && relative_sigma <= 0.1)) {
+        PyErr_SetString(PyExc_ValueError, "relative_sigma must be in (0, 0.1]");
+        return -1;
+    }
+    if (n < 600) {
+        PyErr_SetString(PyExc_ValueError, "screening requires at least 600 points");
+        return -1;
+    }
+    double last = 0.0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (!isfinite(q[i]) || q[i] <= last) {
+            PyErr_SetString(PyExc_ValueError, "qz_a_inv must be finite, positive and strictly increasing");
+            return -1;
+        }
+        last = q[i];
+    }
+    /* Sparse queries beyond four widths are cheaper to evaluate directly.
+     * No quadrature nodes are dropped, including in the folded tail. */
+    double upper = last + 4.0 * (last * relative_sigma);
+    grid->step = (last - q[0]) / fmax(7200.0, 6.0 * (n - 1));
+    double count = grid->step > 0.0 ? ceil(upper / grid->step) + 4.0 : INFINITY;
+    if (!isfinite(count) || count < 6.0 || count > SCREEN_GRID_LIMIT) {
+        PyErr_SetString(PyExc_ValueError, "screen grid exceeds the finite grid budget");
+        return -1;
+    }
+    grid->count = (Py_ssize_t)count;
+    return 0;
+}
+
+static KernelErr screen_order(
+    double q, double width, const StackView *st, const ScreenGrid *grid, const ScreenRule *rule,
+    double *out, int *reliable
+) {
+    const double *nodes = (const double *)rule->nodes.buf;
+    const double *weights = (const double *)rule->weights.buf;
+    double values[65], error = 0.0;
+    *reliable = 0;
+    for (int k = 0; k < rule->order; ++k) {
+        double query = fabs(q + K_SQRT2 * width * nodes[k]);
+        if (!isfinite(query)) return KERR_NONFINITE_QUERY;
+        double u = query / grid->step;
+        /* A substrate cusp can be weak under an absorbing film. Keep the
+         * whole stencil clear of the branch point, even for a small fourth difference. */
+        if (u < 2.0 || u >= grid->count - 3 || fabs(u - grid->substrate_edge) <= 4.0) {
+            KernelErr err = eval_parratt_point(query, st, &values[k]);
+            if (err != KERR_OK) return err;
+            continue;
+        }
+        Py_ssize_t i = (Py_ssize_t)u;
+        const double *p = grid->ideal + i;
+        double a = p[-1], b = p[0], c = p[1], d = p[2], t = u - i;
+        double second = (c - 2.0 * b + a) / 2.0;
+        double third = (d - 3.0 * c + 3.0 * b - a) / 6.0;
+        values[k] = b + t * ((c - b) + (t - 1.0) * (second + (t + 1.0) * third));
+        if (!isfinite(values[k]) || values[k] < 0.0) return KERR_OK;
+
+        /* Estimate the cubic remainder from the two adjacent fourth differences.
+         * Accumulate magnitudes so opposite signs cannot hide a sharp edge. */
+        double left = p[-2] - 4.0 * a + 6.0 * b - 4.0 * c + d;
+        double right = a - 4.0 * b + 6.0 * c - 4.0 * d + p[3];
+        double fourth = fmax(fabs(left), fabs(right));
+        /* A critical edge can invalidate the smooth remainder estimate even
+         * in the low-weight tails. Reject that stencil before weighting it. */
+        if (fourth > 1e-3 * values[k]) return KERR_OK;
+        double product = (t + 1.0) * t * (1.0 - t) * (2.0 - t);
+        error += weights[k] * product * fourth;
+    }
+    KernelErr err = gh_weighted_average(values, weights, rule->weight_sum, rule->order, out);
+    if (err != KERR_OK) return err;
+    *reliable = isfinite(error) && error / (24.0 * rule->weight_sum) <= 8e-8 * (*out);
+    return KERR_OK;
+}
+
+static KernelErr screen_point(
+    double q, double width, const StackView *st, const ScreenGrid *grid, const ScreenRule *rules, double *out
+) {
+    double v17 = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        int reliable;
+        KernelErr err = screen_order(q, width, st, grid, &rules[i], out, &reliable);
+        if (err != KERR_OK) return err;
+        if (!reliable) break;
+        if (i == 0) v17 = *out;
+        if (i == 1) {
+            /* Leave a 10% band on either side of the exact 17 -> 33 acceptance boundary. */
+            double tolerance = fmax(1e-12, 1e-4 * fabs(*out));
+            if (fabs(fabs(*out - v17) - tolerance) <= 0.1 * tolerance) break;
+            if (gh_is_converged(v17, *out)) return KERR_OK;
+        }
+        if (i == 2) return KERR_OK;
+    }
+
+    /* A doubtful interpolation invalidates the order decision too. Restart at 17. */
+    for (int i = 0; i < 3; ++i) {
+        const ScreenRule *rule = &rules[i];
+        KernelErr err = smear_parratt_order_point(
+            q, width, 0.0, st, (const double *)rule->nodes.buf, (const double *)rule->weights.buf,
+            rule->weight_sum, rule->order, out
+        );
+        if (err != KERR_OK) return err;
+        if (i == 0) v17 = *out;
+        if (i == 1 && gh_is_converged(v17, *out)) break;
+    }
+    return KERR_OK;
+}
+
+static KernelErr screen_scan(
+    const double *q, Py_ssize_t n, double relative_sigma, const StackView *st,
+    ScreenGrid *grid, const ScreenRule *rules, double *out
+) {
+    double contrast = st->sld[st->medium_count - 1].re - st->sld[0].re;
+    grid->substrate_edge = sqrt(16.0 * K_PI * fmax(0.0, contrast)) / grid->step;
+    for (Py_ssize_t i = 0; i < grid->count; ++i) {
+        KernelErr err = eval_parratt_point(i * grid->step, st, &grid->ideal[i]);
+        if (err != KERR_OK) return err;
+    }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        KernelErr err = screen_point(q[i], q[i] * relative_sigma, st, grid, rules, &out[i]);
+        if (err != KERR_OK) return err;
+    }
+    return KERR_OK;
+}
+
+static PyObject *py_screen_grid_reflectivity(PyObject *Py_UNUSED(self), PyObject *args) {
+    Py_buffer q = {0}, sld = {0}, thick = {0}, rough = {0}, out = {0};
+    PyObject *spans_obj, *result = NULL;
+    ScreenRule rules[3] = {{.order = 17}, {.order = 33}, {.order = 65}};
+    double relative_sigma;
+    if (!PyArg_ParseTuple(
+            args, "y*y*y*y*Od((y*y*)(y*y*)(y*y*)):screen_grid_reflectivity",
+            &q, &sld, &thick, &rough, &spans_obj, &relative_sigma,
+            &rules[0].nodes, &rules[0].weights, &rules[1].nodes, &rules[1].weights,
+            &rules[2].nodes, &rules[2].weights
+        )) return NULL;
+
+    SpanSpec span_stack[STACK_SPAN_CAP], *spans = span_stack;
+    ScreenGrid grid = {0};
+    Py_ssize_t n = q.len / (Py_ssize_t)sizeof(double);
+    Py_ssize_t m = sld.len / (Py_ssize_t)sizeof(cpx);
+    StackView st = {
+        .medium_count = m, .sld = (const cpx *)sld.buf,
+        .thickness = (const double *)thick.buf, .roughness = (const double *)rough.buf
+    };
+    if (q.len % sizeof(double) || sld.len % sizeof(cpx) || m < 2 ||
+        thick.len != m * (Py_ssize_t)sizeof(double) || rough.len != (m - 1) * (Py_ssize_t)sizeof(double)) {
+        PyErr_SetString(PyExc_ValueError, "inconsistent screen buffer sizes");
+        goto cleanup;
+    }
+    for (int i = 0; i < 3; ++i) {
+        ScreenRule *rule = &rules[i];
+        Py_ssize_t size = rule->order * (Py_ssize_t)sizeof(double);
+        if (rule->nodes.len != size || rule->weights.len != size) {
+            PyErr_SetString(PyExc_ValueError, "inconsistent screen quadrature buffer sizes");
+            goto cleanup;
+        }
+        for (int k = 0; k < rule->order; ++k) {
+            double node = ((const double *)rule->nodes.buf)[k];
+            double weight = ((const double *)rule->weights.buf)[k];
+            if (!isfinite(node) || !isfinite(weight) || weight <= 0.0) {
+                PyErr_SetString(PyExc_ValueError, "invalid screen quadrature rule");
+                goto cleanup;
+            }
+            rule->weight_sum += weight;
+        }
+    }
+    if (screen_grid_size((const double *)q.buf, n, relative_sigma, &grid) != 0) goto cleanup;
+    if (parse_spans(spans_obj, m, span_stack, &spans, &st.span_count) != 0) goto cleanup;
+    st.spans = spans;
+    grid.ideal = PyMem_Malloc((size_t)grid.count * sizeof(double));
+    if (!grid.ideal) {
+        PyErr_NoMemory();
+        goto cleanup;
+    }
+    result = alloc_float64_1d(n, &out);
+    if (!result) goto cleanup;
+    KernelErr err;
+    Py_BEGIN_ALLOW_THREADS
+    err = screen_scan((const double *)q.buf, n, relative_sigma, &st, &grid, rules, (double *)out.buf);
+    Py_END_ALLOW_THREADS
+    PyBuffer_Release(&out);
+    if (err != KERR_OK) {
+        Py_CLEAR(result);
+        raise_kernel_error(err, 0);
+    }
+
+cleanup:
+    PyMem_Free(grid.ideal);
+    if (spans != span_stack) PyMem_Free(spans);
+    for (int i = 0; i < 3; ++i) {
+        PyBuffer_Release(&rules[i].nodes);
+        PyBuffer_Release(&rules[i].weights);
+    }
+    PyBuffer_Release(&q);
+    PyBuffer_Release(&sld);
+    PyBuffer_Release(&thick);
+    PyBuffer_Release(&rough);
+    return result;
+}
+
 static PyMethodDef kernel_methods[] = {
     {
         "parratt_reflectivity",
@@ -2007,6 +2227,12 @@ static PyMethodDef kernel_methods[] = {
         py_smear_parratt_jacobian,
         METH_VARARGS,
         "Evaluate fused adaptive (17/33/65) Gauss-Hermite smeared Parratt reflectivity and Jacobian without holding the GIL."
+    },
+    {
+        "screen_grid_reflectivity",
+        py_screen_grid_reflectivity,
+        METH_VARARGS,
+        "Screen with interpolated ideal intensities and guarded adaptive Gauss-Hermite quadrature."
     },
     {NULL, NULL, 0, NULL}
 };

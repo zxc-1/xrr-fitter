@@ -93,9 +93,20 @@ def run_fit(arguments) -> int:
         project = api.set_fit_config(project, replace(project.fit_config, noise_model=arguments.noise_model))
     if getattr(arguments, "skip_profiles", False):
         project = api.set_fit_config(project, replace(project.fit_config, skip_profiles=True))
+    screen = getattr(arguments, "experimental_resolution_screen", None)
+    if screen is not None:
+        config = replace(project.fit_config, resolution_screen="grid-gh-v1" if screen else None)
+        project = api.set_fit_config(project, config)
     batch_id = fit_summary.frozen_automatic_batch(project)
     _require_fresh_sources(project, import_batch_id=batch_id)
     print(_noise_mode_message(project.fit_config.noise_model), file=sys.stderr, flush=True)
+    if project.fit_config.resolution_screen is not None:
+        print(
+            f"已开启实验性分辨率筛选（{project.fit_config.resolution_screen}）。"
+            "仅在独立单片全局搜索的 A/B/E 阶段满足条件时使用。联合和局部拟合始终精确，最终候选均做精确复评。",
+            file=sys.stderr,
+            flush=True,
+        )
     context = fit_summary.search_context(
         project, arguments.auto, getattr(arguments, "strategy", None), getattr(arguments, "batch_fit", None)
     )

@@ -6,6 +6,7 @@ import numpy as np
 
 import xrr_fitter.evaluation as evaluation
 from xrr_fitter.model.evaluation import ModelEvaluation
+from xrr_fitter.model.fit_intent import GRID_GH
 from xrr_fitter.model.parameters import PhysicalValueError
 from xrr_fitter.model.structure import ExpandedSlabLimitError
 
@@ -48,6 +49,31 @@ def evaluate_vector(problem: object, unit_vector: np.ndarray, *, fit_only: bool 
         return evaluation.evaluate_model(problem, unit_vector, fit_only=fit_only)
     except evaluation.EvaluationConstraintError as error:
         return _invalid_evaluation(problem, error)
+
+
+class _FitRowsOnly(Exception):
+    """Stop a rejected probe before it integrates excluded observations."""
+
+
+def evaluate_screen_trial(
+    problem: object, unit_vector: np.ndarray, *, fit_only: bool = False
+) -> tuple[ModelEvaluation, str]:
+    """Recheck a failed trial exactly before deciding that the vector is invalid."""
+    decisions: list[str] = []
+
+    def record(decision: str) -> None:
+        decisions.append(decision)
+        if fit_only and decision != GRID_GH and not np.all(problem.data.fit_mask):
+            raise _FitRowsOnly
+
+    try:
+        result = evaluation.evaluate_screen_model(problem, unit_vector, record)
+    except _FitRowsOnly:
+        result = evaluate_vector(problem, unit_vector, fit_only=True)
+    except evaluation.EvaluationConstraintError:
+        return evaluate_vector(problem, unit_vector, fit_only=fit_only), "numeric_fallback"
+    (decision,) = decisions
+    return result, decision
 
 
 def evaluate_declared_initial(problem: object) -> ModelEvaluation:

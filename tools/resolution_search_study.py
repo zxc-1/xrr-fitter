@@ -45,8 +45,9 @@ def _validate(
         raise ValueError(f"local_maxiter must be in [1, {MAX_LOCAL_ITERATIONS}]")
 
 
-def _new_approximate_stats():
+def _new_approximate_stats(screen="log-q"):
     return {
+        "screen": screen,
         "evaluations": 0,
         "eligible_evaluations": 0,
         "exact_fallback_evaluations": 0,
@@ -70,23 +71,38 @@ def _exact_score(scan, vector):
     return float(objective(curve, scan.observed, scan.mask))
 
 
-def _approximate_score(scan, vector, stats):
-    stack = _stack_for(scan, vector)
+def _screen_curve(scan, stack, width, screen):
+    if screen == "grid-gh-v1":
+        decisions = []
+        curve = instrument_reflectivity(
+            scan.theta, stack, MONO, relative_sigma=width, emit_warning=False, screen_decision=decisions.append
+        )
+        (decision,) = decisions
+        return curve, None if decision == screen else decision
 
     def ideal(values):
         return parratt_reflectivity(values, stack)
 
-    reason = grid.eligibility_reason(scan.q, ideal, float(vector[1]))
+    reason = grid.eligibility_reason(scan.q, ideal, width)
+    if reason is not None:
+        return None, reason
+    return grid._integrate(scan.q, ideal, width, 1)[0], None
+
+
+def _approximate_score(scan, vector, stats):
+    stack = _stack_for(scan, vector)
+
+    curve, reason = _screen_curve(scan, stack, float(vector[1]), stats["screen"])
     stats["evaluations"] += 1
     label = "eligible" if reason is None else reason
     stats["reasons"][label] = stats["reasons"].get(label, 0) + 1
     if reason is None:
         stats["eligible_evaluations"] += 1
-        curve, _ = grid._integrate(scan.q, ideal, float(vector[1]), 1)
     else:
         stats["exact_fallback_evaluations"] += 1
         stats["exact_fallback_calls"] += 1
-        return _exact_score(scan, vector)
+        if curve is None:
+            return _exact_score(scan, vector)
     return float(objective(curve, scan.observed, scan.mask))
 
 
@@ -164,13 +180,13 @@ def _local_refinement(scan, start_vector, maxiter):
     return result, calls[0], perf_counter() - start
 
 
-def _search_report(scan, seed, initial, maxiter, finalist_count, local_maxiter, truth):
+def _search_report(scan, seed, initial, maxiter, finalist_count, local_maxiter, truth, *, screen="log-q"):
     exact_start = perf_counter()
     exact_result, exact_seconds, exact_calls = _run_de(scan, initial, seed, maxiter)
     exact_local, exact_local_calls, exact_local_seconds = _local_refinement(scan, exact_result.x, local_maxiter)
     exact_total_seconds = perf_counter() - exact_start
 
-    approximate_stats = _new_approximate_stats()
+    approximate_stats = _new_approximate_stats(screen)
     approximate_start = perf_counter()
     approximate_result, approximate_seconds, _ = _run_de(scan, initial, seed, maxiter, approximate_stats)
     review_start = perf_counter()
@@ -282,6 +298,13 @@ def _search_report(scan, seed, initial, maxiter, finalist_count, local_maxiter, 
     }
 
 
+def _validate_screen(screen, finalist_count):
+    if screen not in ("log-q", "grid-gh-v1"):
+        raise ValueError("unknown resolution screen")
+    if screen == "grid-gh-v1" and finalist_count < 8:
+        raise ValueError("grid-gh-v1 requires at least eight exact finalist reviews")
+
+
 def run_study(
     *,
     points=600,
@@ -293,7 +316,9 @@ def run_study(
     maxiter=2,
     finalist_count=4,
     local_maxiter=8,
+    screen="log-q",
 ):
+    _validate_screen(screen, finalist_count)
     _validate(
         points,
         development_seed,
@@ -315,7 +340,7 @@ def run_study(
         if seed > 2**32 - 1:
             raise ValueError("search_seed plus split index must fit uint32")
         initial = _initial_population(seed, population_size)
-        split = _search_report(scan, seed, initial, maxiter, finalist_count, local_maxiter, truth)
+        split = _search_report(scan, seed, initial, maxiter, finalist_count, local_maxiter, truth, screen=screen)
         splits[name] = split
     exact_de_total = sum(row["exact_search"]["elapsed_seconds"] for row in splits.values())
     exact_total = sum(row["exact_search"]["total_elapsed_seconds"] for row in splits.values())
@@ -327,6 +352,7 @@ def run_study(
         "production_search_enabled": False,
         "decision_source": "exact_reference_and_exact_finalist_rescore",
         "controls": {
+            "screen": screen,
             "points": points,
             "development_seed": development_seed,
             "holdout_seed": holdout_seed,
@@ -347,7 +373,8 @@ def run_study(
             "approximate_de_total": approximate_de_total,
             "approximate_total_including_exact_work": approximate_total,
             "speedup_claim": None,
-            "note": "Eligible evaluations use only the approximate kernel; ineligible evaluations use exact fallback. Timing includes finalist review and local exact verification; no speedup claim is made.",
+            "note": "Eligible evaluations use the selected screen, including its safeguards. "
+            "All ineligible evaluations use exact fallback. Timing includes finalist review and local exact verification.",
         },
     }
 
@@ -363,6 +390,7 @@ def _parser():
     parser.add_argument("--maxiter", type=int, default=2)
     parser.add_argument("--finalist-count", type=int, default=4)
     parser.add_argument("--local-maxiter", type=int, default=8)
+    parser.add_argument("--screen", choices=("log-q", "grid-gh-v1"), default="log-q")
     parser.add_argument("--output")
     return parser
 

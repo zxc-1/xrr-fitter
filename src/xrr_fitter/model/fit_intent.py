@@ -10,11 +10,13 @@ STRATEGIES = ("local", "smart", "global")
 BATCH_FIT_MODES = ("independent", "auto-joint", "custom-joint")
 SEARCH_STAGES = ("local", "multistart", "A", "B", "C", "D", "E")
 HistoryAlternatives = tuple[tuple[str, tuple[tuple[str, float], ...]], ...]
+GRID_GH = "grid-gh-v1"
 FIT_INTENTS = {
     "manual_strategy": STRATEGIES,
     "automatic_strategy": STRATEGIES,
     "batch_fit_mode": BATCH_FIT_MODES,
     "strategy_defaults": ("v1",),
+    "resolution_screen": (GRID_GH,),
 }
 
 

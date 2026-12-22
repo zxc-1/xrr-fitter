@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 
@@ -370,6 +371,7 @@ def _modeled_reflectivity(
     secondary_sigma: np.ndarray | None,
     instrument: dict[str, float],
     diagnostics: list[PhysicsDiagnostic],
+    screen_decision: Callable[[str], None] | None,
 ) -> np.ndarray:
     """Evaluate compact positive-angle rows through the primal instrument model.
 
@@ -392,6 +394,7 @@ def _modeled_reflectivity(
         diagnostic_callback=callback,
         emit_warning=False,
         **instrument,
+        **({"screen_decision": screen_decision} if screen_decision is not None else {}),
     )
 
 
@@ -400,6 +403,7 @@ def _model_evaluation(
     unit_vector: np.ndarray,
     *,
     fit_only: bool = False,
+    screen_decision: Callable[[str], None] | None = None,
 ) -> ModelEvaluation:
     """Assemble one complete immutable primal candidate evaluation.
 
@@ -470,6 +474,7 @@ def _model_evaluation(
             secondary_sigma,
             _instrument_values(parameters),
             diagnostics,
+            screen_decision,
         )
     except (ValueError, FloatingPointError, OverflowError) as error:
         raise EvaluationConstraintError(
@@ -507,6 +512,15 @@ def _model_evaluation(
         diagnostics=tuple(diagnostics),
         noise_model=problem.config.noise_model,
     )
+
+
+def evaluate_screen_model(
+    problem: FitEvaluationContext,
+    unit_vector: np.ndarray,
+    record: Callable[[str], None],
+) -> ModelEvaluation:
+    """Keep the source grid intact for interpolation and use the fit mask for scoring."""
+    return _model_evaluation(problem, unit_vector, screen_decision=record)
 
 
 def evaluate_model(

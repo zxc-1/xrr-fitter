@@ -143,6 +143,33 @@ rather than recomputing uncertainty. See the
 [V2 acceptance record](docs/acceptance/fitting-algorithm-v2.md) for the approved
 scientific cases and their limits.
 
+### Experimental resolution screening
+
+The optional `grid-gh-v1` screen is off by default. Enable it for an independent
+global fit with the following command.
+
+```bash
+python -m xrr_fitter.cli.main fit project.xrrproj.json --strategy global --experimental-resolution-screen --output screened.xrrproj.json
+```
+
+The output project remembers the choice. Omit the flag to inherit it or pass
+`--no-experimental-resolution-screen` to turn it off. The corresponding
+`FitConfig.resolution_screen` values are `"grid-gh-v1"` and `None`. Changing
+the setting invalidates prior fit results and checkpoints.
+
+Stages A, B and E can interpolate the ideal reflectivity at Gauss–Hermite
+nodes on eligible monochromatic scans. This requires 600–2500 positive samples
+uniformly spaced in log(q), a well-resolved peak shape, and relative q width
+in (0, 0.1] without other broadening. Each trial is checked independently.
+The review evidence records usage and reasons for exact evaluation.
+
+At least eight distinct leaders, or all available candidates if fewer, are
+protected for exact ranking alongside required and diverse starts. Screened
+scores cannot seed the exact cache. Local and joint fitting, uncertainty
+analysis, previews and saved results use the exact model. Screening can change
+the search trajectory. Compare with the default fit before relying on a new
+sample type.
+
 ## Release and acceptance status
 
 As checked on 2026-12-05, the latest published release is

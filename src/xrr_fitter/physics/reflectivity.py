@@ -12,6 +12,7 @@ from xrr_fitter.model.slab_stack import SlabStack
 from xrr_fitter.physics.footprint import footprint_factor
 from xrr_fitter.physics.parratt import parratt_reflectivity
 from xrr_fitter.physics.resolution import gaussian_smear, smear_parratt_q, smear_parratt_theta
+from xrr_fitter.physics.resolution_screen import try_screen
 
 DEFAULT_PARRATT = parratt_reflectivity
 
@@ -147,6 +148,14 @@ def _validate_beam_stacks(
         raise ValueError("secondary_stack is required for mixed_kalpha")
 
 
+def _screened_signal(theta, stack, beam, resolution, point, record):
+    """Only a screening caller supplies the per-candidate decision sink."""
+    if record is None:
+        return None
+    q = qz_from_theta_deg(theta, beam.effective_wavelength_a)
+    return try_screen(q, stack, beam, resolution, point, record)
+
+
 def _smeared_reflectivity(
     theta: np.ndarray,
     primary_stack: SlabStack,
@@ -157,8 +166,12 @@ def _smeared_reflectivity(
     secondary_sigma_q_a_inv: np.ndarray | None,
     callback: Callable[[PhysicsDiagnostic], None] | None,
     emit_warning: bool,
+    screen_decision: Callable[[str], None] | None,
 ) -> np.ndarray:
     _validate_beam_stacks(beam, secondary_stack, secondary_sigma_q_a_inv)
+    trial = _screened_signal(theta, primary_stack, beam, resolution, sigma_q_a_inv, screen_decision)
+    if trial is not None:
+        return trial
     if beam.kind == "monochromatic":
         return _single_wavelength(
             theta,
@@ -238,6 +251,7 @@ def instrument_reflectivity(
     diagnostic_callback: Callable[[PhysicsDiagnostic], None] | None = None,
     *,
     emit_warning: bool = True,
+    screen_decision: Callable[[str], None] | None = None,
 ) -> np.ndarray:
     """Apply resolution, beam mixing, scale/footprint, then background."""
     theta = _validated_theta(theta_deg)
@@ -255,6 +269,7 @@ def instrument_reflectivity(
         secondary_sigma_q_a_inv,
         diagnostic_callback,
         emit_warning,
+        screen_decision,
     )
     qz = qz_from_theta_deg(theta, beam.effective_wavelength_a)
     sampled_background = _background(
