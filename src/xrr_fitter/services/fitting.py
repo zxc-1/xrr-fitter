@@ -86,6 +86,7 @@ from xrr_fitter.fit.smart_starts import smart_physical_starts
 from xrr_fitter.fit.stage_comparison import joint_multistart_scores, joint_scores, single_scores
 from xrr_fitter.io.fit_history import HistoryStore
 from xrr_fitter.model.analysis import FitResult, McmcConfig, StructureEvidence
+from xrr_fitter.model.automation import AutomaticRole
 from xrr_fitter.model.fitting import FitCheckpoint, FitProgress
 from xrr_fitter.model.joint_bootstrap_provenance import joint_bootstrap_owner_sha256
 from xrr_fitter.model.operations import FitReadiness, ProjectFitResult
@@ -566,6 +567,18 @@ def _automatic_profile_recovery(
     )
 
 
+def _prefit_context(prepared: PreparedDatasetFit) -> PreparedDatasetFit:
+    # Automatic sharing can split a group after compilation. Use the final route
+    # and keep the same effective config for search, analysis and resume.
+    config = prepared.problem.config
+    if config.resolution_screen is None:
+        return prepared
+    if prepared.updated_dataset.automation.role is AutomaticRole.JOINT or config.batch_fit_mode == "custom-joint":
+        problem = replace(prepared.problem, config=replace(config, resolution_screen=None))
+        return replace(prepared, problem=problem)
+    return prepared
+
+
 def fit_automatic_prepared_dataset(
     prepared: PreparedDatasetFit,
     *,
@@ -575,6 +588,7 @@ def fit_automatic_prepared_dataset(
     local_workers: int | None = None,
 ) -> AutomaticPreparedResult:
     """Run the bounded automatic search, quality gates, and final report."""
+    prepared = _prefit_context(prepared)
     saved = prepared.updated_dataset.checkpoint
     if saved is not None and saved.joint_layout_fingerprint and saved.execution is not None:
         return _resume_joint_prefit(prepared)

@@ -34,7 +34,7 @@ def _report_members(project, dataset, report):
     return tuple(d for d in project.datasets if d.dataset_id in keys) or (dataset,)
 
 
-def _optional_identity(evidence):
+def _optional_identity(project, evidence):
     # Preserve replay hashes for projects that predate these fields.
     if evidence.preview is not None:
         yield evidence.preview
@@ -42,6 +42,10 @@ def _optional_identity(evidence):
         yield tuple((key, dict(values)) for key, values in evidence.history_alternatives)
     if evidence.decisions:
         yield evidence.decisions
+    # Joint prefits fingerprint the exact solver config. Bind the saved opt-in
+    # separately so editing it cannot silently reuse a checkpoint.
+    if project.fit_config.resolution_screen is not None:
+        yield ("resolution_screen", project.fit_config.resolution_screen)
 
 
 def _replay_inputs(project, dataset, state, evidence):
@@ -78,7 +82,7 @@ def _replay_owner(project, dataset, state, evidence, seed):
             getattr(state, "stage", None),
             state.child_seeds,
             prefit,
-            *_optional_identity(evidence),
+            *_optional_identity(project, evidence),
         )
     )
     return members, roles, ids, sharing, owner
