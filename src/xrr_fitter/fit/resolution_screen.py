@@ -9,19 +9,19 @@ import numpy as np
 
 from xrr_fitter.model.fit_intent import GRID_GH
 
-_EXACT_PREFIX = f"{GRID_GH}:exact:"
+EXACT_PREFIX = f"{GRID_GH}:exact:"
 
 
 def stage_a_reason(decision: str) -> str:
     """Mark only temporary starts. Every published row gets a fresh exact status."""
-    return decision if decision == GRID_GH else _EXACT_PREFIX + decision
+    return decision if decision == GRID_GH else EXACT_PREFIX + decision
 
 
 def stage_a_counts(evaluated) -> Counter[str]:
     return Counter(
-        candidate.stop_reason.removeprefix(_EXACT_PREFIX)
+        candidate.stop_reason.removeprefix(EXACT_PREFIX)
         for _start, candidate in evaluated
-        if candidate.stop_reason == GRID_GH or candidate.stop_reason.startswith(_EXACT_PREFIX)
+        if candidate.stop_reason == GRID_GH or candidate.stop_reason.startswith(EXACT_PREFIX)
     )
 
 
