@@ -19,6 +19,7 @@ from xrr_fitter.gui import theme
 from xrr_fitter.gui.parameters.delegates import (
     CONSTRAINED_ROLE,
     FREEDOM_STATE_ROLE,
+    INITIAL_REENTERED_ROLE,
     MATERIAL_COLOR_ROLES,
     OWNER_COLOR_ROLE,
     OWNER_LABEL_ROLE,
@@ -101,6 +102,12 @@ FREEDOM_CHECK_STATES: dict[api.ParameterFreedom, Qt.CheckState] = {
 FREEDOM_BY_CHECK_STATE: dict[Qt.CheckState, api.ParameterFreedom] = dict(
     zip(FREEDOM_CHECK_STATES.values(), FREEDOM_CHECK_STATES.keys(), strict=True)
 )
+INITIAL_SOURCE_LABELS = {
+    None: "来源未知",
+    "default": "软件默认",
+    "user": "用户输入",
+    "result": "拟合结果",
+}
 #: 三档各自说的是拟合器拿这个量怎么办。名字格的勾和检视区那三个圆点悬停出同一句话：同一个
 #: 档位在两处说法不同，读者会以为自己在调两件事。先验范围只作用于 MCMC，拟合硬范围由自由档声明。
 FREEDOM_TOOLTIPS: dict[api.ParameterFreedom, str] = {
@@ -265,12 +272,14 @@ class ParameterTable(QTableWidget):
         captions: Mapping[str, str] | None = None,
         freedom: Mapping[str, api.ParameterFreedom] | None = None,
         intervals: Mapping[str, tuple[float, float]] | None = None,
+        initial_sources: Mapping[str, str | None] | None = None,
         densities: Mapping[str, float] | None = None,
     ) -> None:
         visible = tuple(definition for definition in definitions if expert_mode or not definition.expert_only)
         names = {} if captions is None else captions
         self._freedom = {} if freedom is None else dict(freedom)
         self._intervals = dict(intervals or {})
+        self._initial_sources = dict(initial_sources or {})
         self._densities = dict(densities or {})
         rows = row_layout(visible, names)
         # 读者站在哪个量上，按名字记下来。行号记不得：重填的原因往往正是行的构成变了
@@ -328,8 +337,11 @@ class ParameterTable(QTableWidget):
         high = self.entered_value(high_item)
         if not (isfinite(low) and isfinite(high) and high > low):
             return
-        val = low + ratio * (high - low)
-        init_item.setText(_number(val))
+        text = _number(low + ratio * (high - low))
+        if text == init_item.text():
+            init_item.setData(INITIAL_REENTERED_ROLE, True)
+        else:
+            init_item.setText(text)
 
     def _toggle_row_participation(self, row: int) -> None:
         """Toggle FREE <-> FIXED participation via column 0's canonical check state."""
@@ -591,6 +603,7 @@ class ParameterTable(QTableWidget):
                 numbers,
                 readonly_columns,
                 freedom,
+                self._initial_sources.get(definition.name),
             )
             if column == 0:
                 item.setData(OWNER_LABEL_ROLE, owner_label)
@@ -635,6 +648,7 @@ def _parameter_item(
     numbers: tuple[float, float, float],
     readonly_columns: tuple[int, ...],
     freedom: api.ParameterFreedom,
+    initial_source: str | None,
 ) -> QTableWidgetItem:
     item = QTableWidgetItem(value)
     if column in readonly_columns:
@@ -648,6 +662,9 @@ def _parameter_item(
         if item.text() != repr(exact):
             item.setToolTip(repr(exact))
     if column == VALUE_COLUMNS[0]:
+        source_label = INITIAL_SOURCE_LABELS.get(initial_source, "来源未知")
+        precision = item.toolTip()
+        item.setToolTip(f"初值来源：{source_label}" + (f"\n{precision}" if precision else ""))
         fraction = _value_position(numbers)
         if fraction is not None:
             item.setData(VALUE_POSITION_ROLE, fraction)

@@ -20,11 +20,15 @@ from PySide6.QtWidgets import (
 import xrr_fitter.api as api
 from xrr_fitter.gui import messages, theme
 from xrr_fitter.gui.document import ProjectDocument, dropped_fit_work
+from xrr_fitter.gui.fit_intent import effective_gui_intent
 from xrr_fitter.gui.fitting.controller import FitController
+from xrr_fitter.gui.fitting.intent_controls import IntentControls
 from xrr_fitter.gui.fitting.metrics import LiveMetricsView
 from xrr_fitter.gui.fitting.outcome import fit_result_feedback
+from xrr_fitter.gui.fitting.preflight_diff import FitRequest, PreflightGuard
 from xrr_fitter.gui.fitting.progress import ProgressView
-from xrr_fitter.gui.fitting.studio_timeline import StudioStageTimeline
+from xrr_fitter.gui.fitting.restart_labels import cancellation_hint, restart_modes, restart_start_labels
+from xrr_fitter.gui.fitting.studio_timeline import DIRECT_STAGES, StudioStageTimeline
 from xrr_fitter.gui.noise import NOISE_MODE_LABELS, NOISE_MODE_REQUIREMENTS
 from xrr_fitter.gui.project import dialogs
 from xrr_fitter.gui.studio_icons import studio_icon
@@ -42,6 +46,7 @@ class FitPanel(QWidget):
     result_published = Signal(object)
     checkpoint_published = Signal(object)
     operation_failed = Signal(object)
+    intent_rejected = Signal(str)
     preview_available = Signal(object, object)
     # 停止与强制停止能不能按变了。菜单、命令栏那几枚是同一条命令的别的入口，跟着这一声改。
     stop_state_changed = Signal()
@@ -73,6 +78,7 @@ class FitPanel(QWidget):
         self._preview_flush.setInterval(round(1000 * self.PREVIEW_MIN_INTERVAL_S))
         self._preview_flush.timeout.connect(self._flush_preview)
         self._checkpoint_saved = False
+        self._direct_refinement = False
         # 本次运行是否已写回过文档：之后的检查点与结果并进那一格撤销，不再另开。与项目里有没有
         # 检查点（``_checkpoint_saved``）是两回事——回滚发布的项目照样是一次写回。
         self._run_written_back = False
@@ -96,6 +102,7 @@ class FitPanel(QWidget):
             "尚未检查自动拟合条件",
         )
         self._build_controls()
+        self._preflight = PreflightGuard(self)
         if self.progress_view.studio_hero is not None:
             self.progress_view.studio_hero.skip_button.clicked.connect(self.skip_button.click)
         self._connect_controller()
@@ -129,6 +136,7 @@ class FitPanel(QWidget):
 
     def _build_controls(self) -> None:
         self._build_noise_controls()
+        self._build_fit_intent_controls()
         # 批量模式（独立/联合）不在这张卡上：它决定整屏参数表读作共享还是独立，
         # 是项目级状态，设计稿把它画在命令栏 引导·专家 段的右边。这里只保留
         # ``set_batch_mode``，命令栏的段调它。
@@ -157,6 +165,10 @@ class FitPanel(QWidget):
         self.cancel_button.setAccessibleName("停止拟合并保留已完成的进度")
         self.force_button = QPushButton("强制停止")
         self.force_button.setObjectName("forceStopFitButton")
+        self.review_actions = self.intent_controls.review_actions
+        self.review_adjust_button = self.intent_controls.review_adjust_button
+        self.review_multistart_button = self.intent_controls.review_multistart_button
+        self.review_global_button = self.intent_controls.review_global_button
         self.automatic_button.clicked.connect(self.start_automatic_fit)
         self.start_button.clicked.connect(self.start_fit)
         self.pause_button.clicked.connect(self._toggle_pause)
@@ -206,12 +218,21 @@ class FitPanel(QWidget):
         layout.addLayout(noise_row)
         layout.addWidget(self.noise_requirements)
         layout.addWidget(self.skip_profiles_check)
+        layout.addLayout(self._fit_intent_row)
         layout.addWidget(self.route_label)
         layout.addWidget(self.command_bar)
         layout.addWidget(self.stop_help)
         layout.addWidget(self.progress_view)
         layout.addWidget(self.status_label)
+        layout.addWidget(self.review_actions)
         self._project_running_state(False)
+
+    def _build_fit_intent_controls(self) -> None:
+        self.intent_controls = IntentControls(self, self)
+        self._fit_intent_row = self.intent_controls.row
+        self.batch_fit_mode_selector = self.intent_controls.batch_fit_mode_selector
+        self.strategy_selector = self.intent_controls.strategy_selector
+        self._fit_intent_label = self.intent_controls.intent_label
 
     def _build_noise_controls(self) -> None:
         self.noise_selector = QComboBox()
@@ -246,6 +267,15 @@ class FitPanel(QWidget):
     def _may_drop_fit_work(self, change: str, current: api.XrrProject, updated: api.XrrProject) -> bool:
         lost = dropped_fit_work(current, updated)
         return not lost or dialogs.confirm_dropping_results(self, change, len(lost))
+
+    def _confirm_intent_change(self, change, current, config):
+        return self.intent_controls.confirm_change(change, current, config)
+
+    def _sync_fit_intent_controls(self) -> None:
+        self.intent_controls.sync()
+
+    def set_fit_intent(self, *, strategy: str | None = None, batch_fit_mode: str | None = None) -> bool:
+        return self.intent_controls.set_fit_intent(strategy=strategy, batch_fit_mode=batch_fit_mode)
 
     def _sync_noise_selector(self) -> None:
         fit_config = self.document.project.fit_config
@@ -291,6 +321,12 @@ class FitPanel(QWidget):
 
     def _project_skip_state(self, progress: api.FitProgress) -> None:
         self._skip_available = progress.stage in {"A", "B", "C", "D", "E"}
+        # Smart runs may escalate to global search. Analysis frames do not
+        # change which search would have to restart after cancellation.
+        if progress.stage in DIRECT_STAGES:
+            self._direct_refinement = True
+        elif self._skip_available:
+            self._direct_refinement = False
         self._refresh_controls()
 
     def _project_preview(self, progress: api.FitProgress) -> None:
@@ -344,17 +380,13 @@ class FitPanel(QWidget):
     def status_text(self) -> str:
         return self.status_label.text()
 
-    def start_fit(self, _checked: bool = False, checkpoint_path=None) -> bool:
-        readiness = api.preflight_fit(self.document.project)
-        self._readiness = readiness
-        self._show_readiness()
-        if not readiness.ready:
-            self._refresh_controls()
+    def start_fit(self, _checked: bool = False, checkpoint_path=None, *, multistart_once: bool = False) -> bool:
+        request = FitRequest(self.document.project, automatic=False, multistart_once=multistart_once)
+        if not self._preflight.approve(request):
             return False
         layout = self._joint_layout()
-        members = tuple(dataset.dataset_id for dataset in self.document.project.datasets)
-        self._prepare_run(members, layout, "manual" if layout is None else "joint")
-        return self.controller.start_fit(self.document.project, checkpoint_path)
+        self._prepare_run(request, layout, "manual" if layout is None else "joint")
+        return self.controller.start_fit(request.project, checkpoint_path, **request.worker_kwargs())
 
     def _toggle_pause(self) -> None:
         """Report the request, not an unobserved acknowledgement from all workers."""
@@ -420,42 +452,32 @@ class FitPanel(QWidget):
     ) -> bool:
         if isinstance(import_batch_id, bool):
             import_batch_id = None
-        readiness = api.preflight_automatic_fit(
-            self.document.project,
-            import_batch_id,
-        )
-        self._automatic_readiness = readiness
-        self._show_readiness(readiness)
-        if not readiness.ready:
-            self._refresh_controls()
+        request = FitRequest(self.document.project, automatic=True, batch_id=import_batch_id)
+        if not self._preflight.approve(request):
             return False
-        self._prepare_run(self._automatic_members(import_batch_id), None, "automatic")
+        self._prepare_run(request, None, "automatic")
         return self.controller.start_automatic_fit(
-            self.document.project,
-            import_batch_id,
-            checkpoint_path,
+            request.project, request.batch_id, checkpoint_path, **request.worker_kwargs()
         )
 
-    def _prepare_run(self, members: tuple[str, ...], layout: object | None, route: str) -> None:
+    def _prepare_run(self, request: FitRequest, layout: object | None, route: str) -> None:
+        self.review_actions.hide()
         self._preview_last_emit = None
         self._drop_pending_preview()
         self._checkpoint_saved = False
         self._run_written_back = False
         self.progress_view.reset()
         self.progress_view.set_weighting(route)
-        self.progress_view.set_members(members)
+        intent = effective_gui_intent(
+            request.project.fit_config,
+            automatic=request.automatic,
+            batch_mode=request.project.batch_mode,
+        )
+        self._direct_refinement = request.multistart_once or intent.strategy == "local"
+        self.progress_view.set_intent(intent.batch_fit_mode, intent.strategy)
+        self.progress_view.set_members(request.members)
         self.progress_view.set_joint_layout(layout)
         self._reset_metrics(layout)
-
-    def _automatic_members(self, import_batch_id: str | None) -> tuple[str, ...]:
-        runnable = {api.AutomaticStatus.PENDING, api.AutomaticStatus.REFINING, api.AutomaticStatus.REVIEW}
-        return tuple(
-            dataset.dataset_id
-            for dataset in self.document.project.datasets
-            if dataset.automation.role is not api.AutomaticRole.MANUAL
-            and dataset.automation.status in runnable
-            and (import_batch_id is None or dataset.automation.import_batch_id == import_batch_id)
-        )
 
     def _reset_metrics(self, layout: object | None) -> None:
         """Clear last run's readings and name the datasets a joint run shares.
@@ -489,11 +511,15 @@ class FitPanel(QWidget):
         self._route = route
         self.route_label.setText(f"本次：{title} — {detail}")
         self.route_label.show()
+        self._sync_fit_intent_controls()
         self._sync_mode_visibility()
 
     def set_batch_mode(self, mode: str) -> bool:
         """Switch the batch mode; False when nothing changed or the reader kept their results."""
         current = self.document.project
+        if current.fit_config.batch_fit_mode is not None and mode in {"joint", "independent"}:
+            choice = "custom-joint" if mode == "joint" else "independent"
+            return choice != current.fit_config.batch_fit_mode and self.set_fit_intent(batch_fit_mode=choice)
         updated = api.set_batch_mode(current, mode)
         if updated is current or not self._may_drop_fit_work("切换批量模式", current, updated):
             return False
@@ -510,6 +536,12 @@ class FitPanel(QWidget):
         """
         return any(dataset.checkpoint is not None for dataset in self.document.project.datasets)
 
+    def _restart_modes(self) -> tuple[bool, bool]:
+        project = self.document.project
+        if project.refinement_restart is None:
+            return self.has_resumable_checkpoint(), False
+        return restart_modes(FitRequest(project, project.refinement_restart.automatic))
+
     def _publish_checkpoint(self, project: api.XrrProject) -> None:
         # 一次运行在撤销栈里只占一格：第一次写回开一格，之后的检查点与最终结果都并进这一格。
         self.document.adopt_operation_result(project, amend=self._run_written_back)
@@ -519,9 +551,15 @@ class FitPanel(QWidget):
         self.checkpoint_published.emit(project)
 
     def _publish_fit_result(self, result: api.ProjectFitResult) -> None:
-        self.document.adopt_operation_result(result.updated_project, amend=self._run_written_back)
+        step = self.document.adopt_operation_result(result.updated_project, amend=self._run_written_back)
+        result = self.controller.accept_fit_result(result)
+        step.bind_fit_history(self.controller.fit_history_undo, lambda text: self._show_status(text, kind="warn"))
         feedback = fit_result_feedback(result)
         self._show_status(feedback.text, kind=feedback.kind)
+        if not feedback.completed or any(
+            row.fit_result.confidence != api.ConfidenceClass.TRUSTED for row in result.datasets
+        ):
+            self.intent_controls.show_failure_actions()
         if feedback.completed:
             self.progress_view.mark_completed()
         self.result_published.emit(result)
@@ -530,15 +568,22 @@ class FitPanel(QWidget):
         # A bare "已取消" leaves the user unsure whether the interrupted work
         # survived; naming the checkpoint state tells them if a resume is
         # possible instead of making them guess.
-        if self._checkpoint_saved:
-            hint = "，已保存检查点，可从中恢复"
-        else:
-            hint = "，本次未产生检查点"
+        checkpoint, frozen = self._restart_modes()
+        hint = cancellation_hint(
+            checkpoint=self._checkpoint_saved and checkpoint,
+            frozen=frozen,
+            direct=self._direct_refinement,
+            history=self.intent_controls.history_read.isChecked(),
+        )
         self._show_status(f"已取消：{messages.cancellation_text(reason)}{hint}", kind="warn")
 
     def _show_failure(self, error: api.OperationError) -> None:
         self._show_status(messages.operation_error_text(error), kind="error")
+        self.intent_controls.show_failure_actions()
         self.operation_failed.emit(error)
+
+    def _choose_review_strategy(self, strategy: str) -> None:
+        self.intent_controls.choose_review_strategy(strategy)
 
     def _show_status(self, text: str, *, kind: str) -> None:
         self.status_label.setText(text)
@@ -586,11 +631,13 @@ class FitPanel(QWidget):
             readiness = self._readiness if self.document.project.ui_state.expert_mode else self._automatic_readiness
             self._show_readiness(readiness)
         self._sync_noise_selector()
+        self._sync_fit_intent_controls()
         self._sync_studio_context()
         self._sync_mode_visibility()
         self._refresh_controls()
 
     def _check_readiness(self) -> None:
+        self._automatic_batch_id: str | None = None
         try:
             self._readiness = api.preflight_fit(self.document.project)
             self._automatic_readiness = api.preflight_automatic_fit(self.document.project)
@@ -600,10 +647,14 @@ class FitPanel(QWidget):
 
     def _sync_mode_visibility(self, running: bool | None = None) -> None:
         # 跑起来之后两枚启动键都按不动，留在原位只是两块灰，还把真正要用的三个命令挤到一边。
-        # 专家两条路都要；未开高级选项时只露本次路线那一枚（``set_route``）。
+        # 只有独立和旧工程允许专家在两条启动路线之间选择。
         active = self.is_running if running is None else running
-        expert = self.document.project.ui_state.expert_mode
+        project = self.document.project
+        choice = project.fit_config.batch_fit_mode
+        expert = project.ui_state.expert_mode and choice in {None, "independent"}
         routed_by_table = self._route in {"manual", "joint"}
+        if choice in {"auto-joint", "custom-joint"}:
+            routed_by_table = choice == "custom-joint"
         self.start_button.setVisible((expert or routed_by_table) and not active)
         self.automatic_button.setVisible((expert or not routed_by_table) and not active)
 
@@ -629,6 +680,9 @@ class FitPanel(QWidget):
         self._sync_studio_buttons(active, can_request, skip_ok)
         self.force_button.setEnabled(active and not self._force_requested)
         self.noise_selector.setEnabled(not active)
+        self.batch_fit_mode_selector.setEnabled(not active)
+        self.strategy_selector.setEnabled(not active)
+        self.intent_controls.review_actions.setEnabled(not active)
         self.skip_profiles_check.setEnabled(not active)
         self._refresh_start_label()
         self.stop_state_changed.emit()
@@ -642,10 +696,16 @@ class FitPanel(QWidget):
         self.stage_timeline.stop_button.setEnabled(can_request or can_force)
 
     def _refresh_start_label(self) -> None:
-        """Relabel the start action when a resume from checkpoint is pending."""
-        if self.has_resumable_checkpoint():
-            self.start_button.setText("继续拟合")
-            self.start_button.setToolTip("检测到检查点，将从上次进度继续拟合")
-        else:
-            self.start_button.setText("开始拟合")
-            self.start_button.setToolTip("")
+        """Show whether the next run resumes a checkpoint or restarts from a frozen origin."""
+        restart = self.document.project.refinement_restart
+        checkpoint, frozen = self._restart_modes()
+        labels = restart_start_labels(
+            checkpoint,
+            None if restart is None else restart.automatic,
+            None if restart is None else restart.import_batch_id,
+            has_frozen_start=frozen,
+        )
+        self.start_button.setText(labels.manual_text)
+        self.start_button.setToolTip(labels.manual_tooltip)
+        self.automatic_button.setText(labels.automatic_text)
+        self.automatic_button.setToolTip(labels.automatic_tooltip)

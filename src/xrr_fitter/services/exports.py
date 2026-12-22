@@ -7,6 +7,7 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
+from xrr_fitter.io.export_evidence import execution_metadata
 from xrr_fitter.io.export_log import run_log_bytes
 from xrr_fitter.io.export_plots import (
     fit_overview_png,
@@ -48,6 +49,8 @@ from xrr_fitter.model.fitting import FitCandidate
 from xrr_fitter.model.operations import ProjectFitResult
 from xrr_fitter.model.project import DatasetProject, XrrProject
 from xrr_fitter.services.datasets import _prepared_current, service_seed_branches
+from xrr_fitter.services.fitting import validate_project_bootstrap_ownership
+from xrr_fitter.services.results import export_statistics, selected_candidate
 from xrr_fitter.services.structures import suggest_oxide_layers
 
 
@@ -80,16 +83,9 @@ def _selected_ids(project: XrrProject) -> dict[str, str]:
 
 
 def _selected_candidate(dataset: DatasetProject, selected_id: str | None):
-    result = dataset.last_valid_result
-    if result is None:
+    if dataset.last_valid_result is None:
         raise ValueError(f"dataset {dataset.dataset_id} has no fit result")
-    if selected_id is None:
-        candidate = result.best_candidate
-    else:
-        candidate = next(
-            (item for item in result.candidates if item.candidate_id == selected_id),
-            None,
-        )
+    candidate = selected_candidate(dataset, selected_id)
     if candidate is None:
         raise ValueError(f"dataset {dataset.dataset_id} has no selected candidate")
     return candidate
@@ -131,14 +127,17 @@ def _contexts(
         for order, dataset in enumerate(project.datasets, start=1)
     )
     independent, joint, _mcmc = service_seed_branches(project)
-    selected = _selected_ids(project)
+    selected_ids = _selected_ids(project)
+    selected = {d.dataset_id: _selected_candidate(d, selected_ids.get(d.dataset_id)) for d in project.datasets}
+    statistics = export_statistics(project, selected)
     return tuple(
         DatasetExportData(
             project=project,
             dataset=dataset,
             data=load_export_data(project, dataset),
             directory_mapping=mapping,
-            selected=_selected_candidate(dataset, selected.get(dataset.dataset_id)),
+            selected=selected[dataset.dataset_id],
+            statistics=statistics.get(dataset.dataset_id),
             replay_identity=ExportReplayIdentity(
                 1,
                 independent[dataset.dataset_id],
@@ -189,7 +188,7 @@ def _dataset_artifacts(
         files.append(ArtifactProducer("sld_profile.svg", lambda: sld_profile_svg(context)))
     if ExportFormat.ORT in formats:
         files.append(ArtifactProducer("fit_result.ort", lambda: orso_bytes(context)))
-    return DatasetArtifacts(context.dataset.dataset_id, tuple(files))
+    return DatasetArtifacts(context.dataset.dataset_id, tuple(files), **execution_metadata(context))
 
 
 def _root_artifacts(
@@ -306,6 +305,7 @@ def export_result(
     if not project.datasets:
         raise ValueError("project has no datasets")
     _require_current_sources(project)
+    validate_project_bootstrap_ownership(project)
     snapshot = project_to_bytes(_snapshot_project(project))
     project_reference = ExportFileRecord(
         PROJECT_SNAPSHOT_PATH,

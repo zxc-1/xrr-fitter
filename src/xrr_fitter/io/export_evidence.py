@@ -8,6 +8,8 @@ sampling counts never acquire an export-specific confidence interpretation.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from hashlib import sha256
 from math import isfinite
 
 from xrr_fitter.io.codec_inference import (
@@ -16,7 +18,7 @@ from xrr_fitter.io.codec_inference import (
     parameter_members_to_list,
     residual_to_dict,
 )
-from xrr_fitter.io.codec_results import _profile_to_dict
+from xrr_fitter.io.codec_results import _profile_to_dict, execution_to_dict
 from xrr_fitter.model.analysis import (
     BootstrapResult,
     CovarianceEvidence,
@@ -24,6 +26,7 @@ from xrr_fitter.model.analysis import (
     ResidualEvidence,
     UncertaintyReport,
 )
+from xrr_fitter.model.fit_intent import SEARCH_STAGES
 from xrr_fitter.model.fitting import FitCandidate
 from xrr_fitter.model.parameters import ParameterReference
 
@@ -36,6 +39,93 @@ PARAMETER_UNCERTAINTY_FIELDS = (
     "covariance_unavailable_reason",
 )
 RESIDUAL_METADATA_FIELDS = ("noise_model", "residual_name", "residual_unit")
+
+
+@dataclass(frozen=True, slots=True)
+class ExportStatistics:
+    """Batch totals and this point's group and thickness axes, in project order."""
+
+    selected_count: int
+    actual_joint_count: int
+    isolated_retry_count: int
+    passed_count: int
+    statistics_member: bool
+    joint_members: tuple[str, ...]
+    layer_statistics_counts: tuple[tuple[str, int], ...]
+    independent_thickness_count: int
+    shared_thickness: tuple[tuple[str, str], ...]
+
+    def fields(self) -> dict[str, object]:
+        return {
+            "selected_count": self.selected_count,
+            "actual_joint_count": self.actual_joint_count,
+            "isolated_retry_count": self.isolated_retry_count,
+            "passed_count": self.passed_count,
+            "statistics_member": self.statistics_member,
+            "joint_members": list(self.joint_members),
+            "layer_statistics_counts": dict(self.layer_statistics_counts),
+            "independent_thickness_count": self.independent_thickness_count,
+            "shared_thickness": dict(self.shared_thickness),
+        }
+
+
+def statistics_fields(context) -> dict[str, object]:
+    statistics = context.statistics
+    if statistics is None:
+        execution = context.result.execution
+        return {
+            "statistics_member": execution.automatic
+            and not execution.preview
+            and context.dataset.automation.statistics_member
+            and context.selected is context.result.best_candidate,
+            "joint_member": False,
+        }
+    return {
+        **statistics.fields(),
+        "joint_member": context.dataset.dataset_id in statistics.joint_members,
+    }
+
+
+def publication_evidence(context) -> dict[str, object]:
+    state = context.dataset.automation if context.result.execution.automatic else None
+    return {
+        **statistics_fields(context),
+        "import_batch_id": state.import_batch_id if state else None,
+        "automatic_status": state.status.value if state else None,
+        "automatic_reason": state.reason if state else None,
+        "fit_group_id": state.fit_group_id if state else None,
+        "role": state.role.value if state else "manual",
+    }
+
+
+def execution_metadata(context) -> dict[str, object]:
+    execution = context.result.execution
+    if execution is None:
+        return {}
+    best = context.result.best_candidate
+    weights = context.result.region_weights.astype("<f8", copy=False)
+    return {
+        "fit_execution": {
+            **execution_to_dict(execution),
+            "dataset_id": context.dataset.dataset_id,
+            "selected_candidate_id": context.selected.candidate_id,
+            "best_candidate_id": None if best is None else best.candidate_id,
+            "declared_initials": {item.name: item.initial for item in context.result.parameter_definitions},
+            "fit_point_count": sum(context.dataset.fit_mask),
+            "fit_mask_sha256": sha256(bytes(context.dataset.fit_mask)).hexdigest(),
+            "region_weights_sha256": sha256(weights.tobytes()).hexdigest(),
+            "retained_search_stages": [s.stage for s in context.result.stage_summaries if s.stage in SEARCH_STAGES],
+            **publication_evidence(context),
+        }
+    }
+
+
+def execution_cells(context, encode) -> dict[str, str]:
+    return {key: encode(value) for key, value in execution_metadata(context).items()}
+
+
+def execution_columns(contexts) -> tuple[str, ...]:
+    return ("fit_execution",) if any(context.result.execution is not None for context in contexts) else ()
 
 
 def residual_metadata(candidate: FitCandidate) -> dict[str, str]:

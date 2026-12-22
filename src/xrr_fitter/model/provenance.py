@@ -31,11 +31,21 @@ import numpy as np
 
 from xrr_fitter.model.diagnostic_calibration import RESIDUAL_ADVISORY_CODES, DiagnosticCalibration
 from xrr_fitter.model.evaluation import ModelEvaluation
+from xrr_fitter.model.fit_intent import FIT_INTENTS
 from xrr_fitter.model.fitting import FitCandidate, FitEvaluationContext, FitSearchResult
 
 POST_FREEZE_OMITTED_DEFAULTS: dict[tuple[str, str], object] = {
+    **{("FitConfig", key): None for key in FIT_INTENTS},
+    ("ParameterSetting", "initial_source"): None,
+    ("GridReview", "full_reuses"): 0,
+    ("GridReview", "reuse_reason"): None,
     ("ParameterDefinition", "constrained"): False,
     ("FitCheckpoint", "skipped_stages"): (),
+    ("FitCheckpoint", "execution"): None,
+    ("FitExecution", "replay"): None,
+    ("FitExecution", "preview"): None,
+    ("FitExecution", "history_alternatives"): (),
+    ("FitExecution", "decisions"): (),
     ("FitSearchResult", "skipped_stages"): (),
     ("FitResult", "skipped_stages"): (),
     ("FitConfig", "skip_profiles"): False,

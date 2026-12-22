@@ -57,6 +57,7 @@ from xrr_fitter.model.project import (
     ScalePriorState,
     SourceUpdatePreview,
     XrrProject,
+    unaffected_restart,
 )
 from xrr_fitter.model.structure import LayerSpec, StructureSpec
 from xrr_fitter.services.dataset_removal import (
@@ -368,7 +369,7 @@ def _append_imported_dataset(
         state = replace(state, selected_candidate_ids=())
     if state.active_dataset_id is None:
         state = replace(state, active_dataset_id=dataset.dataset_id)
-    return replace(project, datasets=(*datasets, dataset), ui_state=state)
+    return replace(project, datasets=(*datasets, dataset), ui_state=state, refinement_restart=None)
 
 
 def _import_preview_row(
@@ -525,7 +526,7 @@ def add_dataset(
     state = project.ui_state
     if state.active_dataset_id is None:
         state = replace(state, active_dataset_id=dataset.dataset_id)
-    return replace(project, datasets=(*project.datasets, dataset), ui_state=state)
+    return replace(project, datasets=(*project.datasets, dataset), ui_state=state, refinement_restart=None)
 
 
 def _cleared(dataset: DatasetProject, *, clear_evidence: bool) -> DatasetProject:
@@ -590,6 +591,7 @@ def _replace_invalidated(
     selected = tuple(item for item in project.ui_state.selected_candidate_ids if item[0] not in affected)
     return replace(
         project,
+        refinement_restart=unaffected_restart(project, affected),
         datasets=tuple(datasets),
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )
@@ -617,6 +619,7 @@ def remove_dataset(project: XrrProject, dataset_id: str) -> XrrProject:
     return replace(
         project,
         batch_mode=mode,
+        refinement_restart=None,
         datasets=datasets,
         sharing_rules=removal_sharing_rules(project, remaining_ids),
         constraint_rules=constraint_rules,

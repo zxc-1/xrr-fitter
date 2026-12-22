@@ -8,6 +8,7 @@ import pkgutil
 import sys
 import sysconfig
 import tempfile
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -167,5 +168,30 @@ def parratt_reflectivity(qz_a_inv: np.ndarray, stack: SlabStack) -> np.ndarray:
         np.ascontiguousarray(stack.thickness_a, dtype=np.float64),
         np.ascontiguousarray(stack.roughness_a, dtype=np.float64),
         span_tuples(stack),
+    )
+    return values.reshape(qz.shape)
+
+
+@cache
+def _screen_rules() -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+    # resolution imports parratt. Generate the same rules lazily to keep this edge one-way.
+    return tuple(np.polynomial.hermite.hermgauss(order) for order in (17, 33, 65))
+
+
+def screen_grid_reflectivity(qz_a_inv: np.ndarray, stack: SlabStack, relative_sigma: float) -> np.ndarray:
+    """Approximate monochromatic relative-q smearing for prequalified screening scans.
+
+    The caller checks grid and peak sampling. This internal path returns intensities
+    only, with no convergence diagnostics for fitting or final evaluation.
+    """
+    qz = np.require(qz_a_inv, dtype=np.float64, requirements=["C", "A"])
+    values = _kernel.screen_grid_reflectivity(
+        qz.ravel(),
+        stack.sld_a2,
+        stack.thickness_a,
+        stack.roughness_a,
+        span_tuples(stack),
+        float(relative_sigma),
+        _screen_rules(),
     )
     return values.reshape(qz.shape)

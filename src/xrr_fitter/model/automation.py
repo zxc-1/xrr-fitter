@@ -141,6 +141,11 @@ class ImportFailure:
     recovery_action: str
 
 
+def layer_parameter_path(layer_index: int, sublayer_index: int | None) -> str:
+    prefix = f"component.{layer_index}"
+    return prefix if sublayer_index is None else f"{prefix}.layer.{sublayer_index}"
+
+
 @dataclass(frozen=True, slots=True)
 class AutomaticLayerResult:
     dataset_id: str
@@ -155,6 +160,14 @@ class AutomaticLayerResult:
     density_scale: float
     fitted_density_g_cm3: float | None
     density_note: str | None
+    sublayer_index: int | None = None
+    repeats: int | None = None
+    drift_target: str | None = None
+    top_roughness_a: float | None = None
+
+    @property
+    def layer_path(self) -> str:
+        return layer_parameter_path(self.layer_index, self.sublayer_index)
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +191,13 @@ class LayerUniformitySummary:
     population_std_a: float
     cv_percent: float
     relative_range_percent: float
+    sublayer_index: int | None = None
+    repeats: int | None = None
+    drift_target: str | None = None
+
+    @property
+    def layer_path(self) -> str:
+        return layer_parameter_path(self.layer_index, self.sublayer_index)
 
 
 @dataclass(frozen=True, slots=True)

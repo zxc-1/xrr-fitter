@@ -32,10 +32,12 @@ class FitController(QObject):
         *,
         poll_interval_ms: int = 250,
         idle_poll_interval_ms: int = 1000,
-        backoff_after_empty_polls: int = 8,
+        # Allow six seconds for process startup and the first completed refinement.
+        backoff_after_empty_polls: int = 24,
     ) -> None:
         super().__init__(parent)
         self._job: object | None = None
+        self._history_options: dict[str, bool] = {}
         self._base_interval_ms = poll_interval_ms
         self._idle_interval_ms = idle_poll_interval_ms
         self._backoff_after = backoff_after_empty_polls
@@ -53,13 +55,34 @@ class FitController(QObject):
     def is_running(self) -> bool:
         return self._job is not None
 
+    def set_history_options(self, *, history_read: bool, history_write: bool) -> None:
+        """Keep document-local overrides separate from persisted fit intent and preflight."""
+        self._history_options = (
+            {} if history_read and history_write else {"history_read": history_read, "history_write": history_write}
+        )
+
+    def _history_kwargs(self) -> dict[str, bool]:
+        # Without a configured library the worker already disables both operations.
+        return self._history_options if api.fit_history_configured() else {}
+
     def start_fit(
         self,
         project: api.XrrProject,
         checkpoint_path=None,
+        *,
+        strategy: str | None = None,
+        batch_fit_mode: str | None = None,
+        multistart_once: bool = False,
     ) -> bool:
+        intent = {
+            key: value
+            for key, value in {"strategy": strategy, "batch_fit_mode": batch_fit_mode}.items()
+            if value is not None
+        }
+        if multistart_once:
+            intent["multistart_once"] = True
         return self._begin(
-            lambda: api.start_fit_job(project, checkpoint_path),
+            lambda: api.start_fit_job(project, checkpoint_path, **intent, **self._history_kwargs()),
         )
 
     def start_automatic_fit(
@@ -67,12 +90,22 @@ class FitController(QObject):
         project: api.XrrProject,
         import_batch_id: str | None = None,
         checkpoint_path=None,
+        *,
+        strategy: str | None = None,
+        batch_fit_mode: str | None = None,
     ) -> bool:
+        intent = {
+            key: value
+            for key, value in {"strategy": strategy, "batch_fit_mode": batch_fit_mode}.items()
+            if value is not None
+        }
         return self._begin(
             lambda: api.start_automatic_fit_job(
                 project,
                 import_batch_id,
                 checkpoint_path,
+                **intent,
+                **self._history_kwargs(),
             ),
         )
 
@@ -184,6 +217,14 @@ class FitController(QObject):
             self.failed.emit(event.error)
         elif event.kind == "stopped":
             self._finish()
+
+    def accept_fit_result(self, result: api.ProjectFitResult) -> api.ProjectFitResult:
+        return self._job.accept_fit_result(result)
+
+    @property
+    def fit_history_undo(self) -> Callable[[], tuple[str, ...]] | None:
+        """Only an API worker can provide a receipt for newly published history."""
+        return self._job.fit_history_undo if isinstance(self._job, api.OperationJob) else None
 
     def _finish(self) -> None:
         job = self._job

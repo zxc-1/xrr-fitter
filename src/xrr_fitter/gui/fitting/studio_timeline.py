@@ -27,6 +27,8 @@ from xrr_fitter.gui.noise import NOISE_MODE_SHORT_LABELS, objective_text
 from xrr_fitter.gui.studio_icons import studio_icon, studio_pixmap
 
 STUDIO_STAGE_TITLES: dict[str, tuple[str, str]] = {
+    "local": ("局部精修", "本次起点的全分辨率精修"),
+    "multistart": ("多起点复核", "比较独立起点的收敛结果"),
     "A": ("初筛候选", "阶段 A    /    正在扫描初始结构参数网格"),
     "B": ("全局搜索", "阶段 B    /    差分进化搜索全局最优候选盆地"),
     "C": ("密度精修", "阶段 C    /    正在局部优化各膜层有效密度"),
@@ -49,6 +51,20 @@ TIMELINE_STAGE_ORDER: tuple[str, ...] = (
     "profile",
     "finalizing",
 )
+
+DIRECT_STAGES = ("local", "multistart")
+ALL_STAGES = DIRECT_STAGES + TIMELINE_STAGE_ORDER
+
+
+def visible_stages(live, observed):
+    """A direct solve is not a shortcut through five completed global stages."""
+    seen = {*observed, live}
+    if not seen.intersection(DIRECT_STAGES):
+        return TIMELINE_STAGE_ORDER
+    if seen.intersection("ABCDE"):
+        seen.update(TIMELINE_STAGE_ORDER)
+    seen.add("finalizing")
+    return tuple(key for key in ALL_STAGES if key in seen)
 
 
 def _mono_font(px: int, weight: QFont.Weight = QFont.Weight.Medium) -> QFont:
@@ -206,7 +222,7 @@ class StudioProgressHero(QWidget):
         if completed:
             self._set_pill("已完成", "done")
             self.stage_title.setText("拟合已完成并发布结果")
-            self.stage_sub.setText("全部阶段收敛完成，可在「拟合结果」查看候选解与置信度判定")
+            self.stage_sub.setText("候选解与置信度判定已发布")
             return
         if cancelling:
             self._set_pill("正在停止", "warn")
@@ -227,7 +243,7 @@ class StudioProgressHero(QWidget):
         self.elapsed_val.setText("00:00")
         self.eta_val.setText("--:--")
         self.stage_title.setText("准备开始拟合")
-        self.stage_sub.setText("点击顶栏「开始拟合」启动九阶段全局与局部优化")
+        self.stage_sub.setText("等待拟合任务")
 
 
 class _TimelineNodeRow(QWidget):
@@ -358,10 +374,12 @@ class StudioStageTimeline(QWidget):
         root.addLayout(head)
 
         self._rows: dict[str, _TimelineNodeRow] = {}
-        last_idx = len(TIMELINE_STAGE_ORDER) - 1
-        for idx, key in enumerate(TIMELINE_STAGE_ORDER):
+        for key in ALL_STAGES:
             stage_title = STUDIO_STAGE_TITLES[key][0]
-            node = _TimelineNodeRow(stage_title, is_first=idx == 0, is_last=idx == last_idx, parent=self)
+            node = _TimelineNodeRow(
+                stage_title, is_first=key in ("local", "A"), is_last=key == "finalizing", parent=self
+            )
+            node.setVisible(key not in DIRECT_STAGES)
             root.addWidget(node)
             self._rows[key] = node
 
@@ -431,9 +449,16 @@ class StudioStageTimeline(QWidget):
         for key, node in self._rows.items():
             node.set_state(state, done_durations.get(key, fallback))
 
+    def _show_path(self, live_stage, done_durations):
+        order = visible_stages(live_stage, done_durations)
+        for key, node in self._rows.items():
+            node.setVisible(key in order)
+        return order
+
     def sync_stages(self, live_stage: str | None, done_durations: dict[str, str], *, paused: bool = False) -> None:
-        """Update the `k / 9` pill and all 9 timeline node states."""
-        count = len(TIMELINE_STAGE_ORDER)
+        """Update the count and rows for the observed search path."""
+        order = self._show_path(live_stage, done_durations)
+        count = len(order)
         if live_stage == "__completed__":
             self.step_pill.setText(f"{count} / {count}")
             self._reset_all_nodes("done", done_durations, "完成")
@@ -442,12 +467,12 @@ class StudioStageTimeline(QWidget):
             self.step_pill.setText(f"0 / {count}")
             self._reset_all_nodes("pending", {}, "等待")
             return
-        if live_stage not in TIMELINE_STAGE_ORDER:
+        if live_stage not in order:
             return
-        live_idx = TIMELINE_STAGE_ORDER.index(live_stage)
+        live_idx = order.index(live_stage)
         self.step_pill.setText(f"{live_idx + 1} / {count}")
         active_word = "已暂停" if paused else "进行中"
-        for idx, key in enumerate(TIMELINE_STAGE_ORDER):
+        for idx, key in enumerate(order):
             state = "done" if idx < live_idx else ("current" if idx == live_idx else "pending")
             metric = done_durations.get(key, "完成") if idx < live_idx else (active_word if idx == live_idx else "等待")
             self._rows[key].set_state(state, metric)

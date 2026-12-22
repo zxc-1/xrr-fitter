@@ -32,6 +32,7 @@ from xrr_fitter.services.datasets import (
     _prepared_current,
     _replace_invalidated,
 )
+from xrr_fitter.services.materials import followed_structure_settings
 
 ROLE_FIELDS = (
     "display_name",
@@ -286,40 +287,6 @@ def _default_definitions_for_existing_structure(
     return _default_definitions(project, dataset, data, dataset.structure)
 
 
-def _followed_setting(
-    setting: ParameterSetting,
-    before: ParameterDefinition | None,
-    after: ParameterDefinition | None,
-) -> ParameterSetting | None:
-    """Carry a retained setting onto the value the structure edit just wrote.
-
-    The structure edit is the newer statement of where this value starts, so a
-    setting that kept the old start would silently undo it.  「固定」 keeps its
-    gear at the new value (its interval is not searched); an interval that no
-    longer contains the new value is the reader's old choice for a different
-    value and is dropped instead of being stretched behind their back.
-    """
-    if before is None or after is None or before.initial == after.initial:
-        return setting
-    initial = after.initial
-    if setting.freedom is ParameterFreedom.FIXED:
-        return replace(setting, initial=initial, lower=min(setting.lower, initial), upper=max(setting.upper, initial))
-    if setting.lower <= initial <= setting.upper:
-        return replace(setting, initial=initial)
-    return None
-
-
-def _followed_settings(
-    settings: Sequence[ParameterSetting],
-    old_definitions: Sequence[ParameterDefinition],
-    new_definitions: Sequence[ParameterDefinition],
-) -> tuple[ParameterSetting, ...]:
-    before = {definition.name: definition for definition in old_definitions}
-    after = {definition.name: definition for definition in new_definitions}
-    followed = (_followed_setting(setting, before.get(setting.name), after.get(setting.name)) for setting in settings)
-    return tuple(setting for setting in followed if setting is not None)
-
-
 def _reconciled_parameter_settings(
     project: XrrProject,
     dataset_id: str,
@@ -340,7 +307,10 @@ def _reconciled_parameter_settings(
         reshaped=_reshaped_components(dataset.structure, structure),
     )
     retained = _retained_named(dataset.parameter_settings, compatible)
-    followed = _followed_settings(retained, old_definitions, new_definitions)
+    targets = {rule.target.parameter_name for rule in project.constraint_rules if rule.target.dataset_id == dataset_id}
+    followed = followed_structure_settings(
+        dataset, structure, retained, old_definitions, new_definitions, compatible - targets
+    )
     # A 「仅范围」 interval that was dropped takes its derived prior with it; one that
     # survived keeps exactly the prior it already had (same interval, same prior).
     priors = _with_range_only_priors(
@@ -420,6 +390,18 @@ def _with_range_only_priors(
     return kept + attached
 
 
+def _submitted_setting(setting: ParameterSetting, previous: ParameterSetting | None) -> ParameterSetting:
+    """Preserve legacy declarations and distinguish a retyped start from a gear change."""
+    if previous is None or previous == setting or setting.initial_source in ("user", "result"):
+        return setting
+    if setting.initial_source == "default":
+        if previous.initial_source != "default" or previous.initial == setting.initial:
+            return setting
+    elif setting.initial == previous.initial and replace(previous, initial_source=None) != setting:
+        return replace(setting, initial_source=previous.initial_source)
+    return replace(setting, initial_source="user")
+
+
 def set_parameter_settings(
     project: XrrProject,
     dataset_id: str,
@@ -438,8 +420,12 @@ def set_parameter_settings(
     effective_declarations = tuple(
         replace(definition, prior=None) for definition in describe_parameters(project, dataset_id)
     )
-    validate_parameter_settings(effective_declarations, settings)
-    validated = validate_parameter_settings(definitions, settings)
+    previous = {item.name: item for item in dataset.parameter_settings}
+    submitted = tuple(_submitted_setting(item, previous.get(item.name)) for item in settings)
+    # An unchanged setting under an expression is not an edit of its target.
+    changed = tuple(item for item in submitted if item != previous.get(item.name))
+    validate_parameter_settings(effective_declarations, changed)
+    validated = validate_parameter_settings(definitions, submitted)
     effective = fitting.effective_parameter_definitions(definitions, validated)
     _, priors = _reconciled_parameter_sidecars(
         effective,
@@ -598,6 +584,7 @@ def set_sharing_rules(
         project,
         datasets=datasets,
         sharing_rules=validated,
+        refinement_restart=None,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )
 
@@ -729,5 +716,6 @@ def set_constraint_rules(
         project,
         datasets=datasets,
         constraint_rules=validated,
+        refinement_restart=None,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )

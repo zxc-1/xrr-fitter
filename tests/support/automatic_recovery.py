@@ -141,7 +141,13 @@ class AutomaticWorkLedger:
         )
 
     def _result_seen(self, result: object) -> bool:
-        return any(result is previous for previous in self._seen_results)
+        # Publication may replace a result to add warnings or execution metadata.
+        # Only the very same immutable summaries prove this was not a new solve.
+        summaries = result.stage_summaries
+        return any(
+            result is previous or (summaries and summaries is previous.stage_summaries)
+            for previous in self._seen_results
+        )
 
     def _remember_result(self, result: object) -> None:
         self._seen_results.append(result)

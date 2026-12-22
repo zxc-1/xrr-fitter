@@ -9,6 +9,8 @@ the GUI event loop.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QWidget
@@ -23,6 +25,7 @@ from xrr_fitter.gui.app_guards import install_app_guards, remove_app_guards
 from xrr_fitter.gui.chrome import install_chrome, refresh_run_summary, refresh_sampling_summary, set_command_bar_guided
 from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.export.dialog import ExportWorkflow, export_unavailable_reason, show_export_unavailable_reason
+from xrr_fitter.gui.fit_intent import visible_batch_mode
 from xrr_fitter.gui.operation_state import (
     has_exportable_results,
     operation_controllers,
@@ -56,6 +59,13 @@ DROPPED_RESULTS_TEMPLATE = "{count} 个数据集的拟合结果已随这次修�
 DROPPED_RESULTS_MESSAGE_MS = 10000
 
 
+def _new_gui_project() -> api.XrrProject:
+    """Create the GUI's current intent defaults without changing API defaults."""
+    project = api.new_project()
+    config = replace(project.fit_config, strategy_defaults="v1", batch_fit_mode="independent")
+    return api.set_fit_config(project, config)
+
+
 class MainWindow(QMainWindow):
     """Own a document and the stable three-column desktop workspace."""
 
@@ -67,7 +77,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setObjectName("mainWindow")
-        self.document = ProjectDocument() if document is None else document
+        self.document = ProjectDocument(_new_gui_project()) if document is None else document
         self._operation_controller: object | None = None
         self._close_pending = False
         self._resume_user_close = False
@@ -465,7 +475,7 @@ class MainWindow(QMainWindow):
         if self.document.is_dirty and not discard_unsaved:
             raise RuntimeError("unsaved project changes require explicit discard")
         with self.autosave.discard_after_replacement():
-            self.document.new()
+            self.document.new(_new_gui_project())
 
     def open_project(
         self,
@@ -567,13 +577,17 @@ class MainWindow(QMainWindow):
         """The project qualifies for the automatic route, whatever the advanced switch says."""
         project = self.document.project
         return (
-            project.batch_mode == "independent"
+            project.fit_config.batch_fit_mode in {None, "independent", "auto-joint"}
+            and project.batch_mode == "independent"
             and bool(project.datasets)
             and all(dataset.automation.role is not api.AutomaticRole.MANUAL for dataset in project.datasets)
         )
 
     def _uses_automatic_fit(self) -> bool:
-        return self._could_fit_automatically() and not self.document.project.ui_state.expert_mode
+        project = self.document.project
+        if project.fit_config.batch_fit_mode == "auto-joint":
+            return True
+        return self._could_fit_automatically() and not project.ui_state.expert_mode
 
     def fit_route(self) -> tuple[str, str]:
         """Name the route 一键拟合 takes right now, with one line on what it does.
@@ -588,6 +602,12 @@ class MainWindow(QMainWindow):
         if self._uses_automatic_fit():
             return "automatic"
         return "joint" if self.document.project.batch_mode == "joint" else "manual"
+
+    def fit_batch_choice(self) -> str:
+        project = self.document.project
+        return visible_batch_mode(
+            project.fit_config, automatic=self._uses_automatic_fit(), batch_mode=project.batch_mode
+        )
 
     def fit_route_hint(self) -> str:
         """Say how to reach the automatic route when only the advanced switch blocks it."""

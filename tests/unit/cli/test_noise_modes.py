@@ -88,7 +88,7 @@ def test_mode_reaches_the_selected_fit_route_and_saved_project(monkeypatch, tmp_
         return api.ProjectFitResult("automatic", (), (), value)
 
     monkeypatch.setattr(commands, "_load", lambda path: original)
-    monkeypatch.setattr(commands, "_require_fresh_sources", lambda value: None)
+    monkeypatch.setattr(api, "inspect_sources", lambda project: api.ProjectValidation(datasets=()))
     monkeypatch.setattr(api, "set_fit_config", record_config)
     monkeypatch.setattr(api, "preflight_fit", preflight)
     monkeypatch.setattr(api, "fit_project", manual_fit)
@@ -167,7 +167,7 @@ def test_fit_reports_effective_mode_and_requirements_on_stderr_before_fitting(
         return api.ProjectFitResult("automatic" if automatic else "independent", (), (), value)
 
     monkeypatch.setattr(commands, "_load", lambda path: original)
-    monkeypatch.setattr(commands, "_require_fresh_sources", lambda value: None)
+    monkeypatch.setattr(api, "inspect_sources", lambda project: api.ProjectValidation(datasets=()))
     monkeypatch.setattr(api, "preflight_fit", lambda value: api.FitReadiness(True, "ready"))
     monkeypatch.setattr(api, "fit_project", fit)
     monkeypatch.setattr(api, "fit_automatically", fit)

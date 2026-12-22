@@ -21,7 +21,12 @@ from xrr_fitter.model.evaluation import ModelEvaluation
 from xrr_fitter.model.fitting import _pickle_values, _positive_integer, _readonly, _sha256
 
 RESIDUAL_ADVISORY_CODES = frozenset(
-    {"suspected_unmodeled_footprint", "suspected_diffuse_background", "surface_thin_layer_residual"}
+    {
+        "suspected_unmodeled_footprint",
+        "suspected_diffuse_background",
+        "surface_thin_layer_residual",
+        "gaussian_residual_excess",
+    }
 )
 STATISTIC_KINDS = frozenset({"footprint", "background", "surface", "acf"})
 

@@ -83,6 +83,21 @@ def test_checkpoint_rollback_does_not_claim_a_resumable_checkpoint(qtbot, tmp_pa
         assert "可从中恢复" not in panel.status_text()
 
 
+def test_preview_terminal_is_never_presented_as_formal(tmp_path):
+    from tests.unit.services.test_history_execution import _project as history_project
+
+    from xrr_fitter.gui.fitting.outcome import fit_result_feedback
+
+    source = history_project(tmp_path / "preview")
+    preview = api.set_fit_config(source, replace(source.fit_config, skip_profiles=True))
+    run = api.fit_project(preview, strategy="local", history_read=False, history_write=False)
+    feedback = fit_result_feedback(run)
+    assert "预览" in feedback.text and "跳过" in feedback.text
+    assert feedback.completed and feedback.kind == "warn"
+    edited = replace(run.updated_project, fit_config=replace(run.updated_project.fit_config, skip_profiles=False))
+    assert fit_result_feedback(replace(run, updated_project=edited)) == feedback
+
+
 def test_real_checkpoint_snapshot_keeps_positive_resume_feedback(qtbot, tmp_path, monkeypatch):
     project = _project(tmp_path)
     with _running(qtbot, monkeypatch, project) as (panel, job):

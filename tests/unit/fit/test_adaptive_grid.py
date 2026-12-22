@@ -189,8 +189,19 @@ def test_real_stage_a_records_complete_objective_review_before_choosing_launches
     assert summary.search_evidence, "Stage A must retain its full-grid review decisions"
     evidence = summary.search_evidence[0]
     assert evidence.seed == problem.config.master_seed
+    assert evidence.grid_points[0] == (128,)
+    assert evidence.full_review_reuses == 0
     assert evidence.full_review_evaluations >= 8
     assert all(len(review.candidate_ids) >= 8 for review in evidence.reviews)
+
+
+def _assert_coarse_work(evidence) -> None:
+    # This fixture genuinely starts at 128 of 160 rows. Equal candidate counts
+    # on a later grid would not make those original scores full-grid evidence.
+    assert all(item.grid_points[0] == (128,) and item.full_review_reuses == 0 for item in evidence)
+    assert all(item.full_review_evaluations >= 8 for item in evidence)
+    assert all(item.optimizer_nfev <= item.optimizer_nfev_limit for item in evidence)
+    assert all(item.budget_allocations for item in evidence)
 
 
 def test_real_single_stage_b_and_e_keep_full_review_and_optimizer_budget_evidence() -> None:
@@ -204,16 +215,27 @@ def test_real_single_stage_b_and_e_keep_full_review_and_optimizer_budget_evidenc
         summary = next(item for item in result.stage_summaries if item.stage == stage)
         evidence = [item for item in summary.search_evidence if item.reviews]
         assert evidence, f"stage {stage} must publish actual full-grid review"
-        assert all(item.full_review_evaluations >= 8 for item in evidence)
-        assert all(item.optimizer_nfev <= item.optimizer_nfev_limit for item in evidence)
-        assert all(item.budget_allocations for item in evidence)
+        _assert_coarse_work(evidence)
 
 
-def test_real_joint_stage_e_counts_global_work_and_persists_grid_reviews() -> None:
+def _assert_joint_reviews(summary) -> None:
+    # Both members fit on a single grid. Every final population row must
+    # still appear in evidence even when its full objective is already known.
+    records = [item for item in summary.search_evidence if item.reviews]
+    assert len(records) == 4
+    for item in records:
+        assert item.grid_points == ((40, 48),)
+        assert item.full_review_evaluations == 0
+        assert item.optimizer_nfev == len(item.reviews[0].candidate_ids) == item.full_review_reuses == 64
+
+
+def test_real_joint_stage_e_counts_global_work_and_persists_grid_reviews(monkeypatch) -> None:
+    from tests.unit.fit.test_full_grid_reuse import _track_calls
     from tests.unit.fit.test_joint_pipeline import _staged_joint_problem
 
     from xrr_fitter.fit.joint_pipeline import JointFitRequest, run_joint_fit
 
+    review_calls = _track_calls(monkeypatch, joint=True)
     problem = _staged_joint_problem()
     results = run_joint_fit(JointFitRequest(problem))
     summary = next(item for item in results[0].stage_summaries if item.stage == "E")
@@ -222,4 +244,5 @@ def test_real_joint_stage_e_counts_global_work_and_persists_grid_reviews() -> No
             assert candidate.nfev >= 64 + 1, "joint Stage E cannot discard its DE nfev"
             assert candidate.search_evidence
     assert summary.search_evidence == results[1].stage_summaries[-1].search_evidence
-    assert sum(item.full_review_evaluations for item in summary.search_evidence) >= 8 * 4
+    assert review_calls == []
+    _assert_joint_reviews(summary)

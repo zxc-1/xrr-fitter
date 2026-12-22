@@ -26,11 +26,13 @@ from xrr_fitter.model.project import (
     ProjectValidation,
     SourceStatus,
     XrrProject,
+    unaffected_restart,
     with_active_dataset,
     with_workspace_state,
 )
 from xrr_fitter.services.datasets import _cleared, _dependent_fit_ids
 from xrr_fitter.services.fitting import validate_project_bootstrap_ownership
+from xrr_fitter.services.refinement_restart import rebind_original_restart
 
 SOURCE_RESTORE_ATTEMPTS = 2
 
@@ -51,6 +53,7 @@ def set_fit_config(project: XrrProject, config: FitConfig) -> XrrProject:
     return replace(
         project,
         fit_config=config,
+        refinement_restart=None,
         datasets=tuple(_cleared(dataset, clear_evidence=clear_evidence) for dataset in project.datasets),
         ui_state=replace(project.ui_state, selected_candidate_ids=()),
     )
@@ -58,7 +61,7 @@ def set_fit_config(project: XrrProject, config: FitConfig) -> XrrProject:
 
 def load_project(path: str | Path) -> XrrProject:
     """Load, source-validate, and invalidate one persisted workspace."""
-    project = _prepare_source_snapshots(_load_project(path))
+    project = _prepare_source_snapshots(rebind_original_restart(_load_project(path)))
     validate_project_bootstrap_ownership(project)
     return project
 
@@ -116,6 +119,7 @@ def _invalidated_sources(
     selected = tuple(item for item in project.ui_state.selected_candidate_ids if item[0] not in affected)
     return replace(
         project,
+        refinement_restart=unaffected_restart(project, affected),
         datasets=datasets,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )
@@ -300,6 +304,7 @@ def clear_fit_results(
     selected = tuple(item for item in project.ui_state.selected_candidate_ids if item[0] not in affected)
     return replace(
         project,
+        refinement_restart=unaffected_restart(project, affected),
         datasets=datasets,
         ui_state=replace(project.ui_state, selected_candidate_ids=selected),
     )
@@ -324,6 +329,7 @@ def set_batch_mode(
     updated = replace(
         project,
         batch_mode=mode,
+        refinement_restart=None,
         datasets=datasets,
         ui_state=replace(project.ui_state, selected_candidate_ids=()),
     )

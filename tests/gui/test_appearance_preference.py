@@ -15,13 +15,21 @@ def _window(qtbot):
     window = MainWindow()
     qtbot.addWidget(window)
     window.set_guidance_visible(False)
+    window.start_page.dismiss()
     return window
 
 
-def test_a_dark_choice_comes_back_on_the_next_launch(qtbot, qapp) -> None:
-    from xrr_fitter.gui import theme
+def test_a_dark_choice_comes_back_on_the_next_launch(qtbot, qapp, monkeypatch) -> None:
+    from xrr_fitter.gui import chrome, theme
+
+    settings = QSettings()
+    settings.clear()
+    settings.sync()
+    monkeypatch.setattr(chrome, "_system_prefers_dark", lambda: False)
+    theme.set_dark_appearance(qapp, False)
 
     first = _window(qtbot)
+    assert not first.appearance_toggle.isChecked()
     first.appearance_toggle.click()
     assert first.appearance_toggle.isChecked()
 

@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import multiprocessing
 import traceback as traceback_module
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from queue import Empty
 from time import monotonic
 
+from xrr_fitter.io.fit_history import HistoryStore, PublicationKey
 from xrr_fitter.model.analysis import McmcConfig
 from xrr_fitter.model.operations import OperationError, OperationEvent
 from xrr_fitter.model.project import XrrProject
+from xrr_fitter.services.batch_routing import resolve_fit
 from xrr_fitter.services.fitting import (
     automatic_worker_handler,
     build_cancellation_probe,
@@ -26,6 +30,7 @@ from xrr_fitter.services.fitting import (
     pause_aware_probe,
 )
 from xrr_fitter.services.projects import save_project
+from xrr_fitter.services.recipe_execution import PendingFit
 
 TERMINAL_KINDS = frozenset({"fit_result", "mcmc_result", "cancelled", "error"})
 PAYLOAD_KINDS = frozenset({"progress", "checkpoint", *TERMINAL_KINDS, "stopped"})
@@ -36,6 +41,8 @@ FORCE_KILL_AFTER_SECONDS = 0.5
 class _FitJobRequest:
     project: XrrProject
     checkpoint_path: str | None
+    store: HistoryStore
+    multistart_once: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +50,7 @@ class _AutomaticFitJobRequest:
     project: XrrProject
     import_batch_id: str | None
     checkpoint_path: str | None
+    store: HistoryStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,16 +94,20 @@ def _run_fit_worker(request: _FitJobRequest, queue, cancellation, pause=None, sk
                 save_project(value, request.checkpoint_path)
             _put(queue, "checkpoint", value)
 
+        pending = []
         result = fit_worker_handler(
             request.project,
             progress,
             checkpoint,
             _probe(cancellation, pause, skip),
+            store=request.store,
+            pending=pending,
+            multistart_once=request.multistart_once,
         )
         if result.cancelled:
             _put(queue, "cancelled", "requested")
         else:
-            _put(queue, "fit_result", result)
+            _put(queue, "fit_result", PendingFit(result, tuple(pending)))
     except BaseException as error:
         _put(queue, "error", _operation_error(error))
     finally:
@@ -119,17 +131,20 @@ def _run_automatic_fit_worker(
                 save_project(value, request.checkpoint_path)
             _put(queue, "checkpoint", value)
 
+        pending = []
         result = automatic_worker_handler(
             request.project,
             request.import_batch_id,
             progress,
             checkpoint,
             _probe(cancellation, pause, skip),
+            store=request.store,
+            pending=pending,
         )
         if result.cancelled:
             _put(queue, "cancelled", "requested")
         else:
-            _put(queue, "fit_result", result)
+            _put(queue, "fit_result", PendingFit(result, tuple(pending)))
     except BaseException as error:
         _put(queue, "error", _operation_error(error))
     finally:
@@ -170,10 +185,26 @@ def _event(sequence: int, kind: str, payload) -> OperationEvent:
     return OperationEvent(sequence, kind, **{kind if kind != "cancelled" else "cancellation": payload})
 
 
+def _exclude_published_history(root: Path, publications: tuple[tuple[str, PublicationKey], ...]) -> tuple[str, ...]:
+    # Searching for initial values can be off even when archiving is on.
+    # Use the original library with management access, independent of later settings.
+    store = HistoryStore(root)
+    warnings = []
+    for record_id, publication in publications:
+        try:
+            # A user may have already excluded or removed the record in the
+            # history dialog. Both leave nothing eligible for undo to withdraw.
+            store.exclude_publication(record_id, publication)
+        except (OSError, TypeError, ValueError) as error:
+            detail = str(error).replace(str(root), "<history>")
+            warnings.append(f"{record_id}：{detail}")
+    return tuple(warnings)
+
+
 class OperationJob:
     """One concrete process job with a validated event stream."""
 
-    def __init__(self, process, queue, cancellation, pause=None, skip=None) -> None:
+    def __init__(self, process, queue, cancellation, pause=None, skip=None, *, store=None) -> None:
         self._process = process
         self._queue = queue
         self._cancellation = cancellation
@@ -186,6 +217,11 @@ class OperationJob:
         self._stopped = False
         self._force_started: float | None = None
         self._closed = False
+        self._store = store
+        self._pending_fit = None
+        self._confirmed_fit = None
+        self._fit_history_undo: Callable[[], tuple[str, ...]] | None = None
+        self._cancel_requested = False
 
     @property
     def pid(self) -> int:
@@ -242,6 +278,9 @@ class OperationJob:
             return
         try:
             if kind in TERMINAL_KINDS:
+                if kind == "fit_result" and isinstance(payload, PendingFit):
+                    self._pending_fit = payload
+                    payload = payload.result
                 _event(self._sequence, kind, payload)
                 self._pending_terminal = (kind, payload)
             else:
@@ -272,6 +311,8 @@ class OperationJob:
         self._process.join(timeout=0)
         self._drain(events)
         terminal = self._terminal_after_exit()
+        if terminal[0] != "fit_result":
+            self._pending_fit = None
         self._append(events, terminal[0], terminal[1])
         if not self._stopped:
             self._append(events, "stopped")
@@ -298,7 +339,40 @@ class OperationJob:
                 "error",
                 _protocol_error(f"worker exited with unexpected exit status {self._process.exitcode}"),
             )
+        if self._cancel_requested and self._pending_terminal[0] == "fit_result":
+            return "cancelled", "requested"
         return self._pending_terminal
+
+    def accept_fit_result(self, result):
+        """Publish history once, only after the caller has adopted this job's result.
+
+        A terminal event still has to pass document projection. Until acceptance
+        neither the library nor an undo step should claim the pending records.
+        Repeated acceptance returns the same result and keeps the first receipt.
+        """
+        pending = self._pending_fit
+        if self._closed or not self._stopped or pending is None or pending.result is not result:
+            raise ValueError("expected this job's accepted terminal fit result")
+        if self._confirmed_fit is None:
+            # Another writer can win publication of the same record. Only the
+            # store's successful insert gives this job ownership for undo.
+            publications: list[tuple[str, PublicationKey]] = []
+            self._confirmed_fit = pending.publish(self._store, publications=publications)
+            if publications:
+                self._fit_history_undo = partial(
+                    _exclude_published_history, self._store.root.absolute(), tuple(publications)
+                )
+        return self._confirmed_fit
+
+    @property
+    def fit_history_undo(self) -> Callable[[], tuple[str, ...]] | None:
+        """Return the accepted fit's withdrawal action, or None if it created no records.
+
+        The action survives close() without retaining the job or its result arrays.
+        Calling it returns one warning per failed exclusion so a bad record does
+        not prevent the remaining members of an independent batch being withdrawn.
+        """
+        return self._fit_history_undo
 
     def poll(self) -> tuple[OperationEvent, ...]:
         """Return all currently available events without blocking."""
@@ -334,11 +408,13 @@ class OperationJob:
         # 暂停中按停止：先放开停车点，否则 worker 永远走不到听见取消的那一步。
         self.resume()
         if self.is_running:
+            self._cancel_requested = True
             self._cancellation.set()
 
     def force_stop(self) -> None:
         if not self.is_running or self._force_started is not None:
             return
+        self._cancel_requested = True
         self._cancellation.set()
         self._force_started = monotonic()
         if self._process.is_alive():
@@ -352,6 +428,8 @@ class OperationJob:
         self._queue.close()
         self._queue.join_thread()
         self._process.close()
+        self._pending_fit = None
+        self._confirmed_fit = None
         self._closed = True
 
 
@@ -376,24 +454,52 @@ def _start(target, request) -> OperationJob:
         except ValueError:
             pass
         raise
-    return OperationJob(process, queue, cancellation, pause, skip)
+    store = None if isinstance(request, _McmcJobRequest) else request.store
+    return OperationJob(process, queue, cancellation, pause, skip, store=store)
 
 
 def start_fit_job(
     project: XrrProject,
     checkpoint_path: str | Path | None = None,
+    *,
+    strategy: str | None = None,
+    batch_fit_mode: str | None = None,
+    history_read: bool = True,
+    history_write: bool = True,
+    multistart_once: bool = False,
 ) -> OperationJob:
+    project, automatic = resolve_fit(project, strategy=strategy, batch_fit_mode=batch_fit_mode)
+    if not isinstance(multistart_once, bool):
+        raise TypeError("multistart_once must be a bool")
+    if multistart_once and (
+        automatic
+        or project.fit_config.effective_strategy(False) != "local"
+        or any(dataset.checkpoint is not None for dataset in project.datasets)
+    ):
+        raise ValueError("multistart_once requires a fresh manual local fit")
+    if automatic:
+        return start_automatic_fit_job(
+            project, checkpoint_path=checkpoint_path, history_read=history_read, history_write=history_write
+        )
     path = None if checkpoint_path is None else str(checkpoint_path)
-    return _start(_run_fit_worker, _FitJobRequest(project, path))
+    store = HistoryStore.from_environment(read_enabled=history_read, write_enabled=history_write)
+    return _start(_run_fit_worker, _FitJobRequest(project, path, store, multistart_once))
 
 
 def start_automatic_fit_job(
     project: XrrProject,
     import_batch_id: str | None = None,
     checkpoint_path: str | Path | None = None,
+    *,
+    strategy: str | None = None,
+    batch_fit_mode: str | None = None,
+    history_read: bool = True,
+    history_write: bool = True,
 ) -> OperationJob:
+    project, _ = resolve_fit(project, automatic=True, strategy=strategy, batch_fit_mode=batch_fit_mode)
     path = None if checkpoint_path is None else str(checkpoint_path)
-    request = _AutomaticFitJobRequest(project, import_batch_id, path)
+    store = HistoryStore.from_environment(read_enabled=history_read, write_enabled=history_write)
+    request = _AutomaticFitJobRequest(project, import_batch_id, path, store)
     return _start(_run_automatic_fit_worker, request)
 
 

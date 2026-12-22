@@ -52,6 +52,21 @@ def _joint_winner_unavailable(results) -> bool:
     return any(result.best_candidate is None or not result.best_candidate.valid for result in results)
 
 
+def _has_global_final_stage(searches) -> bool:
+    return all(search.stage_summaries and search.stage_summaries[-1].stage == "E" for search in searches)
+
+
+def _joint_prefix(prepared):
+    states = tuple(item.updated_dataset.checkpoint for item in prepared)
+    if not any(cp and cp.joint_layout_fingerprint and cp.execution for cp in states):
+        return None
+    return _joint_checkpoints(prepared)
+
+
+def _resuming_material_retry(prefix, problem, initial_rules):
+    return prefix is not None and problem.sharing_rules != initial_rules
+
+
 def _qualified_joint_refinement(
     prepared: tuple[PreparedDatasetFit, ...],
     prefits: tuple[AutomaticPreparedResult, ...],
@@ -102,15 +117,17 @@ def _qualified_joint_refinement(
         run_joint_fit=run_joint_fit,
         **analysis_options,
     )
+    prefix = _joint_prefix(prepared)
     problem, searches, joint_results, local_results, decisions = refine(
-        initial_rules, _best_candidates_by_dataset(joint_prepared, prefit_results)
+        initial_rules, _best_candidates_by_dataset(joint_prepared, prefit_results), resume=prefix
     )
     if len(joint_results) != len(joint_prepared):
         raise ValueError("automatic joint result batch size mismatch")
     material_rules = _material_only_rules(initial_rules)
     if _joint_search_terminated(joint_results) or _joint_winner_unavailable(joint_results):
         return joint_prepared, joint_results, decisions, material_rules
-    if _joint_result_conflicts(
+    already_retried = _resuming_material_retry(prefix, problem, initial_rules)
+    if not already_retried and _joint_result_conflicts(
         joint_prepared,
         prefits,
         joint_results,
@@ -119,7 +136,7 @@ def _qualified_joint_refinement(
         problem, searches, joint_results, _local_results, decisions = refine(
             material_rules, _best_candidates_by_dataset(joint_prepared, joint_results)
         )
-    if _should_continue_joint_search(joint_results, decisions):
+    if _should_continue_joint_search(joint_results, decisions) and _has_global_final_stage(searches):
         continued = continue_joint_search(problem, searches, cancelled=cancelled)
         if continued is not searches:
             joint_results, _local_results, decisions = _assess_automatic_joint_refinement(
@@ -323,6 +340,14 @@ def fit_automatic_joint_group(
     )
 
 
+def _joint_request(values, problem, joint_fit_request, custom_joint_start):
+    checkpoints = _joint_checkpoints(values)
+    initial = custom_joint_start(values, problem) if custom_joint_start is not None else None
+    if initial is None:
+        return joint_fit_request(problem, checkpoints)
+    return joint_fit_request(problem, checkpoints, initial_unit_vector=initial)
+
+
 def fit_joint_datasets(
     prepared: tuple[PreparedDatasetFit, ...],
     sharing_rules: tuple,
@@ -335,6 +360,7 @@ def fit_joint_datasets(
     joint_fit_request: Callable,
     run_joint_fit: Callable,
     analyze_joint_searches: Callable,
+    custom_joint_start: Callable | None = None,
 ) -> tuple[FitResult, ...]:
     """Run and analyze one joint graph without independent fallback."""
     values = tuple(prepared)
@@ -344,8 +370,9 @@ def fit_joint_datasets(
         tuple(sharing_rules),
         tuple(constraint_rules),
     )
+    request = _joint_request(values, problem, joint_fit_request, custom_joint_start)
     searches = run_joint_fit(
-        joint_fit_request(problem, _joint_checkpoints(values)),
+        request,
         cancelled=cancelled,
         progress=progress,
         checkpoint=checkpoint,

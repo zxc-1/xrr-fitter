@@ -8,10 +8,17 @@ Stage D consumes reclaimed local budgets without reviving archived evidence.
 Stage E runs four named global seeds, bounded local restarts, and elite carry.
 
 Every published candidate is reevaluated against the full compiled problem.
-Progress is emitted only after a seed completes, so cancellation cannot publish
-partial work. Candidate IDs, child seeds, summaries, and continuation budgets
+Progress may preview work in flight, but only complete outcomes are returned
+for checkpointing. Candidate IDs, child seeds, summaries, and continuation budgets
 remain stable inputs for checkpoint and resume validation.
 Resume suffixes therefore consume the same lineage and seed ledger as fresh runs.
+
+The caller owns seed order, random draws, interactive controls and publication.
+One injected runner is shared across stages, never across nested batches. The
+initial scan can release consecutive chunks as soon as they are scored. Within
+each chunk the original pool index breaks ties and identifies failures. A DE
+launch instead needs the whole ordered generation before SciPy can select its
+survivors; neither the seed loop nor the generation callback runs in the pool.
 
 Coarse contexts are compiled from the same declarations as the full problem;
 only prepared observations are downsampled. Stage candidates are always decoded
@@ -76,7 +83,7 @@ from xrr_fitter.fit.global_search import (
 )
 from xrr_fitter.fit.local_budget import local_stage_setups, next_local_round, optimizer_evidence
 from xrr_fitter.fit.local_search import LocalSearchResult, SearchCancelled, solve_local
-from xrr_fitter.fit.objective import evaluate_vector
+from xrr_fitter.fit.objective import evaluate_screen_trial, evaluate_vector
 from xrr_fitter.fit.perturbations import bounded_perturbations, sensitivity_scaled_start
 from xrr_fitter.fit.problem import compile_stage_problem
 from xrr_fitter.fit.progress import (
@@ -85,6 +92,8 @@ from xrr_fitter.fit.progress import (
 from xrr_fitter.fit.progress import (
     emit_progress as _emit,
 )
+from xrr_fitter.fit.progress import generation_progress, preview_tracker
+from xrr_fitter.fit.resolution_screen import stage_a_reason
 from xrr_fitter.fit.screening import FringeScreenResult, fringe_count_screen
 from xrr_fitter.fit.stage_schedule import (
     STAGE_ORDER,  # noqa: F401
@@ -92,8 +101,8 @@ from xrr_fitter.fit.stage_schedule import (
     remaining_stages,  # noqa: F401
     reserve_child_seeds,  # noqa: F401
 )
-from xrr_fitter.fit.tasking import TaskRunner
-from xrr_fitter.fit.tasking import run_tasks as _run_tasks
+from xrr_fitter.fit.tasking import Cancellation, Progress, TaskRunner, ordered_candidates, run_local_tasks
+from xrr_fitter.model.fit_intent import GRID_GH
 from xrr_fitter.model.fitting import FitCandidate, FitEvaluationContext, FitProgress, FitStageSummary
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
 from xrr_fitter.model.search import GridReview, SearchEvidence
@@ -280,15 +289,20 @@ def _stage_a_candidate(problem: FitEvaluationContext, start: CandidateStart, ind
         unit = encode_physical_vector(problem, dict(start.values))
     except (EvaluationConstraintError, PhysicalValueError):
         return None
-    evaluation = evaluate_vector(problem, unit)
+    if problem.config.resolution_screen is None:
+        evaluation, reason = evaluate_vector(problem, unit), "evaluated"
+    else:
+        evaluation, decision = evaluate_screen_trial(problem, unit)
+        reason = stage_a_reason(decision)
+    return candidate_from_evaluation(problem, unit, evaluation, f"A-{index}", -1, reason, 1)
+
+
+def _stage_a_preview(problem: FitEvaluationContext, candidate: FitCandidate, progress: Progress) -> FitCandidate:
+    if progress is None or candidate.stop_reason != GRID_GH:
+        return candidate
+    unit = candidate.unit_vector
     return candidate_from_evaluation(
-        problem,
-        unit,
-        evaluation,
-        f"A-{index}",
-        -1,
-        "evaluated",
-        1,
+        problem, unit, evaluate_vector(problem, unit), candidate.candidate_id, -1, "running", 1
     )
 
 
@@ -301,22 +315,25 @@ def _evaluate_stage_a_pool(
     pool: tuple[CandidateStart, ...],
     progress: Callable[[FitProgress], None] | None,
     cancelled: Callable[[], bool] | None,
+    task_runner: TaskRunner | None = None,
 ) -> tuple[tuple[tuple[CandidateStart, FitCandidate], ...], int, int]:
     evaluated: list[tuple[CandidateStart, FitCandidate]] = []
     rejected_count = 0
     invalid_count = 0
     best = float("inf")
     incumbent: FitCandidate | None = None
-    for index, start in enumerate(pool):
-        _poll(cancelled)
-        candidate = _stage_a_candidate(problem, start, index)
+    preview_for = preview_tracker(problem.config.resolution_screen is not None)
+    candidates = ordered_candidates(
+        len(pool), lambda index: _stage_a_candidate(problem, pool[index], index), task_runner, partial(_poll, cancelled)
+    )
+    for index, candidate in enumerate(candidates):
         if candidate is None:
             rejected_count += 1
         elif candidate.valid and np.isfinite(candidate.objective):
-            evaluated.append((start, candidate))
+            evaluated.append((pool[index], candidate))
             if candidate.objective < best:
                 best = candidate.objective
-                incumbent = candidate
+                incumbent = preview_for(_stage_a_preview(problem, candidate, progress))
         else:
             invalid_count += 1
         message = (
@@ -336,7 +353,7 @@ def _evaluate_stage_a_pool(
             "A",
             index + 1,
             len(pool) + 1,
-            best,
+            incumbent.objective if incumbent is not None else best,
             message,
             incumbent,
             nfev=index + 1 - rejected_count,
@@ -457,6 +474,7 @@ def run_stage_a(
     coarse_problem: FitEvaluationContext | None = None,
     progress: Callable[[FitProgress], None] | None,
     cancelled: Callable[[], bool] | None,
+    task_runner: TaskRunner | None = None,
 ) -> tuple[tuple[CandidateStart, ...], FitStageSummary, tuple[str, ...]]:
     """Evaluate, screen, and deterministically select coarse Stage-B starts.
 
@@ -471,17 +489,15 @@ def run_stage_a(
         problem.structure,
         problem.instrument,
         np.random.default_rng(problem.config.master_seed),
-        limit=512,
         parameter_definitions=problem.parameter_definitions,
     )
-    evaluated, rejected_count, invalid_count = _evaluate_stage_a_pool(
-        coarse,
-        dataset_id,
-        pool,
-        progress,
-        cancelled,
+    evaluate = _evaluate_stage_a_pool
+    if task_runner is not None:
+        evaluate = partial(evaluate, task_runner=task_runner)
+    evaluated, rejected_count, invalid_count = evaluate(coarse, dataset_id, pool, progress, cancelled)
+    reviewed, evidence = review_stage_a(
+        problem, evaluated, len(pool) - rejected_count, cancelled, evaluated_problem=coarse
     )
-    reviewed, evidence = review_stage_a(problem, evaluated, len(pool) - rejected_count, cancelled)
     accepted, screen, screen_accepted_count, expanded = _screen_stage_a(problem, reviewed)
     scored = tuple((candidate.objective, start) for start, candidate in accepted)
     curves = {start: _coarse_log_curve(problem, candidate) for start, candidate in accepted}
@@ -536,6 +552,7 @@ def _stage_b_candidate(
     progress: Callable[[FitProgress], None] | None = None,
     dataset_id: str | None = None,
     total_launches: int = 1,
+    task_runner: TaskRunner | None = None,
 ) -> FitCandidate:
     values = _complete_values(problem, dict(start.values))
     coarse_problem, full_problem = _stage_problems(problem, "B", values)
@@ -554,24 +571,6 @@ def _stage_b_candidate(
             (0,),
         )
 
-        #
-        # B gen callback
-        #
-        def _b_gen_callback(xk: np.ndarray, best_obj: float, generation: int, nfev: int) -> None:
-            preview = _published_candidate(problem, coarse_problem, xk, f"B-{index}", index, "running", 0)
-            _emit(
-                progress,
-                dataset_id,
-                "B",
-                index + 1,
-                total_launches,
-                best_obj,
-                f"DE generation (launch {index + 1})",
-                preview,
-                iteration=generation,
-                nfev=nfev,
-            )
-
         solved = solve_global(
             coarse_problem,
             unit,
@@ -579,7 +578,16 @@ def _stage_b_candidate(
             seed=seed,
             maxiter=problem.config.budget.short_de_maxiter,
             cancelled=cancelled,
-            generation_callback=_b_gen_callback if progress else None,
+            generation_callback=generation_progress(
+                progress,
+                dataset_id,
+                "B",
+                index,
+                total_launches,
+                lambda unit: _published_candidate(problem, coarse_problem, unit, f"B-{index}", index, "running", 0),
+                screened=problem.config.resolution_screen is not None,
+            ),
+            task_runner=task_runner,
         )
         reviewed, record = review_single_population(
             full_problem,
@@ -766,6 +774,7 @@ def run_stage_b(
     *,
     progress: Callable[[FitProgress], None] | None,
     cancelled: Callable[[], bool] | None,
+    task_runner: TaskRunner | None = None,
 ) -> StageOutcome:
     """Run each short DE launch and archive stable geometry representatives.
 
@@ -784,6 +793,7 @@ def run_stage_b(
             progress=progress,
             dataset_id=dataset_id,
             total_launches=len(starts),
+            task_runner=task_runner,
         )
         candidates.extend(_stage_b_launch_evidence(problem, start, optimized, index))
         current = tuple(candidates)
@@ -853,9 +863,41 @@ def _local_stage_candidate(
     return replace(candidate, search_evidence=(evidence,))
 
 
-#
-# Run local stage
-#
+def _local_preview(
+    problem: FitEvaluationContext,
+    stage_problem: FitEvaluationContext,
+    candidate_id: str,
+    seed_index: int,
+    progress: Progress,
+    dataset_id: str | None,
+    stage: str,
+    position: int,
+    total: int,
+    message: str,
+) -> Callable[[np.ndarray, int, int, float | None], None] | None:
+    """Build a bounded progress snapshot while the solver owns its unit vector."""
+    if progress is None:
+        return None
+
+    def preview(unit: np.ndarray, iteration: int, nfev: int, step: float | None) -> None:
+        current = _published_candidate(problem, stage_problem, unit, candidate_id, seed_index, "running", 0)
+        _emit(
+            progress,
+            dataset_id,
+            stage,
+            position,
+            total,
+            current.objective,
+            message,
+            current,
+            iteration=iteration,
+            nfev=nfev,
+            step_size=step,
+        )
+
+    return preview
+
+
 def run_local_stage(
     problem: FitEvaluationContext,
     dataset_id: str | None,
@@ -886,51 +928,30 @@ def run_local_stage(
         "D": "full-resolution roughness/instrument refinement",
     }.get(stage, f"completed local stage {stage}")
 
-    def _make_local_cb(
-        stg_problem: FitEvaluationContext,
-        cid: str,
-        sidx: int,
-        position: int,
-    ) -> Callable[[np.ndarray, int, int, float | None], None]:
-        def _cb(unit_vector: np.ndarray, iteration: int, nfev: int, step: float | None) -> None:
-            preview = _published_candidate(problem, stg_problem, unit_vector, cid, sidx, "running", 0)
-            _emit(
-                progress,
-                dataset_id,
-                stage,
-                position,
-                total,
-                preview.objective,
-                message,
-                preview,
-                iteration=iteration,
-                nfev=nfev,
-                step_size=step,
-            )
-
-        return _cb
+    def refine(index: int, stop: Cancellation, report: Progress) -> FitCandidate:
+        setup = setups[index]
+        round_index = len(groups[index])
+        candidate_id = f"{stage}-{index}-{round_index}"
+        callback = _local_preview(
+            problem, setup.problem, candidate_id, index, report, dataset_id, stage, completed + 1, total, message
+        )
+        return _local_stage_candidate(
+            problem,
+            setup.problem,
+            setup.starts[round_index],
+            candidate_id,
+            index,
+            stop,
+            callback,
+            origin=f"{stage}-{index}",
+            seed=setup.seed,
+            round_index=round_index,
+        )
 
     selected = tuple(range(len(parents)))
     while selected:
-        tasks = tuple(
-            partial(
-                _local_stage_candidate,
-                problem,
-                setups[index].problem,
-                setups[index].starts[len(groups[index])],
-                f"{stage}-{index}-{len(groups[index])}",
-                index,
-                cancelled,
-                _make_local_cb(setups[index].problem, f"{stage}-{index}-{len(groups[index])}", index, completed + 1)
-                if progress
-                else None,
-                origin=f"{stage}-{index}",
-                seed=setups[index].seed,
-                round_index=len(groups[index]),
-            )
-            for index in selected
-        )
-        for index, candidate in zip(selected, _run_tasks(tasks, task_runner), strict=True):
+        solved = run_local_tasks(selected, refine, task_runner, cancelled, progress)
+        for index, candidate in zip(selected, solved, strict=True):
             groups[index].append(candidate)
             candidates.append(candidate)
             completed += 1
@@ -1158,52 +1179,33 @@ def _run_stage_e_locals(
         if key not in setup.local_candidates:
             missing.setdefault(key, index)
 
-    def _make_e_local_cb(cid: str, sidx: int) -> Callable[[np.ndarray, int, int, float | None], None]:
-        #
-        # Cb
-        #
-        def _cb(unit_vector: np.ndarray, iteration: int, nfev: int, step: float | None) -> None:
-            preview = _published_candidate(
-                problem,
-                setup.full_problem,
-                unit_vector,
-                cid,
-                sidx,
-                "running",
-                0,
-            )
-            _emit(
-                progress,
-                dataset_id,
-                "E",
-                seed_index + 1,
-                total_seeds,
-                preview.objective,
-                f"local refinement (seed {seed_index + 1})",
-                preview,
-                iteration=iteration,
-                nfev=nfev,
-                step_size=step,
-            )
-
-        return _cb
-
-    tasks = tuple(
-        partial(
-            _stage_e_local_candidate,
+    def refine(index: int, stop: Cancellation, report: Progress) -> FitCandidate:
+        candidate_id = f"E-{seed_index}-{kind}-{index}"
+        callback = _local_preview(
+            problem,
+            setup.full_problem,
+            candidate_id,
+            seed_index,
+            report,
+            dataset_id,
+            "E",
+            seed_index + 1,
+            total_seeds,
+            f"local refinement (seed {seed_index + 1})",
+        )
+        return _stage_e_local_candidate(
             problem,
             setup,
             starts[index],
-            f"E-{seed_index}-{kind}-{index}",
+            candidate_id,
             seed_index,
-            cancelled,
-            _make_e_local_cb(f"E-{seed_index}-{kind}-{index}", seed_index) if progress else None,
+            stop,
+            callback,
             source_seed=source_seed,
             round_index=1 if kind == "local" else 2,
         )
-        for index in missing.values()
-    )
-    solved = _run_tasks(tasks, task_runner) if tasks else ()
+
+    solved = run_local_tasks(missing.values(), refine, task_runner, cancelled, progress)
     _poll(cancelled)
     # Commit only a complete batch. The cache belongs to this immutable full
     # problem and uses exact bytes, never approximate basin/parameter equality.
@@ -1279,32 +1281,6 @@ def _stage_e_seed(
         tuple(3 * index for index in range(len(setup.centers))),
     )
 
-    #
-    # E gen callback
-    #
-    def _e_gen_callback(xk: np.ndarray, best_obj: float, generation: int, nfev: int) -> None:
-        preview = _published_candidate(
-            problem,
-            setup.coarse_problem,
-            xk,
-            f"E-{seed_index}",
-            seed_index,
-            "running",
-            0,
-        )
-        _emit(
-            progress,
-            dataset_id,
-            "E",
-            seed_index + 1,
-            total_seeds,
-            best_obj,
-            f"DE generation (seed {seed_index + 1})",
-            preview,
-            iteration=generation,
-            nfev=nfev,
-        )
-
     solved = solve_global(
         setup.coarse_problem,
         setup.centers[0],
@@ -1312,7 +1288,18 @@ def _stage_e_seed(
         seed=child_seed,
         maxiter=problem.config.budget.full_de_maxiter,
         cancelled=cancelled,
-        generation_callback=_e_gen_callback if progress else None,
+        generation_callback=generation_progress(
+            progress,
+            dataset_id,
+            "E",
+            seed_index,
+            total_seeds,
+            lambda unit: _published_candidate(
+                problem, setup.coarse_problem, unit, f"E-{seed_index}", seed_index, "running", 0
+            ),
+            screened=problem.config.resolution_screen is not None,
+        ),
+        task_runner=task_runner,
     )
     population_starts, evidence = review_single_population(
         setup.full_problem,

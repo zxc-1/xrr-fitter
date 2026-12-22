@@ -34,12 +34,19 @@ def _clear_dataset(dataset: DatasetProject) -> DatasetProject:
 def _replace_dataset(project: XrrProject, index: int, dataset: DatasetProject) -> XrrProject:
     """Publish one dataset replacement without mutating the project.
 
-    Dataset order is a persisted contract and is never recomputed here.
+    Candidate IDs can recur across fits, so a selection belongs to the
+    result object. Checkpoint updates retain that object and its selection.
     """
 
     datasets = list(project.datasets)
+    previous = datasets[index]
     datasets[index] = dataset
-    return replace(project, datasets=tuple(datasets))
+    ui_state = project.ui_state
+    if previous.last_valid_result is not dataset.last_valid_result:
+        selected = tuple(item for item in ui_state.selected_candidate_ids if item[0] != previous.dataset_id)
+        if selected != ui_state.selected_candidate_ids:
+            ui_state = replace(ui_state, selected_candidate_ids=selected)
+    return replace(project, datasets=tuple(datasets), ui_state=ui_state)
 
 
 def _clear_all(project: XrrProject) -> XrrProject:
@@ -48,7 +55,11 @@ def _clear_all(project: XrrProject) -> XrrProject:
     A joint result is not publishable when any member transaction fails.
     """
 
-    return replace(project, datasets=tuple(map(_clear_dataset, project.datasets)))
+    return replace(
+        project,
+        datasets=tuple(map(_clear_dataset, project.datasets)),
+        ui_state=replace(project.ui_state, selected_candidate_ids=()),
+    )
 
 
 def _failure_result(dataset: DatasetProject, error: BaseException | str) -> FitResult:
@@ -145,6 +156,9 @@ def _automatic_fit_parts(result: AutomaticPreparedResult) -> tuple[PreparedDatas
         raise TypeError("automatic fit must return AutomaticPreparedResult")
     if not isinstance(passed, bool):
         raise TypeError("automatic fit result passed flag must be bool")
+    problem = getattr(prepared, "problem", None)
+    if passed and problem is not None and problem.config.skip_profiles:
+        return prepared, fit_result, False, "profiles_skipped"
     return prepared, fit_result, passed, reason
 
 

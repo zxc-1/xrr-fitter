@@ -75,6 +75,27 @@ def test_fit_controller_runs_job_through_qtimer_and_public_start_api(
     assert controller.timer.isActive() is True
 
 
+def test_fit_controller_omits_unselected_intent_for_legacy_start_api(qtbot, monkeypatch) -> None:
+    from xrr_fitter.gui.fitting.controller import FitController
+
+    controller = FitController()
+    job = _FakeJob()
+    calls: list[tuple[object, object]] = []
+
+    def legacy_start(project, checkpoint_path=None):
+        calls.append((project, checkpoint_path))
+        return job
+
+    monkeypatch.setattr(api, "start_fit_job", legacy_start)
+    project = api.new_project()
+
+    started = controller.start_fit(project, checkpoint_path="checkpoint.json")
+
+    assert started is True
+    assert calls == [(project, "checkpoint.json")]
+    controller._finish()
+
+
 def test_fit_controller_coalesces_progress_without_reordering_durable_records(
     qtbot,
     monkeypatch,
@@ -324,6 +345,23 @@ def test_fit_controller_progress_frames_survive_across_durable_events(
     controller.poll_now()
 
     assert ordered == [("A", 2), "checkpoint", ("B", 2)]
+
+
+def test_default_poll_stays_responsive_through_first_refinement_then_backs_off(qtbot, monkeypatch):
+    from xrr_fitter.gui.fitting.controller import FitController
+
+    job = _FakeJob()
+    monkeypatch.setattr(api, "start_fit_job", lambda *_args, **_kwargs: job)
+    controller = FitController()
+    controller.start_fit(api.new_project(), strategy="local")
+    active = controller.timer.interval()
+    for _ in range(5000 // active):
+        controller.poll_now()
+        assert controller.timer.interval() == active
+    for _ in range(5000 // active):
+        controller.poll_now()
+    assert controller.timer.interval() > active
+    controller._finish()
 
 
 def test_poll_backs_off_after_consecutive_empty_polls(qtbot, monkeypatch) -> None:

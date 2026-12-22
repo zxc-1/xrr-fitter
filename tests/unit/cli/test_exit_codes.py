@@ -125,7 +125,7 @@ def test_manual_review_explains_residuals_outside_json_progress(monkeypatch, cap
     value = project(dataset_project(result=fitted))
     result = api.ProjectFitResult("independent", (DatasetFitResult("curve", fitted),), (), value)
     monkeypatch.setattr(commands, "_load", lambda path: value)
-    monkeypatch.setattr(commands, "_require_fresh_sources", lambda project: None)
+    monkeypatch.setattr(api, "inspect_sources", lambda project: api.ProjectValidation(datasets=()))
     monkeypatch.setattr(commands, "_fit_result", lambda *_args: result)
     code = commands.run_fit(Namespace(project="in.json", output=None, json_progress=True, auto=False, noise_model=None))
     output = capsys.readouterr()
@@ -220,7 +220,7 @@ def test_automatic_cli_accounts_for_rows_outside_this_retry(monkeypatch, capsys,
         earlier = replace(earlier, automation=automation)
     value = project(current, earlier)
     monkeypatch.setattr(commands, "_load", lambda path: value)
-    monkeypatch.setattr(commands, "_require_fresh_sources", lambda project: None)
+    monkeypatch.setattr(api, "inspect_sources", lambda project: api.ProjectValidation(datasets=()))
     monkeypatch.setattr(api, "fit_automatically", lambda *_args, **_kwargs: replace(result, updated_project=value))
 
     code = commands.run_fit(Namespace(project="in.json", output=None, json_progress=True, auto=True, noise_model=None))
@@ -239,7 +239,7 @@ def test_automatic_cli_accounts_for_rows_outside_this_retry(monkeypatch, capsys,
 def test_command_reports_status_confidence_thickness_and_translated_warnings(monkeypatch, capsys, status, as_json):
     result = _published_result(status)
     monkeypatch.setattr(commands, "_load", lambda path: result.updated_project)
-    monkeypatch.setattr(commands, "_require_fresh_sources", lambda value: None)
+    monkeypatch.setattr(api, "inspect_sources", lambda project: api.ProjectValidation(datasets=()))
     monkeypatch.setattr(api, "fit_automatically", lambda value, **options: result)
 
     code = commands.run_fit(

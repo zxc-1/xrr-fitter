@@ -417,6 +417,8 @@ def test_the_appearance_toggle_sits_at_the_far_right_and_flips_the_palette(qtbot
     from xrr_fitter.gui import theme
 
     window = _window(qtbot)
+    window.start_page.dismiss()
+    qtbot.wait(20)
     button = window.findChild(QToolButton, "appearanceToggleButton")
     assert button is not None
     assert button.text() == theme.APPEARANCE_DARK_GLYPH

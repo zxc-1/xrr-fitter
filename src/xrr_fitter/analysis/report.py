@@ -60,6 +60,7 @@ from xrr_fitter.model.fitting import (
     FitSearchResult,
     FitStageSummary,
     candidate_selection_objective,
+    final_summary,
 )
 from xrr_fitter.model.parameters import ParameterPrior
 from xrr_fitter.model.provenance import (
@@ -377,10 +378,7 @@ def uncertainty_seed(config: object) -> int:
 
 
 def _stage_e_candidates(search_result: FitSearchResult) -> tuple[object, ...]:
-    summary = next(
-        (value for value in reversed(search_result.stage_summaries) if value.stage in {"E", "stage-e"}),
-        None,
-    )
+    summary = final_summary(search_result.stage_summaries)
     if summary is None:
         raise ValueError("uncertainty requires completed Stage-E candidates")
     by_id = {candidate.candidate_id: candidate for candidate in search_result.candidates}

@@ -42,6 +42,9 @@ def test_running_input_editors_are_locked_including_reparented_inspector_control
         window.parameter_disposition,
         window.selected_layer_panel,
         window.batch_mode_group,
+        window.fit_intent_group,
+        window.fit_panel.batch_fit_mode_selector,
+        window.fit_panel.strategy_selector,
     )
     try:
         assert all(not control.isEnabled() for control in controls)

@@ -34,9 +34,19 @@ state fail at the value boundary rather than later inside a solver.
 
 Selection is a persisted contract rather than an incidental ``min`` call.
 Archived invalid and early-eliminated candidates remain addressable, while only
-the final published Stage-E scope may own ``best_index``. Joint fitting can use
+the final published full-grid ensemble may own ``best_index``. Joint fitting can use
 ``ranking_objective`` for its shared objective without rewriting each dataset's
 local physical objective.
+
+For the global route the terminal ensemble is still Stage E. Direct refinement
+instead owns a local or multistart ensemble. A multistart can retain its first
+candidate from the local stage without charging that solve twice. The last
+ensemble, not the last diagnostic stage, determines the selectable IDs.
+
+An execution record freezes the starting values used by the worker. A replay
+binds those values to the ordered member list, shared variables and candidates
+of the same run. This is distinct from a resume boundary: a local stage may
+publish its evidence but does not create a resumable global search prefix.
 
 Candidate arrays retain the full data axis and the expanded SLD reporting axis.
 Invalid physical evaluations use explicit reason and objective conventions but
@@ -57,6 +67,7 @@ from math import isfinite
 import numpy as np
 
 from xrr_fitter.model.data import PreparedData, ResidualMetadata, validate_noise_model
+from xrr_fitter.model.fit_intent import FitExecution, effective_strategy, validate_fit_intents
 from xrr_fitter.model.instrument import InstrumentSpec, PhysicsDiagnostic
 from xrr_fitter.model.parameters import (
     ConstraintRule,
@@ -205,6 +216,7 @@ def _diagnostic_version(value: str) -> None:
 
 
 def _validate_fit_config_types(config: FitConfig) -> None:
+    validate_fit_intents(config)
     if not isinstance(config.scale_prior_enabled, bool):
         raise TypeError("scale_prior_enabled must be bool")
     if not isinstance(config.skip_profiles, bool):
@@ -237,6 +249,14 @@ class FitConfig:
     profile_steps: int = 41
     diagnostic_version: str = "poisson-refit-null-v4"
     skip_profiles: bool = False
+    manual_strategy: str | None = None
+    automatic_strategy: str | None = None
+    batch_fit_mode: str | None = None
+    strategy_defaults: str | None = None
+    resolution_screen: str | None = None
+
+    def effective_strategy(self, automatic: bool) -> str:
+        return effective_strategy(self, automatic)
 
     def __post_init__(self) -> None:
         validate_noise_model(self.noise_model)
@@ -598,8 +618,11 @@ class FitCheckpoint:
     stage_summaries: tuple[FitStageSummary, ...] = ()
     joint_layout_fingerprint: str = ""
     skipped_stages: tuple[str, ...] = ()
+    execution: FitExecution | None = None
 
     def __post_init__(self) -> None:
+        if self.execution is not None and not isinstance(self.execution, FitExecution):
+            raise ValueError("invalid checkpoint execution")
         for field in ("data_sha256", "structure_fingerprint", "config_fingerprint"):
             _sha256(getattr(self, field), field)
         for field in ("instrument_fingerprint", "parameter_settings_fingerprint", "joint_layout_fingerprint"):
@@ -623,13 +646,14 @@ def candidate_selection_objective(candidate: FitCandidate) -> float:
     return candidate.objective if ranking is None else ranking
 
 
+def final_summary(summaries: tuple[FitStageSummary, ...]) -> FitStageSummary | None:
+    """Only a completed full-grid search can own a final ensemble."""
+    return next((s for s in reversed(summaries) if s.stage in {"E", "stage-e", "local", "multistart"}), None)
+
+
 def _final_candidate_ids(summaries: tuple[FitStageSummary, ...]) -> frozenset[str] | None:
-    # Earlier candidates remain diagnostic evidence, but the last Stage E scope
-    # is the only scope allowed to select the published winner.
-    for summary in reversed(summaries):
-        if summary.stage in {"E", "stage-e"}:
-            return frozenset(summary.candidate_ids) if summary.candidate_ids else None
-    return None
+    final = final_summary(summaries)
+    return frozenset(final.candidate_ids) if final and final.candidate_ids else None
 
 
 def _selectable_indices(

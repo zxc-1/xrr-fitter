@@ -26,6 +26,9 @@ class _FakeJob:
     def force_stop(self) -> None:
         pass
 
+    def accept_fit_result(self, result):
+        return result
+
     def close(self) -> None:
         self.closed = True
 
@@ -103,6 +106,13 @@ def test_fit_panel_controls_running_state_and_publishes_result(
             api.OperationEvent(1, "stopped"),
         )
     )
+    accepted = []
+
+    def confirm(value):
+        accepted.append((panel.document.project is updated, value is result))
+        return value
+
+    job.accept_fit_result = confirm
     monkeypatch.setattr(api, "preflight_fit", lambda _project: api.FitReadiness(True, "ready"))
     monkeypatch.setattr(api, "start_fit_job", lambda *_args, **_kwargs: job)
     start = panel.findChild(QPushButton, "startFitButton")
@@ -113,6 +123,7 @@ def test_fit_panel_controls_running_state_and_publishes_result(
     assert cancel.isEnabled() is True
 
     panel.controller.poll_now()
+    assert accepted == [(True, True)]
 
     assert panel.document.project is updated
     assert panel.is_running is False

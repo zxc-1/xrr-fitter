@@ -20,7 +20,7 @@ from xrr_fitter.model.automation import AutomaticRole, AutomaticStatus, DatasetA
 from xrr_fitter.model.fitting import FitSearchResult, FitStageSummary
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting, SharingRule
 from xrr_fitter.model.provenance import fit_search_provenance_sha256
-from xrr_fitter.model.search import evaluation_budget_exhausted
+from xrr_fitter.model.search import SearchAllocation, SearchEvidence, evaluation_budget_exhausted
 from xrr_fitter.services import fitting
 from xrr_fitter.services.fitting_phases import joint_execution, joint_selection
 from xrr_fitter.services.fitting_phases.common import AutomaticPreparedResult, PreparedDatasetFit
@@ -296,18 +296,27 @@ def _assert_continuation_accounted(initial, result):
     assert evaluation_budget_exhausted(after.stop_reason)
 
 
+def _local_projection(candidate, index, exhausted):
+    # Identical local vectors alone do not establish independent optimizer
+    # support. Give each projected joint origin its own seed and work ledger.
+    name = f"E-{index}"
+    reason = "max_nfev" if exhausted else "`ftol` termination condition is satisfied."
+    allocation = SearchAllocation(name, name, 0, 1 if exhausted else 2, 1)
+    evidence = SearchEvidence(name, index, (), (allocation,), reason)
+    return replace(
+        candidate,
+        candidate_id=name,
+        seed_index=index,
+        stop_reason=reason,
+        ranking_objective=1.0,
+        search_evidence=(evidence,),
+    )
+
+
 def _indistinguishable_local_search(problem, exhausted):
     """Different joint solutions may project onto exactly the same local point."""
     candidate = scale_candidate(problem)
-    candidates = tuple(
-        replace(
-            candidate,
-            candidate_id=f"E-{index}",
-            stop_reason="max_nfev" if exhausted and index == 0 else "`ftol` termination condition is satisfied.",
-            ranking_objective=1.0,
-        )
-        for index in range(4)
-    )
+    candidates = tuple(_local_projection(candidate, index, exhausted and index == 0) for index in range(4))
     summary = FitStageSummary(
         "E", tuple(item.candidate_id for item in candidates), 1.0, 4, tuple(item.stop_reason for item in candidates)
     )
@@ -318,6 +327,8 @@ def _indistinguishable_local_search(problem, exhausted):
 
 
 def _global_quality_report(local):
+    # Only the local residual view shrinks when publishing a member. The
+    # covariance and parameter owners still describe the joint fit.
     report = local.uncertainty
     names = ("left::instrument.scale", "right::instrument.scale")
     variance = float(report.covariance_evidence.matrix[0, 0])

@@ -4,6 +4,7 @@ The module coordinates project transactions around numerical service calls;
 dataset value updates belong to ``batch_publication``.
 Preparation failures remain dataset-scoped for independent and automatic work,
 while expert joint failures invalidate the complete joint result graph.
+Cooperative cancellation preserves the latest complete joint snapshot.
 
 Project checkpoints and terminal results are committed in stable dataset or
 fit-group order. Automatic results become statistics members only after their
@@ -42,7 +43,7 @@ from xrr_fitter.services.batch_publication import (
     _warnings,
 )
 from xrr_fitter.services.batch_routing import automatic_group_id as _automatic_group_id
-from xrr_fitter.services.batch_routing import automatic_physical_signature
+from xrr_fitter.services.batch_routing import automatic_physical_signature, split_automatic_routes
 from xrr_fitter.services.datasets import ServiceSeedBranches
 from xrr_fitter.services.fitting_phases.common import AutomaticPreparedResult, PreparedDatasetFit
 from xrr_fitter.services.parallel import OrderedTaskRunner
@@ -253,32 +254,51 @@ def _serialized_progress(
     return publish
 
 
+def _run_dataset_tasks(runnable, total_workers, fit_dataset, cancelled, progress, first_piece, completed=None):
+    if not runnable:
+        return ()
+    groups = first_piece.waves(runnable) if first_piece is not None else {}
+    waiting = {index for indices in groups.values() for index in indices}
+    outcomes = {}
+    published = _serialized_progress(progress)
+
+    def wave(indices):
+        if not indices:
+            return
+
+        def publish(position, outcome):
+            index = indices[position]
+            outcomes[index] = outcome
+            if completed is not None:
+                completed(index, outcome)
+
+        items = [runnable[i].prepared for i in indices]
+        if waiting:
+            items = [first_piece.rows[item.dataset_id] for item in items]
+        tasks = tuple(
+            partial(_dataset_fit, item, workers, fit_dataset, cancelled, published)
+            for item, workers in zip(items, _worker_allocations(total_workers, len(items)), strict=True)
+        )
+        with OrderedTaskRunner(min(len(tasks), total_workers)) as runner:
+            runner.run(tasks, completed=publish)
+
+    wave([i for i in range(len(runnable)) if i not in waiting])
+    for first, recipients in groups.items():
+        first_piece.donate(runnable[first].prepared, outcomes[first].result, [runnable[i].prepared for i in recipients])
+    wave(sorted(waiting))
+    return tuple(outcomes[index] for index in range(len(runnable)))
+
+
 def _run_independent_rows(
     rows: tuple[_IndependentPreparation, ...],
     total_workers: int,
     fit_dataset: _DatasetFit[FitResult],
     cancelled: Callable[[], bool] | None,
     progress: Callable[[FitProgress], None] | None,
+    first_piece=None,
 ) -> dict[int, _BufferedFit[FitResult]]:
     runnable = tuple(row for row in rows if row.prepared is not None)
-    allocations = _worker_allocations(total_workers, len(runnable))
-    published = _serialized_progress(progress)
-    tasks: tuple[Callable[[], _BufferedFit[FitResult]], ...] = tuple(
-        partial(
-            _dataset_fit,
-            cast(PreparedDatasetFit, row.prepared),
-            workers,
-            fit_dataset,
-            cancelled,
-            published,
-        )
-        for row, workers in zip(runnable, allocations, strict=True)
-    )
-    if not tasks:
-        return {}
-    concurrency = min(len(tasks), total_workers)
-    with OrderedTaskRunner(concurrency) as runner:
-        buffered = runner.run(tasks)
+    buffered = _run_dataset_tasks(runnable, total_workers, fit_dataset, cancelled, progress, first_piece)
     return {row.index: result for row, result in zip(runnable, buffered, strict=True)}
 
 
@@ -328,6 +348,8 @@ def _automatic_routes(
         except Exception as error:
             errors[index] = error
             signature = hashlib.sha256(dataset.dataset_id.encode("utf-8")).hexdigest()
+        if project.fit_config.batch_fit_mode == "independent":
+            signature = f"single:{signature}:{dataset.dataset_id}"
         grouped.setdefault((batch_id, signature), []).append(index)
 
     routes: dict[int, tuple[str, int]] = {}
@@ -400,6 +422,7 @@ def _independent_fit(
     seed_branches: _SeedBranches,
     prepare_dataset: _PrepareDataset,
     fit_dataset: _DatasetFit[FitResult],
+    first_piece=None,
 ) -> ProjectFitResult:
     seeds, _joint, _mcmc = seed_branches(project)
     records = _source_records(validation)
@@ -410,6 +433,7 @@ def _independent_fit(
         fit_dataset,
         cancelled,
         progress,
+        first_piece,
     )
     working = project
     results: list[DatasetFitResult] = []
@@ -455,23 +479,19 @@ def _publish_independent_row(
     return _commit_success(working, index, outcome.result), outcome.result
 
 
-def _joint_failure(project: XrrProject, error: BaseException) -> ProjectFitResult:
-    """Invalidate an expert joint graph after any member failure.
+def _joint_failure(project: XrrProject, error: BaseException, *, working: XrrProject) -> ProjectFitResult:
+    """Keep the latest joint snapshot on cancellation and invalidate failures.
 
-    Every member receives the same terminal error and cancellation classification.
+    The execution log uses the retained checkpoints to resume global search.
+    Without a checkpoint it can freeze the local start alongside prior results.
     """
 
-    cleared = _clear_all(project)
+    was_cancelled = _cancelled(error)
+    updated = working if was_cancelled else _clear_all(project)
     values = tuple(
-        DatasetFitResult(dataset.dataset_id, _failure_result(dataset, error)) for dataset in cleared.datasets
+        DatasetFitResult(dataset.dataset_id, _failure_result(dataset, error)) for dataset in updated.datasets
     )
-    return ProjectFitResult(
-        "joint",
-        values,
-        _warnings(values),
-        cleared,
-        _cancelled(error),
-    )
+    return ProjectFitResult("joint", values, _warnings(values), updated, was_cancelled)
 
 
 def _joint_fit(
@@ -495,8 +515,9 @@ def _joint_fit(
         None,
     )
     if source_error is not None:
-        return _joint_failure(project, source_error)
+        return _joint_failure(project, source_error, working=project)
     _independent, seed, _mcmc = seed_branches(project)
+    working = project
     try:
         prepared = tuple(prepare_dataset(project, dataset.dataset_id, seed) for dataset in project.datasets)
         working = replace(
@@ -537,9 +558,14 @@ def _joint_fit(
             )
             for dataset, result in zip(working.datasets, fit_results, strict=True)
         )
-        working = replace(working, datasets=datasets)
+        # Candidate IDs belong to the previous fit until the whole group is replaced.
+        working = replace(
+            working,
+            datasets=datasets,
+            ui_state=replace(working.ui_state, selected_candidate_ids=()),
+        )
     except Exception as error:
-        return _joint_failure(project, error)
+        return _joint_failure(project, error, working=working)
     values = tuple(
         DatasetFitResult(dataset.dataset_id, result)
         for dataset, result in zip(working.datasets, fit_results, strict=True)
@@ -584,6 +610,7 @@ def _run_automatic_prefits(
     progress_callback: Callable[[FitProgress], None] | None,
     checkpoint_callback: Callable[[XrrProject], None] | None,
     cancelled: Callable[[], bool] | None,
+    first_piece=None,
 ) -> tuple[
     XrrProject,
     tuple[_AutomaticPreparation, ...],
@@ -592,19 +619,7 @@ def _run_automatic_prefits(
     Callable[[FitProgress], None] | None,
 ]:
     runnable = tuple(row for row in rows if row.prepared is not None)
-    allocations = _worker_allocations(total_workers, len(runnable))
     published_progress = _serialized_progress(progress_callback)
-    tasks: tuple[Callable[[], _BufferedFit[AutomaticPreparedResult]], ...] = tuple(
-        partial(
-            _dataset_fit,
-            cast(PreparedDatasetFit, row.prepared),
-            workers,
-            fit_dataset,
-            cancelled,
-            published_progress,
-        )
-        for row, workers in zip(runnable, allocations, strict=True)
-    )
     prefit_results: dict[int, AutomaticPreparedResult] = {}
     was_cancelled = False
 
@@ -651,9 +666,7 @@ def _run_automatic_prefits(
         if checkpoint_callback is not None:
             checkpoint_callback(working)
 
-    if tasks:
-        with OrderedTaskRunner(min(len(tasks), total_workers)) as runner:
-            runner.run(tasks, completed=publish_prefit)
+    _run_dataset_tasks(runnable, total_workers, fit_dataset, cancelled, progress_callback, first_piece, publish_prefit)
     return (
         working,
         runnable,
@@ -885,6 +898,7 @@ def _execute_automatic_transaction(
     prepare_dataset: _PrepareDataset,
     fit_dataset: _DatasetFit[AutomaticPreparedResult],
     fit_joint: _AutomaticJointFit,
+    first_piece=None,
 ) -> ProjectFitResult:
     """Route automatic prefits, joint groups, and isolated final results.
 
@@ -908,6 +922,7 @@ def _execute_automatic_transaction(
         seeds,
         prepare_dataset,
     )
+    working, rows, route_warnings = split_automatic_routes(working, rows)
     published: dict[int, DatasetFitResult] = {}
     working = _publish_automatic_preparation_failures(
         working,
@@ -927,6 +942,7 @@ def _execute_automatic_transaction(
         project.fit_config.local_workers,
         published,
         fit_dataset=fit_dataset,
+        first_piece=first_piece,
         progress_callback=progress_callback,
         checkpoint_callback=checkpoint_callback,
         cancelled=cancelled,
@@ -951,7 +967,8 @@ def _execute_automatic_transaction(
         if checkpoint_callback is not None:
             checkpoint_callback(working)
 
-    return _automatic_transaction_result(project, working, indices, published, was_cancelled)
+    result = _automatic_transaction_result(project, working, indices, published, was_cancelled)
+    return replace(result, warnings=(*route_warnings, *result.warnings))
 
 
 def fit_automatic_transaction(
@@ -965,6 +982,7 @@ def fit_automatic_transaction(
     prepare_dataset: _PrepareDataset,
     fit_dataset: _DatasetFit[AutomaticPreparedResult],
     fit_joint: _AutomaticJointFit,
+    first_piece=None,
 ) -> ProjectFitResult:
     """Preserve explicit joint atomicity around the automatic transaction.
 
@@ -983,6 +1001,7 @@ def fit_automatic_transaction(
             prepare_dataset=prepare_dataset,
             fit_dataset=fit_dataset,
             fit_joint=fit_joint,
+            first_piece=first_piece,
         )
     except Exception as error:
         if project.batch_mode != "joint":
@@ -1006,6 +1025,7 @@ def fit_project_transaction(
     prepare_dataset: _PrepareDataset,
     fit_dataset: _DatasetFit[FitResult],
     fit_joint: _JointFit,
+    first_piece=None,
 ) -> ProjectFitResult:
     """Dispatch exactly the persisted independent or joint batch mode.
 
@@ -1024,6 +1044,7 @@ def fit_project_transaction(
             seed_branches,
             prepare_dataset,
             fit_dataset,
+            first_piece,
         )
     if project.batch_mode == "joint":
         return _joint_fit(

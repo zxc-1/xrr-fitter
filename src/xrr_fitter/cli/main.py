@@ -51,6 +51,20 @@ def build_parser() -> argparse.ArgumentParser:
     fit = subparsers.add_parser("fit", help="运行拟合流水线")
     fit.add_argument("project")
     fit.add_argument("--auto", action="store_true", help="走自动批次拟合路径")
+    fit.add_argument("--no-history-read", action="store_true", help="本次不使用历史初值")
+    fit.add_argument("--no-history-write", action="store_true", help="本次不保存历史记录")
+    fit.add_argument(
+        "--experimental-resolution-screen",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="启用或关闭实验性分辨率筛选，仅限单片全局搜索。默认沿用工程，使用 --output 可保存设置",
+    )
+    fit.add_argument("--strategy", choices=("local", "smart", "global"), help="手动精修、智能分级或深度全局")
+    fit.add_argument(
+        "--batch-fit",
+        choices=("independent", "auto-joint", "custom-joint"),
+        help="逐条独立、自动联合或按显式共享规则联合",
+    )
     fit.add_argument(
         "--noise-model",
         choices=("robust_log", "gaussian", "poisson"),

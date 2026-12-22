@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from xrr_fitter.gui import messages, status_bar, theme
 from xrr_fitter.gui.command_icons import command_icon
 from xrr_fitter.gui.dialog_template import StyledDialog
+from xrr_fitter.gui.fit_intent import BATCH_FIT_MODE_SPECS, STRATEGY_SPECS, effective_gui_intent
 from xrr_fitter.gui.noise import NOISE_MODE_SHORT_LABELS, objective_text
 from xrr_fitter.gui.plots.diagnostics import TAB_SPECS
 from xrr_fitter.gui.results.uncertainty import sampling_readings
@@ -183,6 +184,7 @@ def _install_toolbar(window: QWidget) -> None:
     left_spring.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     window.studio_tools.append(toolbar.addWidget(left_spring))
     window.batch_mode_action = toolbar.addWidget(_install_batch_segment(window))
+    window.fit_intent_action = toolbar.addWidget(_install_fit_intent_segment(window))
 
     spring = QWidget(toolbar)
     spring.setObjectName("commandBarSpring")
@@ -396,6 +398,31 @@ def _install_batch_segment(window: QWidget) -> QWidget:
     return group
 
 
+def _install_fit_intent_segment(window: QWidget) -> QWidget:
+    group = QWidget(window)
+    group.setObjectName("fitIntentGroup")
+    layout = QHBoxLayout(group)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(4)
+    batch_specs = tuple(
+        (key, f"fitBatchMode{key.title().replace('-', '')}", label, detail)
+        for key, label, detail in BATCH_FIT_MODE_SPECS
+    )
+    strategy_specs = tuple((key, f"fitStrategy{key.title()}", label, detail) for key, label, detail in STRATEGY_SPECS)
+    batch = SegmentedControl(batch_specs, name="fitBatchModeSegment", parent=group, studio=True)
+    batch.setFixedSize(196, 32)
+    batch.setAccessibleName("本次批量方式")
+    strategy = SegmentedControl(strategy_specs, name="fitStrategySegment", parent=group, studio=True)
+    strategy.setFixedSize(196, 32)
+    strategy.setAccessibleName("搜索策略")
+    layout.addWidget(batch)
+    layout.addWidget(strategy)
+    window.fit_intent_group = group
+    window.fit_batch_mode_segment = batch
+    window.fit_strategy_segment = strategy
+    return group
+
+
 def _toolbar_running_label(source: QWidget, object_name: str) -> tuple[str, str]:
     """Return clean XRR Studio Chinese text and icon key without leading Unicode glyphs."""
     if object_name == "toolbarStopButton":
@@ -473,7 +500,7 @@ def _sync_mode_segment(window: QWidget, *, guided: bool) -> None:
 
 
 def _should_show_batch_mode(window: QWidget, *, welcome: bool, guided: bool) -> bool:
-    if welcome or guided:
+    if welcome or guided or window.fit_batch_choice() == "auto-joint":
         return False
     return _canvas_shows_reflectivity(window) or len(window.document.project.datasets) >= 2
 
@@ -486,6 +513,13 @@ def _sync_command_bar(window: QWidget) -> None:
     welcome = not window.start_page.isHidden()
     compact = theme.is_compact_shell(window) and not welcome and not guided
     sync_compact_toolbar(window, compact=compact, welcome=welcome, guided=guided)
+    # 外观是全局 shell 控件，主题切换后仍需可再次点击；compact toolbar 不能把它收掉。
+    appearance_action = getattr(window, "appearance_action", None)
+    if appearance_action is not None:
+        appearance_action.setVisible(True)
+    appearance_toggle = getattr(window, "appearance_toggle", None)
+    if appearance_toggle is not None:
+        appearance_toggle.setVisible(True)
     window.welcome_sep.setVisible(welcome)
     window.welcome_guide.setVisible(welcome)
     _sync_mode_segment(window, guided=guided)
@@ -966,6 +1000,7 @@ def _connect_view_sync(window: QWidget) -> None:
     window.parameters_panel.expert_toggle.toggled.connect(lambda _checked: _sync_view_actions(window))
     _connect_mode_segment(window)
     _connect_batch_segment(window)
+    _connect_fit_intent_segment(window)
     _sync_view_actions(window)
 
 
@@ -997,6 +1032,30 @@ def _connect_batch_segment(window: QWidget) -> None:
     window.document.project_changed.connect(lambda _project: _sync_batch_segment(window))
     window.fit_panel.running_changed.connect(lambda running: window.batch_mode_group.setEnabled(not running))
     _sync_batch_segment(window)
+
+
+def _connect_fit_intent_segment(window: QWidget) -> None:
+    def choose(**selection: str) -> None:
+        if not window.fit_panel.set_fit_intent(**selection):
+            _sync_fit_intent_segment(window)
+
+    window.fit_batch_mode_segment.chosen.connect(lambda value: choose(batch_fit_mode=value))
+    window.fit_strategy_segment.chosen.connect(lambda value: choose(strategy=value))
+    window.fit_panel.intent_rejected.connect(lambda text: window.statusBar().showMessage(text, REFUSAL_MESSAGE_MS))
+    window.document.project_changed.connect(lambda _project: _sync_fit_intent_segment(window))
+    window.fit_panel.running_changed.connect(lambda running: window.fit_intent_group.setEnabled(not running))
+    _sync_fit_intent_segment(window)
+
+
+def _sync_fit_intent_segment(window: QWidget) -> None:
+    project = window.document.project
+    intent = effective_gui_intent(
+        project.fit_config,
+        automatic=window.fit_route_key() == "automatic",
+        batch_mode=project.batch_mode,
+    )
+    window.fit_batch_mode_segment.set_value(intent.batch_fit_mode)
+    window.fit_strategy_segment.set_value(intent.strategy)
 
 
 def _choose_batch_mode(window: QWidget, mode: str) -> None:
@@ -1345,7 +1404,9 @@ def _write_context(window: QWidget) -> None:
         dataset_label.setText(_active_dataset_text(window))
     batch_label = window.findChild(QLabel, "batchModeStatus")
     if batch_label is not None:
-        batch_label.setText(BATCH_MODE_TEXTS.get(window.document.project.batch_mode, ""))
+        project = window.document.project
+        text = BATCH_MODE_TEXTS.get(project.batch_mode, "")
+        batch_label.setText("自动联合" if window.fit_batch_choice() == "auto-joint" else text)
 
 
 def refresh_status(window: QWidget, readiness: object, running: str | None = None) -> None:

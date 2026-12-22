@@ -125,6 +125,35 @@ def test_gaussian_screen_keeps_its_original_effective_conclusions():
     assert evidence.calibration is None
 
 
+@pytest.mark.parametrize("mode", ["gaussian", "robust_log", "poisson"])
+def test_large_flat_residuals_only_test_absolute_scale_for_known_sigma(mode):
+    problem = _locked_problem(mode=mode)
+    values = np.full(problem.data.fit_mask.shape, 4.0)
+    evidence = build_residual_evidence(problem, values, dataset_id="member")
+    assert evidence.systematic is (mode == "gaussian")
+    assert evidence.autocorrelation is False
+    assert [item.code for item in evidence.advisories] == (["gaussian_residual_excess"] if mode == "gaussian" else [])
+
+
+def test_gaussian_screen_uses_only_complete_fitted_observations_and_scales_with_count():
+    problem = _locked_problem(mode="gaussian")
+    mask = np.arange(80) < 10
+    small = replace(problem, data=replace(problem.data, fit_mask=mask), objective_point_count=10)
+    values = np.full(80, 1.6)
+    assert build_residual_evidence(problem, values).systematic is True
+    values[~mask] = 1e100
+    assert build_residual_evidence(small, values).systematic is False
+    values[0] = np.nan
+    assert not build_residual_evidence(small, values).executed
+
+
+def test_coarse_grid_is_not_independent_gaussian_evidence():
+    problem = replace(_locked_problem(mode="gaussian"), objective_point_count=160)
+    result = build_residual_evidence(problem, np.ones(80))
+    assert not result.executed
+    assert result.unavailable_reason == "diagnostic_requires_full_observation_grid"
+
+
 def test_diagnostic_seed_and_draws_are_separate_from_interval_bootstrap_budget():
     problem = _locked_problem()
     changed = replace(

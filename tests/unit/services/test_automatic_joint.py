@@ -24,6 +24,7 @@ from xrr_fitter.model.automation import (
 from xrr_fitter.model.fitting import FitConfig, FitSearchResult
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterReference, ParameterSetting
+from xrr_fitter.model.structure import LayerSpec, MaterialSpec, PeriodicBlock, StructureSpec
 from xrr_fitter.services import fitting
 from xrr_fitter.services.fitting_phases import joint_execution, joint_selection, sharing
 from xrr_fitter.services.materials import automatic_structure
@@ -180,7 +181,9 @@ def _unexpected_capability(*_args, **_kwargs):
 
 
 def _stub_joint_searches(request, **_kwargs):
-    return tuple(object() for _item in request.problem.dataset_ids)
+    return tuple(
+        SimpleNamespace(stage_summaries=(SimpleNamespace(stage="E"),)) for _item in request.problem.dataset_ids
+    )
 
 
 def _constant_joint_analysis(results):
@@ -206,14 +209,13 @@ def _joint_results_with_members(results, systematic_ids=()):
 
 
 class _JointProjectionHarness:
-    def __init__(self, searches, global_results, systematic_ids=()):
-        self.searches = searches
+    def __init__(self, global_results, systematic_ids=()):
         self.global_results = tuple(_joint_results_with_members(results, systematic_ids) for results in global_results)
         self.requests = []
 
     def run_joint(self, request, **_kwargs):
         self.requests.append(request)
-        return self.searches[len(self.requests) - 1]
+        return _stub_joint_searches(request)
 
     def analyze_joint(self, _problem, _searches, _priors, **_options):
         return self.global_results[len(self.requests) - 1]
@@ -267,6 +269,19 @@ def _quality_isolated_group():
         _fit_result(prepared[1], 0.9, density_scale=0.77),
     )
     return prepared, prefits, joint_results
+
+
+def test_periodic_material_paths() -> None:
+    mo = LayerSpec("Mo", MaterialSpec("Mo", "Mo", 10.28), 28.0)
+    si = LayerSpec("Si", MaterialSpec("Si", "Si", 2.329), 42.0)
+    structure = StructureSpec(MaterialSpec("Air", None, None, 0j), (PeriodicBlock("Mo/Si", (mo, si), 20),), si.material)
+    prepared = SimpleNamespace(problem=SimpleNamespace(structure=structure))
+
+    assert tuple(sharing._automatic_material_occurrences(prepared)) == (
+        ("component.0.layer.0", mo.material),
+        ("component.0.layer.1", si.material),
+        ("backing", si.material),
+    )
 
 
 def test_automatic_sharing_groups_material_occurrences_and_selected_roughness() -> None:
@@ -427,7 +442,7 @@ def test_joint_conflict_releases_roughness_once_and_restarts_from_projection() -
 
     def run_joint(request, **_kwargs):
         requests.append(request)
-        return tuple(object() for _item in request.problem.dataset_ids)
+        return _stub_joint_searches(request)
 
     def analyze(_problem, _searches, _priors, **_options):
         return first_joint if len(requests) == 1 else second_joint
@@ -474,7 +489,6 @@ def test_joint_projection_uses_owned_member_residuals_for_release_and_status() -
         _prefit(prepared[1], 1.0),
     )
     harness = _JointProjectionHarness(
-        ((object(), object()), (object(), object())),
         (
             (_fit_result(prepared[0], 0.8), _fit_result(prepared[1], 0.9)),
             (_fit_result(prepared[0], 0.7), _fit_result(prepared[1], 0.8)),
@@ -677,7 +691,7 @@ def test_isolated_group_expands_qualified_joint_checkpoints_to_input_order() -> 
 
     def run_joint(request, *, checkpoint, **_kwargs):
         checkpoint(("left-checkpoint", "middle-checkpoint"))
-        return tuple(object() for _item in request.problem.dataset_ids)
+        return _stub_joint_searches(request)
 
     def retry(item, **_kwargs):
         return fitting.AutomaticPreparedResult(

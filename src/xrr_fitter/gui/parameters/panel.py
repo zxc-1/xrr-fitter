@@ -22,6 +22,7 @@ from xrr_fitter.gui.document import ProjectDocument
 from xrr_fitter.gui.parameters.constraints import ConstraintEditor
 from xrr_fitter.gui.parameters.disposition import ParameterDisposition
 from xrr_fitter.gui.parameters.grouping import bulk_densities, component_captions, group_key
+from xrr_fitter.gui.parameters.initials import current_setting, declared_initial, edited_setting, result_initial
 from xrr_fitter.gui.parameters.sharing import SharingEditor
 from xrr_fitter.gui.parameters.table import (
     FREEDOM_BY_CHECK_STATE,
@@ -30,6 +31,7 @@ from xrr_fitter.gui.parameters.table import (
     VALUE_COLUMNS,
     ParameterTable,
 )
+from xrr_fitter.gui.parameters.temporary_bounds import TemporaryBoundsController
 from xrr_fitter.gui.studio_widgets import ToggleSwitch
 
 # Wash of the error color behind a cell whose entered bound is self-inconsistent.
@@ -134,6 +136,16 @@ class ParametersPanel(QWidget):
         self.status_label.setObjectName("parameterStatus")
         self.status_label.setProperty("mutedText", True)
         self.status_label.setWordWrap(True)
+        self._temporary_bounds_controller = TemporaryBoundsController(
+            document,
+            lambda: self._definitions,
+            self._dataset,
+            self._commit_settings,
+            self.status_label.setText,
+        )
+        bound_actions = self._temporary_bounds_controller.create_actions(
+            self, self.open_temporary_bounds_dialog, self.restore_temporary_bounds
+        )
         tabs = QTabWidget()
         tabs.setObjectName("parameterTabs")
         tabs.addTab(self.parameter_table, "参数")
@@ -144,6 +156,7 @@ class ParametersPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme.SPACE_SM)
         layout.addWidget(self.expert_toggle)
+        layout.addLayout(bound_actions)
         # ``disposition`` 不在这个面板的布局里：设计稿帧③ 把三档与两枚徽标画在右栏「参数化」
         # 那一段（HTML 711-720），而这张表在画布列的「参数总览」卡里。它仍归这个面板所有——
         # 接线、锁定回写都在这里——只是由 ``window_layout`` 挂到右栏那一段去。
@@ -161,6 +174,7 @@ class ParametersPanel(QWidget):
         self.parameter_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.parameter_table.customContextMenuRequested.connect(self._show_row_context_menu)
         document.project_changed.connect(self._refresh)
+        document.document_replaced.connect(self._clear_temporary_bounds)
         self._refresh()
 
     @property
@@ -203,10 +217,14 @@ class ParametersPanel(QWidget):
         freedom: api.ParameterFreedom,
     ) -> bool:
         self._definition(name)
-        setting = api.ParameterSetting(name, initial, lower, upper, freedom)
+        return self._commit_setting(api.ParameterSetting(name, initial, lower, upper, freedom, initial_source="user"))
+
+    def _commit_setting(self, setting: api.ParameterSetting) -> bool:
         dataset_id = self._require_active_dataset_id()
         dataset = self._dataset(dataset_id)
-        settings = self._with_setting(dataset.parameter_settings, setting)
+        return self._commit_settings(dataset_id, self._with_setting(dataset.parameter_settings, setting))
+
+    def _commit_settings(self, dataset_id: str, settings: tuple[api.ParameterSetting, ...]) -> bool:
         current = self.document.project
         updated = api.set_parameter_settings(current, dataset_id, settings)
         if updated is current:
@@ -239,6 +257,25 @@ class ParametersPanel(QWidget):
             freedom=freedom,
         )
 
+    def temporary_bounds_preview(self, percent: float) -> tuple[tuple[str, str, float, float, float, bool], ...]:
+        """Return eligible structure rows and their clipped temporary windows."""
+        return self._temporary_bounds_controller.preview(percent)
+
+    def apply_temporary_bounds(self, percent: float = 5.0) -> bool:
+        return self._temporary_bounds_controller.apply(percent, self.temporary_bounds_preview)
+
+    def has_temporary_bounds(self) -> bool:
+        return self._temporary_bounds_controller.has_changes()
+
+    def restore_temporary_bounds(self) -> bool:
+        return self._temporary_bounds_controller.restore()
+
+    def open_temporary_bounds_dialog(self) -> None:
+        self._temporary_bounds_controller.open_dialog(self)
+
+    def _clear_temporary_bounds(self) -> None:
+        self._temporary_bounds_controller.clear()
+
     def set_expert_mode(self, enabled: bool) -> bool:
         current = self.document.project
         updated = api.set_expert_mode(current, enabled)
@@ -261,16 +298,7 @@ class ParametersPanel(QWidget):
         retained = tuple(value for value in dataset.parameter_settings if value.name != name)
         if len(retained) == len(dataset.parameter_settings):
             return False
-        current = self.document.project
-        updated = api.set_parameter_settings(current, dataset_id, retained)
-        if updated is current:
-            return False
-        self.document.replace_project(updated)
-        self.settings_changed.emit(
-            dataset_id,
-            self._dataset(dataset_id).parameter_settings,
-        )
-        return True
+        return self._commit_settings(dataset_id, retained)
 
     def apply_sharing_rules(self, rules) -> bool:
         return self.sharing_editor.apply_rules(rules)
@@ -370,6 +398,8 @@ class ParametersPanel(QWidget):
             handlers.update(
                 {
                     "resetParameterAction": lambda: self._reset_parameter_row(name),
+                    "resetInitialAction": lambda: self._apply_initial(name, "default"),
+                    "useResultInitialAction": lambda: self._apply_initial(name, "result"),
                     "editPriorAction": lambda: self._edit_prior_row(name),
                     "clearPriorAction": lambda: self._clear_prior_row(name),
                 }
@@ -378,15 +408,21 @@ class ParametersPanel(QWidget):
 
     def _row_context_menu(self, name: str) -> QMenu:
         definition = self._definition(name)
+        dataset = self._dataset(self._require_active_dataset_id())
         menu = QMenu(self.parameter_table)
-        reset = menu.addAction("恢复默认值")
+        initial = menu.addAction("恢复默认初值")
+        initial.setObjectName("resetInitialAction")
+        result = menu.addAction("从已采用的拟合结果回填本行初值")
+        result.setObjectName("useResultInitialAction")
+        result.setEnabled(result_initial(self.document.project, dataset, definition) is not None)
+        reset = menu.addAction("重置整行参数")
         reset.setObjectName("resetParameterAction")
         edit_prior = menu.addAction("编辑先验")
         edit_prior.setObjectName("editPriorAction")
         clear_prior = menu.addAction("清除先验")
         clear_prior.setObjectName("clearPriorAction")
         if definition.constrained:
-            for action in (reset, edit_prior, clear_prior):
+            for action in (initial, result, reset, edit_prior, clear_prior):
                 action.setEnabled(False)
                 action.setToolTip(CONSTRAINT_CONTEXT_TOOLTIP)
         menu.addSeparator()
@@ -420,14 +456,10 @@ class ParametersPanel(QWidget):
             return False
         merged = dict(settings)
         merged.update((setting.name, setting) for setting in changed)
-        current = self.document.project
-        updated = api.set_parameter_settings(current, dataset_id, tuple(merged.values()))
-        if updated is current:
+        if not self._commit_settings(dataset_id, tuple(merged.values())):
             return False
-        self.document.replace_project(updated)
         verb = "固定" if freedom is api.ParameterFreedom.FIXED else "放开"
         self.status_label.setText(f"已{verb}这一组的 {len(changed)} 个参数")
-        self.settings_changed.emit(dataset_id, self._dataset(dataset_id).parameter_settings)
         return True
 
     def _group_changes(
@@ -459,6 +491,24 @@ class ParametersPanel(QWidget):
         parameter = next((row for row in rows if table.row_names[row]), rows[0])
         table.setCurrentCell(parameter, 0)
         table.scrollToItem(table.item(rows[0], 0), QAbstractItemView.ScrollHint.PositionAtTop)
+
+    def _apply_initial(self, name: str, source: str) -> None:
+        dataset = self._dataset(self._require_active_dataset_id())
+        definition = self._definition(name)
+        setting = current_setting(dataset, definition)
+        try:
+            if source == "default":
+                value = declared_initial(self.document.project, dataset, name)
+            else:
+                value = result_initial(self.document.project, dataset, definition)
+                if value is None:
+                    raise ValueError("没有可回填的拟合结果")
+            problem = bounds_problem(value, setting.lower, setting.upper)
+            if problem is not None:
+                raise ValueError(problem)
+            self._commit_setting(replace(setting, initial=value, initial_source=source))
+        except (KeyError, OSError, ValueError) as error:
+            self.status_label.setText(str(error))
 
     def _reset_parameter_row(self, name: str) -> None:
         try:
@@ -525,19 +575,16 @@ class ParametersPanel(QWidget):
         if problem is not None:
             # Keep the user's entry on screen and point at the offending bound
             # instead of silently reverting the whole row on a fixable typo.
-            self._mark_row_invalid(row, problem)
+            with QSignalBlocker(self.parameter_table):
+                self._mark_row_invalid(row, problem)
             return
         # Boundary is consistent; submit normally. The resulting project_changed
         # signal triggers _refresh() which rebuilds the table, clearing any stale
         # red highlights from earlier edits automatically.
         try:
-            self.set_display_parameter(
-                name,
-                initial=values[0],
-                lower=values[1],
-                upper=values[2],
-                freedom=freedom,
-            )
+            dataset = self._dataset(self._require_active_dataset_id())
+            previous = current_setting(dataset, self._definition(name))
+            self._commit_setting(edited_setting(self.parameter_table, previous, values, freedom, item.column()))
         except (KeyError, ValueError) as error:
             self._refresh()
             self.status_label.setText(str(error))
@@ -583,6 +630,7 @@ class ParametersPanel(QWidget):
             captions=self._component_captions(dataset_id),
             freedom=self._freedom_map(dataset_id),
             intervals=self._range_intervals(dataset_id),
+            initial_sources=self._initial_source_map(dataset_id),
             densities=bulk_densities(self._dataset(dataset_id).structure),
         )
         # The row count is legible from the table itself, so the status line
@@ -610,6 +658,9 @@ class ParametersPanel(QWidget):
             for setting in self._dataset(dataset_id).parameter_settings
             if setting.freedom is api.ParameterFreedom.RANGE_ONLY
         }
+
+    def _initial_source_map(self, dataset_id: str) -> dict[str, str | None]:
+        return {setting.name: setting.initial_source for setting in self._dataset(dataset_id).parameter_settings}
 
     def _component_captions(self, dataset_id: str) -> dict[str, str]:
         return component_captions(self._dataset(dataset_id).structure)

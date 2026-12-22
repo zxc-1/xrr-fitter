@@ -26,6 +26,11 @@ class _FakeJob:
     def __init__(self, events: tuple[api.OperationEvent, ...]) -> None:
         self._events = events
         self.is_running = True
+        self.accepted: list[api.ProjectFitResult] = []
+
+    def accept_fit_result(self, result: api.ProjectFitResult) -> api.ProjectFitResult:
+        self.accepted.append(result)
+        return result
 
     def poll(self) -> tuple[api.OperationEvent, ...]:
         events, self._events = self._events, ()
@@ -245,6 +250,7 @@ def test_fit_completion_projects_result_and_updates_operation_actions(
     window.fit_panel.controller.poll_now()
 
     assert window.document.project is fitted
+    assert len(job.accepted) == 1 and job.accepted[0] is result
     assert window.result_panel.candidate_count() == 2
     assert window.plot_panel.selected_candidate_id() == "candidate-a"
     assert not _actions(window)["cancelFitAction"].isEnabled()

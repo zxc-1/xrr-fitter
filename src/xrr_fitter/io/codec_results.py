@@ -32,6 +32,7 @@ from xrr_fitter.io.codec_inference import (
     residual_from_dict,
     residual_to_dict,
 )
+from xrr_fitter.io.codec_search import search_evidence_from_list, search_evidence_to_list
 from xrr_fitter.model.analysis import (
     ConfidenceClass,
     FitResult,
@@ -41,7 +42,9 @@ from xrr_fitter.model.analysis import (
     SldUncertaintyBands,
     UncertaintyReport,
 )
+from xrr_fitter.model.fit_intent import FitExecution, FitReplay
 from xrr_fitter.model.fitting import FitCheckpoint
+from xrr_fitter.model.search import RefinementDecision
 
 
 def _profile_to_dict(value: ParameterProfile) -> dict[str, object]:
@@ -348,6 +351,105 @@ def _uncertainty_from_dict(value: object) -> UncertaintyReport | None:
     )
 
 
+def execution_to_dict(value: FitExecution) -> dict[str, object]:
+    payload = {
+        "version": 1,
+        "strategy": value.strategy,
+        "batch_fit_mode": value.batch_fit_mode,
+        "automatic": value.automatic,
+        "executed_stages": list(value.executed_stages),
+        "declared_sources": dict(value.declared_sources),
+    }
+    if value.history_id is not None:
+        payload.update(history_id=value.history_id, history_initials=dict(value.history_initials))
+    if value.history_alternatives:
+        payload["history_alternatives"] = [
+            {"history_id": key, "initials": dict(values)} for key, values in value.history_alternatives
+        ]
+    if value.preview is not None:
+        payload["preview"] = value.preview
+    if value.decisions:
+        payload["decisions"] = [
+            {**d.summary(), "search_evidence": search_evidence_to_list(d.search_evidence)} for d in value.decisions
+        ]
+    if replay := value.replay:
+        payload.update(
+            version=2,
+            replay={
+                "seed": replay.seed,
+                "members": list(replay.members),
+                "roles": list(replay.roles),
+                "candidate_ids": list(replay.candidate_ids),
+                "sharing_sha256": replay.sharing_sha256,
+                "owner_sha256": replay.owner_sha256,
+            },
+        )
+    return payload
+
+
+def _replay_from_dict(item):
+    version = item["version"]
+    if type(version) is not int or version not in (1, 2) or ("replay" in item) != (version == 2):
+        raise ProjectSchemaError("unsupported fit execution version")
+    if version == 1:
+        return None
+    required = {"seed", "members", "roles", "candidate_ids", "sharing_sha256", "owner_sha256"}
+    values = dict(_mapping(item["replay"], required, "execution replay"))
+    for name in ("members", "roles", "candidate_ids"):
+        values[name] = tuple(_sequence(values[name], f"execution {name}"))
+    return FitReplay(**values)
+
+
+def _history_alternatives(item):
+    for value in _sequence(item.get("history_alternatives", []), "history alternatives"):
+        row = _mapping(value, {"history_id", "initials"}, "history alternative")
+        if not isinstance(row["initials"], dict) or not isinstance(row["history_id"], str):
+            raise ProjectSchemaError("invalid history alternative")
+        yield row["history_id"], tuple(row["initials"].items())
+
+
+def _execution_decision(raw):
+    totals = {"optimizer_nfev", "optimizer_nfev_limit", "remaining_nfev"}
+    fields = {"stage", "members", "reasons", "raw_reasons", "action", "search_evidence"} | totals
+    row = _mapping(raw, fields, "execution decision")
+    value = RefinementDecision(
+        row["stage"],
+        tuple(_sequence(row["members"], "decision members")),
+        tuple(_sequence(row["reasons"], "decision reasons")),
+        search_evidence_from_list(row["search_evidence"]),
+        tuple(tuple(_sequence(r, "member reasons")) for r in _sequence(row["raw_reasons"], "decision raw reasons")),
+    )
+    if any(type(row[k]) is not int for k in totals) or any(row[k] != v for k, v in value.summary().items()):
+        raise ProjectSchemaError("inconsistent fit execution decision")
+    return value
+
+
+def _execution_from_dict(raw) -> FitExecution:
+    required = {"version", "strategy", "batch_fit_mode", "automatic", "executed_stages", "declared_sources"}
+    optional = {"history_id", "history_initials", "history_alternatives", "replay", "preview", "decisions"}
+    item = _mapping(raw, required, "fit execution", optional)
+    if "preview" in item and not isinstance(item["preview"], bool):
+        raise ProjectSchemaError("fit execution preview must be boolean")
+    sources, initials = item["declared_sources"], item.get("history_initials", {})
+    if not isinstance(sources, dict) or not isinstance(initials, dict):
+        raise ProjectSchemaError("execution parameter mappings must be JSON objects")
+    if ("history_id" in item) != bool(initials) or ("history_initials" in item) != bool(initials):
+        raise ProjectSchemaError("execution history is incomplete")
+    return FitExecution(
+        item["strategy"],
+        item["batch_fit_mode"],
+        item["automatic"],
+        tuple(_sequence(item["executed_stages"], "executed stages")),
+        tuple(sources.items()),
+        item.get("history_id"),
+        tuple(initials.items()),
+        _replay_from_dict(item),
+        preview=item.get("preview"),
+        history_alternatives=tuple(_history_alternatives(item)),
+        decisions=tuple(_execution_decision(d) for d in _sequence(item.get("decisions", []), "execution decisions")),
+    )
+
+
 def fit_result_to_dict(value: FitResult | None) -> dict[str, object] | None:
     """Encode one complete final fit graph using R22 field names."""
     if value is None:
@@ -367,6 +469,7 @@ def fit_result_to_dict(value: FitResult | None) -> dict[str, object] | None:
         "region_weights": _real_array_to_list(value.region_weights),
         "uncertainty": _uncertainty_to_dict(value.uncertainty),
         "classification_evidence": list(value.classification_evidence),
+        **({"execution": execution_to_dict(value.execution)} if value.execution is not None else {}),
         **({"skipped_stages": list(value.skipped_stages)} if value.skipped_stages else {}),
     }
 
@@ -394,7 +497,7 @@ def fit_result_from_dict(value: object) -> FitResult | None:
         "region_weights",
         "uncertainty",
     }
-    payload = _mapping(value, required, "fit result", {"classification_evidence", "skipped_stages"})
+    payload = _mapping(value, required, "fit result", {"classification_evidence", "skipped_stages", "execution"})
     candidates = tuple(_candidate_from_dict(item) for item in _sequence(payload["candidates"], "fit candidates"))
     return FitResult(
         parameter_definitions=tuple(
@@ -414,6 +517,7 @@ def fit_result_from_dict(value: object) -> FitResult | None:
         region_weights=_real_array_from_list(payload["region_weights"]),
         uncertainty=_uncertainty_from_dict(payload["uncertainty"]),
         classification_evidence=_classification_evidence(payload),
+        execution=_execution_from_dict(payload["execution"]) if "execution" in payload else None,
         skipped_stages=tuple(_sequence(payload.get("skipped_stages", []), "skipped stages")),
     )
 
@@ -436,6 +540,7 @@ def _checkpoint_to_dict(value: FitCheckpoint | None) -> dict[str, object] | None
             value.candidates,
         ),
         "joint_layout_fingerprint": value.joint_layout_fingerprint,
+        **({"execution": execution_to_dict(value.execution)} if value.execution is not None else {}),
         **({"skipped_stages": list(value.skipped_stages)} if value.skipped_stages else {}),
     }
 
@@ -459,7 +564,7 @@ def _checkpoint_from_dict(value: object) -> FitCheckpoint | None:
         value,
         required,
         "fit checkpoint",
-        {"joint_layout_fingerprint", "skipped_stages"},
+        {"joint_layout_fingerprint", "skipped_stages", "execution"},
     )
     candidates = tuple(_candidate_from_dict(item) for item in _sequence(payload["candidates"], "checkpoint candidates"))
     return FitCheckpoint(
@@ -474,5 +579,6 @@ def _checkpoint_from_dict(value: object) -> FitCheckpoint | None:
         runtime_warnings=tuple(_sequence(payload["runtime_warnings"], "runtime warnings")),
         stage_summaries=_stages_from_list(payload["stage_summaries"], candidates),
         joint_layout_fingerprint=payload.get("joint_layout_fingerprint", ""),
+        execution=_execution_from_dict(payload["execution"]) if "execution" in payload else None,
         skipped_stages=tuple(_sequence(payload.get("skipped_stages", []), "skipped stages")),
     )

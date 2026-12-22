@@ -1,4 +1,14 @@
-"""Automatic joint qualification and retry preparation."""
+"""Automatic joint qualification and retry preparation.
+
+There are three different decisions here. An independent point may supply a
+start to a joint trial, the joint analysis decides which projections pass,
+and only a shared material supported by all its owners may be used in a retry.
+The first decision never edits the other two or the saved prefit evidence.
+
+For a direct refinement the final ensemble can include earlier work. Check
+the optimizer record against its originating stage, but use the terminal
+ensemble to check selection and the report to check residual ownership.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +28,8 @@ from .common import (
     PreparedDatasetFit,
     ProgressCallback,
 )
-from .sharing import _automatic_material_occurrences
+from .joint_preview import _preview_count_concerns, _preview_eligible
+from .sharing import MaterialKey, _material_keys, _validate_periodic_group
 
 
 def _prefit_isolation_reason(prefit: AutomaticPreparedResult, assess_quality: Callable) -> str | None:
@@ -26,7 +37,13 @@ def _prefit_isolation_reason(prefit: AutomaticPreparedResult, assess_quality: Ca
         return "prefit residual diagnostics unavailable"
     decision = assess_quality(prefit.prepared.problem, prefit.fit_result)
     if not decision.passed:
-        return "prefit quality failed: " + "; ".join(decision.reasons)
+        reasons = decision.reasons
+        if _preview_eligible(prefit, reasons):
+            concerns = _preview_count_concerns(prefit, assess_quality)
+            if not concerns:
+                return None
+            reasons = (*reasons, *concerns)
+        return "prefit quality failed: " + "; ".join(reasons)
     if not prefit.passed:
         return f"prefit quality failed: {prefit.reason}"
     return None
@@ -36,7 +53,7 @@ def _automatic_isolation_reasons(
     prefits: tuple[AutomaticPreparedResult, ...],
     assess_quality: Callable,
 ) -> tuple[str | None, ...]:
-    """Isolate exactly the prefits that the blocking quality decision rejects.
+    """Select joint trial inputs without upgrading a preview's publication status.
 
     Objectives of different curves are not comparable: their noise draws, count
     levels and fringe content differ, so correct fits in one batch spread far more
@@ -185,6 +202,7 @@ def _run_automatic_joint_refinement(
     rules: tuple[SharingRule, ...],
     candidates_by_dataset: dict[str, object],
     *,
+    resume=None,
     progress: ProgressCallback | None,
     cancelled: CancellationProbe | None,
     checkpoint: Callable[[tuple[FitCheckpoint, ...]], None] | None,
@@ -206,9 +224,14 @@ def _run_automatic_joint_refinement(
         tuple(item.problem for item in prepared),
         rules,
     )
-    initial = consensus_joint_vector(problem, candidates_by_dataset)
+    if resume is not None:
+        if problem.layout_fingerprint != resume[0].joint_layout_fingerprint:
+            problem = compile_joint_problem(problem.dataset_ids, problem.problems, _material_only_rules(rules))
+        request = joint_fit_request(problem, resume_checkpoints=resume)
+    else:
+        request = joint_fit_request(problem, initial_unit_vector=consensus_joint_vector(problem, candidates_by_dataset))
     searches = run_joint_fit(
-        joint_fit_request(problem, initial_unit_vector=initial),
+        request,
         cancelled=cancelled,
         progress=progress,
         checkpoint=checkpoint,
@@ -320,17 +343,12 @@ def _automatic_joint_result(
     return AutomaticPreparedResult(prepared, result, decision.passed, reason)
 
 
-def _material_name_by_path(
-    prepared: PreparedDatasetFit,
-) -> dict[str, str]:
-    return {path: material.name for path, material in _automatic_material_occurrences(prepared)}
-
-
 def _accepted_material_values(
     results: tuple[AutomaticPreparedResult, ...],
     material_rules: tuple[SharingRule, ...],
-) -> dict[tuple[str, str], float]:
+) -> dict[MaterialKey, float]:
     donors = {result.prepared.dataset_id: result for result in results if _qualified_material_donor(result)}
+    keys = {dataset_id: _material_keys(donor.prepared) for dataset_id, donor in donors.items()}
     values = {}
     for rule in material_rules:
         if any(member.dataset_id not in donors for member in rule.members):
@@ -340,9 +358,7 @@ def _accepted_material_values(
         parameter = next(
             value for value in donor.fit_result.best_candidate.parameters if value.name == member.parameter_name
         )
-        path, family = member.parameter_name.rsplit(".", 1)
-        material_name = _material_name_by_path(donor.prepared)[path]
-        values[(material_name, family)] = parameter.value
+        values[keys[member.dataset_id][member.parameter_name]] = parameter.value
     return values
 
 
@@ -365,26 +381,24 @@ def _compatible_material_lock(
 
 
 def _isolated_material_locks(
-    prepared: PreparedDatasetFit, material_values: dict[tuple[str, str], float]
+    prepared: PreparedDatasetFit, material_values: dict[MaterialKey, float]
 ) -> dict[str, ParameterSetting]:
     definitions = {definition.name: definition for definition in prepared.problem.parameter_definitions}
     declared = {setting.name: setting for setting in prepared.updated_dataset.parameter_settings}
     replacements = {}
-    for path, material in _automatic_material_occurrences(prepared):
-        for family in ("density_scale", "sld_real_a2", "sld_imag_a2"):
-            value = material_values.get((material.name, family))
-            name = f"{path}.{family}"
-            if value is None or name not in definitions:
-                continue
-            lock = _compatible_material_lock(definitions[name], declared.get(name), value)
-            if lock is not None:
-                replacements[name] = lock
+    for name, key in _material_keys(prepared).items():
+        value = material_values.get(key)
+        if value is None or name not in definitions:
+            continue
+        lock = _compatible_material_lock(definitions[name], declared.get(name), value)
+        if lock is not None:
+            replacements[name] = lock
     return replacements
 
 
 def _locked_material_prepared(
     prepared: PreparedDatasetFit,
-    material_values: dict[tuple[str, str], float],
+    material_values: dict[MaterialKey, float],
     reason: str,
     *,
     compile_fit_problem: Callable,
@@ -441,6 +455,7 @@ def _validated_automatic_joint_inputs(
         raise ValueError("automatic joint inputs must be nonempty and aligned")
     if any(item.dataset_id != prefit.prepared.dataset_id for item, prefit in zip(values, prefit_values, strict=True)):
         raise ValueError("automatic joint dataset order mismatch")
+    _validate_periodic_group(values)
     return values, prefit_values
 
 

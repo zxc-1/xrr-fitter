@@ -13,6 +13,9 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -256,3 +259,67 @@ class PriorDialog(QDialog):
 
     def spec(self) -> api.PriorSpec | None:
         return self._spec
+
+
+class TemporaryBoundsDialog(QDialog):
+    """Preview a narrow window clipped to each current parameter boundary."""
+
+    def __init__(self, preview, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("temporaryBoundsDialog")
+        self.setWindowTitle("临时窄窗")
+        self.setAccessibleName("临时窄窗")
+        self.setModal(True)
+        self._preview = preview
+        self.percent_spin = QDoubleSpinBox()
+        self.percent_spin.setObjectName("temporaryBoundsPercent")
+        self.percent_spin.setRange(0.1, 100.0)
+        self.percent_spin.setDecimals(1)
+        self.percent_spin.setValue(5.0)
+        self.percent_spin.setSuffix(" %")
+        self.preview_table = QTableWidget(0, 4)
+        self.preview_table.setObjectName("temporaryBoundsPreview")
+        self.preview_table.setHorizontalHeaderLabels(("参数", "初值", "有效下限", "有效上限"))
+        self.preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.preview_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.preview_table.horizontalHeader().setStretchLastSection(True)
+        self.message = QLabel("按初值附近的比例生成窄窗，并与当前硬边界取交集。RANGE_ONLY 的 MCMC 先验保持不变。")
+        self.message.setObjectName("temporaryBoundsMessage")
+        self.message.setWordWrap(True)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.setObjectName("temporaryBoundsButtons")
+        localize_standard_buttons(self.buttons, confirm="应用临时窄窗")
+        style_dialog_buttons(self.buttons)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self.percent_spin.valueChanged.connect(self._refresh)
+        layout = QVBoxLayout(self)
+        field_row = QHBoxLayout()
+        field_row.addWidget(QLabel("窗口比例"))
+        field_row.addWidget(self.percent_spin)
+        field_row.addStretch(1)
+        layout.addLayout(field_row)
+        layout.addWidget(self.message)
+        layout.addWidget(self.preview_table)
+        layout.addWidget(self.buttons)
+        self._refresh()
+
+    def _refresh(self, *_args: object) -> None:
+        rows = self._preview(self.percent_spin.value())
+        self.preview_table.setRowCount(len(rows))
+        valid_count = 0
+        for row_index, (_name, label, initial, lower, upper, valid) in enumerate(rows):
+            values = (
+                label,
+                f"{initial:.8g}",
+                f"{lower:.8g}" if valid else "无解",
+                f"{upper:.8g}" if valid else "无解",
+            )
+            for column, value in enumerate(values):
+                self.preview_table.setItem(row_index, column, QTableWidgetItem(value))
+            valid_count += int(valid)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(rows) and valid_count == len(rows))
+        if not rows:
+            self.message.setText("当前没有可应用临时窄窗的自由结构参数。")
+        elif valid_count != len(rows):
+            self.message.setText("至少一个参数与当前边界没有可用交集；请调整比例或边界。")

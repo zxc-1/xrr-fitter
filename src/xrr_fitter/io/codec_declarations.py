@@ -12,6 +12,7 @@ from xrr_fitter.io.codec_common import (
     _sequence,
 )
 from xrr_fitter.model.data import BeamSpec, DataColumnMapping
+from xrr_fitter.model.fit_intent import FIT_INTENTS
 from xrr_fitter.model.fitting import (
     ConfidenceThresholds,
     FitConfig,
@@ -145,6 +146,7 @@ def _fit_config_to_dict(value: FitConfig) -> dict[str, object]:
     }
     if value.skip_profiles:
         payload["skip_profiles"] = True
+    payload.update({key: getattr(value, key) for key in FIT_INTENTS if getattr(value, key) is not None})
     return payload
 
 
@@ -168,7 +170,10 @@ def _fit_config_from_dict(value: object) -> FitConfig:
         "downsample_rule_version",
         "jacobian_version",
     }
-    payload = _mapping(value, fields, "fit_config", {"skip_profiles"})
+    payload = _mapping(value, fields, "fit_config", {"skip_profiles", *FIT_INTENTS})
+    for key in FIT_INTENTS.keys() & payload.keys():
+        if payload[key] is None:
+            raise ProjectSchemaError(f"fit_config.{key} cannot be null")
     if "skip_profiles" in payload and not isinstance(payload["skip_profiles"], bool):
         raise ProjectSchemaError("fit_config.skip_profiles must be a boolean")
     budget_fields = set(SearchBudget.__dataclass_fields__)

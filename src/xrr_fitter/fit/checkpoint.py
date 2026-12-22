@@ -9,6 +9,7 @@ from hashlib import sha256
 
 import numpy as np
 
+from xrr_fitter.model.fit_intent import FIT_INTENTS
 from xrr_fitter.model.fitting import FitCandidate, FitCheckpoint, FitStageSummary
 
 
@@ -22,6 +23,8 @@ class CheckpointIdentity:
 
 
 POST_FREEZE_OMITTED_DEFAULTS: dict[tuple[str, str], object] = {
+    **{("FitConfig", key): None for key in FIT_INTENTS},
+    ("ParameterSetting", "initial_source"): None,
     ("ParameterDefinition", "prior"): None,
     ("ParameterDefinition", "constrained"): False,
     ("ConfidenceThresholds", "prior_conflict_sigmas"): 3.0,

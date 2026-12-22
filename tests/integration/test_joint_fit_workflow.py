@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -288,6 +289,29 @@ def test_joint_fit_workflow_publishes_one_aligned_result_transaction() -> None:
     assert report.bootstrap_evidence.attempted_count == 1
     assert report.bootstrap_evidence.confidence_level is None
     assert report.bootstrap_evidence.intervals == ()
+
+
+def test_qualified_automatic_joint_skips_both_global_solvers(tmp_path, monkeypatch):
+    from xrr_fitter.fit import joint_pipeline, stages
+
+    project = _automatic_joint_project(tmp_path)
+    config = project.fit_config
+    budget = replace(config.budget, local_min_nfev=70)
+    project = api.set_fit_config(project, replace(config, budget=budget, profile_steps=5))
+    single = Mock(wraps=stages.solve_global)
+    joint = Mock(wraps=joint_pipeline._solve_joint_global)
+    monkeypatch.setattr(stages, "solve_global", single)
+    monkeypatch.setattr(joint_pipeline, "_solve_joint_global", joint)
+
+    outcome = api.fit_project(
+        project, batch_fit_mode="auto-joint", strategy="smart", history_write=False, history_read=False
+    )
+
+    assert (single.call_count, joint.call_count) == (0, 0)
+    assert _automation_roles(outcome.updated_project.datasets) == {AutomaticRole.JOINT}
+    assert {d.automation.status for d in outcome.updated_project.datasets} == {AutomaticStatus.PASSED}
+    assert [row.fit_result.confidence for row in outcome.datasets] == [api.ConfidenceClass.TRUSTED] * 2
+    assert {row.fit_result.execution.executed_stages for row in outcome.datasets} == {("local", "multistart")}
 
 
 @pytest.mark.parametrize("batch_mode", ("independent", "joint"))

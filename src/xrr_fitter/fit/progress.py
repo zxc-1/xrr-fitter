@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import numpy as np
+
 from xrr_fitter.fit.candidates import best_candidate_index
 from xrr_fitter.model.fitting import FitCandidate, FitProgress
 from xrr_fitter.model.progress import downsampled_preview
@@ -57,3 +59,50 @@ def best_preview_candidate(
     """Return the current incumbent used by live progress only."""
     winner = best_candidate_index(candidates)
     return None if winner is None else candidates[winner]
+
+
+def preview_tracker(screened: bool) -> Callable[[FitCandidate], FitCandidate]:
+    """Keep score and curve together when successive screen leaders reverse exact rank."""
+    incumbent: FitCandidate | None = None
+
+    def observe(candidate: FitCandidate) -> FitCandidate:
+        nonlocal incumbent
+        if not screened or incumbent is None or candidate.objective < incumbent.objective:
+            incumbent = candidate
+        return incumbent
+
+    return observe
+
+
+def generation_progress(
+    progress: Callable[[FitProgress], None] | None,
+    dataset_id: str | None,
+    stage: str,
+    index: int,
+    total: int,
+    publish: Callable[[np.ndarray], FitCandidate],
+    *,
+    screened: bool,
+) -> Callable[[np.ndarray, float, int, int], None] | None:
+    """Bind tracking to one DE launch. Never expose its trial energies as full scores."""
+    if progress is None:
+        return None
+    preview_for = preview_tracker(screened)
+    label = "launch" if stage == "B" else "seed"
+
+    def report(unit: np.ndarray, cost: float, generation: int, nfev: int) -> None:
+        preview = preview_for(publish(unit))
+        emit_progress(
+            progress,
+            dataset_id,
+            stage,
+            index + 1,
+            total,
+            preview.objective if screened else cost,
+            f"DE generation ({label} {index + 1})",
+            preview,
+            iteration=generation,
+            nfev=nfev,
+        )
+
+    return report

@@ -5,16 +5,22 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 
-from xrr_fitter.fit.joint_candidates import joint_candidate_vectors
+from xrr_fitter.fit.joint_candidates import (
+    joint_candidate_vectors,
+)
+from xrr_fitter.fit.joint_candidates import (
+    joint_summary as _summary,
+)
+from xrr_fitter.fit.joint_candidates import (
+    project_candidate as _project_candidate,
+)
 from xrr_fitter.fit.joint_pipeline import (
     JointFitRequest,
     _JointState,
-    _local_budget,
-    _project_candidate,
     _result_tuple,
-    _summary,
 )
 from xrr_fitter.fit.joint_problem import JointFitProblem
+from xrr_fitter.fit.joint_refinement import local_budget as _local_budget
 from xrr_fitter.fit.joint_solvers import poll, solve_joint
 from xrr_fitter.model.fitting import FitSearchResult, candidate_selection_objective
 from xrr_fitter.model.search import SearchAllocation, SearchEvidence

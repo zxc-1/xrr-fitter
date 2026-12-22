@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import xrr_fitter.api as api
-from xrr_fitter.cli import exit_codes
+from xrr_fitter.cli import exit_codes, fit_summary
 from xrr_fitter.cli import progress as progress_module
 
 
@@ -38,17 +38,29 @@ def _save_project_or_error(project: api.XrrProject, path: str | Path) -> None:
         raise CommandError(f"工程写回失败：{error}", exit_codes.INVALID_INPUT) from error
 
 
-def _require_fresh_sources(project: api.XrrProject) -> None:
+def _source_validation(project: api.XrrProject, import_batch_id: str | None) -> api.ProjectValidation:
     validation = api.inspect_sources(project)
+    if import_batch_id is None:
+        return validation
+    outside = {d.dataset_id for d in project.datasets if d.automation.import_batch_id != import_batch_id}
+    return replace(
+        validation,
+        datasets=tuple(item for item in validation.datasets if item.dataset_id not in outside),
+        issues=tuple(item for item in validation.issues if item.dataset_id not in outside),
+    )
+
+
+def _require_fresh_sources(project: api.XrrProject, *, import_batch_id: str | None = None) -> None:
+    validation = _source_validation(project, import_batch_id)
     if not validation.valid:
         detail = "；".join(item.message for item in validation.issues) or "源文件校验失败"
         raise CommandError(detail, exit_codes.STALE_SOURCE)
 
 
-def _progress_sink(as_json: bool) -> Callable[[api.FitProgress], None]:
+def _progress_sink(as_json: bool) -> Callable[..., None]:
     if as_json:
-        return lambda event: print(progress_module.render_json(event), flush=True)
-    return lambda event: print(progress_module.render_text(event), file=sys.stderr, flush=True)
+        return lambda event, **context: print(progress_module.render_json(event, **context), flush=True)
+    return lambda event, **context: print(progress_module.render_text(event, **context), file=sys.stderr, flush=True)
 
 
 def _noise_mode_message(noise_model: str) -> str:
@@ -77,64 +89,86 @@ def run_validate(arguments) -> int:
 def run_fit(arguments) -> int:
     """Run the fit pipeline, resuming automatically from any stored checkpoint."""
     project = _load(arguments.project)
-    _require_fresh_sources(project)
     if arguments.noise_model is not None:
         project = api.set_fit_config(project, replace(project.fit_config, noise_model=arguments.noise_model))
     if getattr(arguments, "skip_profiles", False):
         project = api.set_fit_config(project, replace(project.fit_config, skip_profiles=True))
+    screen = getattr(arguments, "experimental_resolution_screen", None)
+    if screen is not None:
+        config = replace(project.fit_config, resolution_screen="grid-gh-v1" if screen else None)
+        project = api.set_fit_config(project, config)
+    batch_id = fit_summary.frozen_automatic_batch(project)
+    _require_fresh_sources(project, import_batch_id=batch_id)
     print(_noise_mode_message(project.fit_config.noise_model), file=sys.stderr, flush=True)
+    if project.fit_config.resolution_screen is not None:
+        print(
+            f"已开启实验性分辨率筛选（{project.fit_config.resolution_screen}）。"
+            "仅在独立单片全局搜索的 A/B/E 阶段满足条件时使用。联合和局部拟合始终精确，最终候选均做精确复评。",
+            file=sys.stderr,
+            flush=True,
+        )
+    context = fit_summary.search_context(
+        project, arguments.auto, getattr(arguments, "strategy", None), getattr(arguments, "batch_fit", None)
+    )
     sink = _progress_sink(arguments.json_progress)
-    result = _fit_result(project, arguments, sink)
+    trace = progress_module.SearchTrace(sink, **context) if context else None
+    result = _fit_result(project, arguments, trace or sink)
     if arguments.output is not None:
         _save_project_or_error(result.updated_project, arguments.output)
+    _print_fit_summaries(result, as_json=arguments.json_progress, trace=trace, import_batch_id=batch_id)
+    return exit_codes.fit_exit_code(result, import_batch_id=batch_id)
+
+
+def _print_fit_warnings(result, import_batch_id):
     for warning in result.warning_messages:
         print(warning, file=sys.stderr)
-    _print_fit_summaries(result, as_json=arguments.json_progress)
-    return exit_codes.fit_exit_code(result)
-
-
-def _fit_summary(result, item):
-    dataset = next(value for value in result.updated_project.datasets if value.dataset_id == item.dataset_id)
-    candidate = item.fit_result.best_candidate
-    parameters = () if candidate is None else candidate.parameters
-    return {
-        "type": "fit_summary",
-        "dataset_id": item.dataset_id,
-        "status": dataset.automation.status.value if result.mode == "automatic" else "manual",
-        "confidence": item.fit_result.confidence.value,
-        "thickness_a": {value.name: value.value for value in parameters if value.name.endswith(".thickness_a")},
-    }
-
-
-def _print_fit_summaries(result, *, as_json):
     if result.mode == "automatic":
-        for dataset in exit_codes.unpublished_automatic_issues(result):
+        for dataset in exit_codes.unpublished_automatic_issues(result, import_batch_id=import_batch_id):
             state = dataset.automation
             reason = f"（{state.reason_text}）" if state.reason_text else ""
             print(f"{dataset.dataset_id}: 本次未发布，当前状态为{state.status_label}{reason}", file=sys.stderr)
+
+
+def _print_summary(summary, as_json):
+    if as_json:
+        print(json.dumps(summary, ensure_ascii=False, allow_nan=False), flush=True)
+    else:
+        print(fit_summary.render_text(summary), flush=True)
+        if summary.get("reasons"):
+            print(f"{summary.get('dataset_id', '作业')}: {', '.join(summary['reasons'])}", file=sys.stderr)
+
+
+def _print_fit_summaries(result, *, as_json, trace: progress_module.SearchTrace | None = None, import_batch_id=None):
+    _print_fit_warnings(result, import_batch_id)
+    context = trace.context if trace else fit_summary.search_context(result.updated_project, result.mode == "automatic")
+    if context and not result.datasets:
+        _print_summary(fit_summary.empty_summary(result, context), as_json)
+    datasets = {dataset.dataset_id: dataset for dataset in result.updated_project.datasets}
     for item in result.datasets:
         if result.mode != "automatic" and (message := item.residual_review_message):
             print(f"{item.dataset_id}: {message}", file=sys.stderr)
-        summary = _fit_summary(result, item)
-        if as_json:
-            print(json.dumps(summary, ensure_ascii=False, allow_nan=False), flush=True)
-        else:
-            layers = ", ".join(f"{name}={value:.8g} Å" for name, value in summary["thickness_a"].items())
-            print(
-                f"{item.dataset_id}\t{summary['status']}\t{summary['confidence']}\t{layers or '厚度不可用'}", flush=True
-            )
+        summary = fit_summary.dataset_summary(result, item, datasets[item.dataset_id], context, trace)
+        _print_summary(summary, as_json)
 
 
 def _fit_result(project, arguments, sink) -> api.ProjectFitResult:
+    options = {}
+    if getattr(arguments, "strategy", None) is not None:
+        options["strategy"] = arguments.strategy
+    if getattr(arguments, "batch_fit", None) is not None:
+        options["batch_fit_mode"] = arguments.batch_fit
+    history = {
+        f"history_{mode}": False for mode in ("read", "write") if getattr(arguments, f"no_history_{mode}", False)
+    }
     if arguments.auto:
         try:
-            return api.fit_automatically(project, progress_callback=sink)
+            return api.fit_automatically(project, progress_callback=sink, **options, **history)
         except (ValueError, TypeError, KeyError) as error:
             raise CommandError(f"自动拟合失败：{error}", exit_codes.INVALID_INPUT) from error
-    readiness = api.preflight_fit(project)
+    readiness = api.preflight_fit(project, **options)
     if not readiness.ready:
         raise CommandError(readiness.message, exit_codes.INVALID_INPUT)
-    return api.fit_project(project, progress_callback=sink)
+    return api.fit_project(project, progress_callback=sink, **options, **history)
 
 
 def run_mcmc(arguments) -> int:

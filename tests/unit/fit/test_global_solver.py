@@ -1,19 +1,36 @@
+"""Replay single and joint DE across serial and concurrent evaluation paths.
+
+Real SciPy calls exercise both the initial map and successive trial maps.
+Trial energy order matters to stagnation, but it is *not* the ordering of the
+final population: selection can keep an older member and promote the winner.
+The returned energies are checked against fresh per-row forward calculations.
+
+The flat-population rendezvous requires four simultaneous worker calls. Its
+timeout is a deadlock guard, not a performance assertion about the host.
+"""
+
 from __future__ import annotations
 
+import pickle
 from dataclasses import replace
 from importlib import import_module
+from threading import Barrier, get_ident
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from tests.support.model_cases import prepared_data, simple_structure
+from tests.unit.fit.test_adaptive_joint_search import _joint_problem
 
 from xrr_fitter.evaluation import encode_physical_vector
+from xrr_fitter.fit import joint_solvers
 from xrr_fitter.fit.feature_grid import feature_grid_indices
+from xrr_fitter.fit.local_search import SearchCancelled, StageSkipped
 from xrr_fitter.fit.problem import compile_fit_problem
 from xrr_fitter.model.fitting import FitConfig, SearchBudget
 from xrr_fitter.model.instrument import InstrumentSpec
 from xrr_fitter.model.parameters import ParameterFreedom, ParameterSetting
+from xrr_fitter.services.parallel import OrderedTaskRunner
 
 
 def _api():
@@ -248,6 +265,174 @@ def test_global_solver_propagates_unexpected_objective_errors(
         )
 
     assert captured.value is sentinel
+
+
+def _de_case(joint):
+    if joint:
+        return _joint_problem(), joint_solvers, "evaluate_joint_vector", joint_solvers.solve_joint_global
+    return _problem(), _api(), "evaluate_vector", _api().solve_global
+
+
+def _de_replay(solve, problem, runner=None):
+    progress = []
+    caller = get_ident()
+
+    def callback(unit, best, generation, nfev):
+        assert get_ident() == caller
+        progress.append((tuple(unit), best, generation, nfev))
+
+    options = {} if solve is joint_solvers.solve_joint_global else {"generation_callback": callback}
+    if runner is not None:
+        options["task_runner"] = runner
+    solved = solve(problem, np.array([0.5]), population=_population(), seed=911, maxiter=4, cancelled=None, **options)
+    return solved, progress
+
+
+def _assert_same_de(first, second):
+    assert first.nfev == second.nfev
+    assert first.stop_reason == second.stop_reason
+    assert first.evaluation.objective == second.evaluation.objective
+    np.testing.assert_array_equal(first.unit_vector, second.unit_vector)
+    np.testing.assert_array_equal(first.population, second.population)
+    np.testing.assert_array_equal(first.population_energies, second.population_energies)
+
+
+@pytest.mark.parametrize("joint", (False, True))
+def test_final_population_energies_have_an_ephemeral_exact_source(joint):
+    problem, module, name, solve = _de_case(joint)
+    solved, _progress = _de_replay(solve, problem)
+    assert solved.evaluated_problem is problem
+    assert not solved.population.flags.writeable
+    assert not solved.population_energies.flags.writeable
+    expected = [getattr(module, name)(problem, row, fit_only=True).objective for row in solved.population]
+    np.testing.assert_array_equal(solved.population_energies, expected)
+    if not joint:
+        assert tuple(expected) != solved.trace[-len(expected) :]
+    restored = pickle.loads(pickle.dumps(solved))
+    assert restored.evaluated_problem is None
+    _assert_same_de(solved, restored)
+
+
+@pytest.mark.parametrize("joint", (False, True))
+@pytest.mark.parametrize("workers", (1, 2, 4, 8))
+def test_real_de_replays_exactly_and_uses_the_allocated_scipy_workers(monkeypatch, joint, workers):
+    problem, module, _name, solve = _de_case(joint)
+    reference, expected_progress = _de_replay(solve, problem)
+    scipy_de = module.differential_evolution
+    observed = []
+
+    def capture(function, bounds, **options):
+        np.testing.assert_array_equal(options["init"], _population())
+        assert options["updating"] == "deferred"
+        assert options["polish"] is False
+        observed.append(options["workers"])
+        return scipy_de(function, bounds, **options)
+
+    monkeypatch.setattr(module, "differential_evolution", capture)
+    with OrderedTaskRunner(workers) as runner:
+        solved, progress = _de_replay(solve, problem, runner.run)
+    assert len(observed) == 1
+    if workers == 1:
+        assert observed[0] == 1
+    else:
+        assert callable(observed[0])
+    assert solved.evaluated_problem is problem
+    assert progress == expected_progress
+    _assert_same_de(reference, solved)
+    if not joint:
+        assert solved.trace == reference.trace
+        assert len(solved.trace) == solved.nfev
+
+
+@pytest.mark.parametrize("joint", (False, True))
+def test_real_flat_de_scores_concurrently_and_stops_after_three_generations(monkeypatch, joint):
+    problem, module, name, solve = _de_case(joint)
+    evaluate = getattr(module, name)
+    caller = get_ident()
+    barrier = Barrier(4, timeout=3)
+    scored = []
+
+    def observed(context, row, *, fit_only=False):
+        if fit_only:
+            scored.append(get_ident())
+            barrier.wait()
+        else:
+            assert get_ident() == caller
+        return evaluate(context, row, fit_only=fit_only)
+
+    monkeypatch.setattr(module, name, observed)
+    with OrderedTaskRunner(4) as runner:
+        solved = solve(
+            problem,
+            np.array([0.5]),
+            population=np.full((8, 1), 0.5),
+            seed=71,
+            maxiter=8,
+            cancelled=None,
+            task_runner=runner.run,
+        )
+    assert len(set(scored)) == 4
+    assert caller not in scored
+    assert solved.nfev == len(scored) == 32
+    assert solved.stop_reason == "three_generation_stagnation"
+
+
+@pytest.mark.parametrize("joint", (False, True))
+@pytest.mark.parametrize("kind", (TypeError, ValueError))
+def test_scipy_map_error_preserves_the_failed_index_and_first_cause(monkeypatch, joint, kind):
+    problem, module, name, solve = _de_case(joint)
+    evaluate = getattr(module, name)
+    cause = kind("bad candidate")
+
+    def fail(context, row, **kwargs):
+        if row[0] == 0.25:
+            raise cause
+        return evaluate(context, row, **kwargs)
+
+    monkeypatch.setattr(module, name, fail)
+    with OrderedTaskRunner(2) as runner:
+        with pytest.raises(RuntimeError, match="candidate 1") as captured:
+            _de_replay(solve, problem, runner.run)
+        assert captured.value.__cause__ is cause
+
+
+@pytest.mark.parametrize("joint", (False, True))
+@pytest.mark.parametrize("kind", (SearchCancelled, StageSkipped))
+def test_scipy_interrupted_generation_has_no_progress_or_final_evaluation(monkeypatch, joint, kind):
+    problem, module, name, solve = _de_case(joint)
+    evaluate = getattr(module, name)
+    caller = get_ident()
+    scored, progress = [], []
+
+    def observed(context, row, *, fit_only=False):
+        assert fit_only
+        scored.append(tuple(row))
+        return evaluate(context, row, fit_only=True)
+
+    def cancelled():
+        assert get_ident() == caller
+        if len(scored) <= len(_population()):
+            return False
+        if kind is StageSkipped:
+            raise StageSkipped("skip")
+        return True
+
+    monkeypatch.setattr(module, name, observed)
+    options = {} if joint else {"generation_callback": lambda *args: progress.append(args)}
+    with OrderedTaskRunner(2) as runner:
+        with pytest.raises(kind):
+            solve(
+                problem,
+                np.array([0.5]),
+                population=_population(),
+                seed=999,
+                maxiter=4,
+                cancelled=cancelled,
+                task_runner=runner.run,
+                **options,
+            )
+    assert len(_population()) < len(scored) <= len(_population()) + 2
+    assert not progress
 
 
 def test_de_population_preserves_the_start_and_local_search_bias() -> None:

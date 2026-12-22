@@ -36,27 +36,33 @@ and parse status retain the full source-row cardinality independently.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from io import BytesIO, StringIO
 from itertools import chain
 from math import isfinite
-from pathlib import PurePosixPath
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from xrr_fitter.io import export_context
 from xrr_fitter.io.codec_declarations import _fit_config_to_dict
 from xrr_fitter.io.codec_results import fit_result_to_dict
 from xrr_fitter.io.export_evidence import (
     PARAMETER_UNCERTAINTY_FIELDS,
     RESIDUAL_METADATA_FIELDS,
+    ExportStatistics,
+    execution_cells,
+    execution_columns,
+    execution_metadata,
     inference_metadata,
     parameter_uncertainty,
     profile_metadata,
+    publication_evidence,
     residual_metadata,
 )
+from xrr_fitter.io.export_manifest import EXPORT_SCHEMA_VERSION, PROJECT_SNAPSHOT_PATH, record_value
 from xrr_fitter.io.project_codec import _dataset_to_dict
 from xrr_fitter.model.analysis import FitResult, UncertaintyReport
 from xrr_fitter.model.data import PreparedData
@@ -71,83 +77,12 @@ WORKBOOK_OPTIONS = {
     "strings_to_urls": False,
     "strings_to_numbers": False,
 }
-EXPORT_SCHEMA_VERSION = 2
-PROJECT_SNAPSHOT_PATH = "project_snapshot.xrrproj.json"
 AUTOMATIC_METADATA_FIELDS = (
     "automatic_status",
     "automatic_status_label",
     "automatic_reason",
     "automatic_reason_text",
 )
-
-
-def _mapping_pairs(values: object) -> tuple[tuple[str, str], ...]:
-    mapping = tuple(tuple(value) for value in values)
-    if any(len(value) != 2 or not value[0] or not value[1] for value in mapping):
-        raise ValueError("directory_mapping must contain nonempty pairs")
-    return mapping
-
-
-def _validate_mapping_uniqueness(mapping: tuple[tuple[str, str], ...]) -> None:
-    identifiers = tuple(value[0] for value in mapping)
-    directories = tuple(value[1] for value in mapping)
-    if len(identifiers) != len(set(identifiers)) or len(directories) != len(set(directories)):
-        raise ValueError("directory_mapping values must be unique")
-
-
-def _direct_child(directory: str) -> bool:
-    path = PurePosixPath(directory)
-    return path.name == directory and directory not in {".", ".."} and "\\" not in directory
-
-
-def _directory_mapping(values: object) -> tuple[tuple[str, str], ...]:
-    mapping = _mapping_pairs(values)
-    _validate_mapping_uniqueness(mapping)
-    if any(not _direct_child(value[1]) for value in mapping):
-        raise ValueError("dataset directories must be direct relative children")
-    return mapping
-
-
-def _validate_export_roots(context: DatasetExportData) -> None:
-    if not isinstance(context.project, XrrProject):
-        raise TypeError("project must be an XrrProject")
-    if not isinstance(context.dataset, DatasetProject):
-        raise TypeError("dataset must be a DatasetProject")
-    if not isinstance(context.data, PreparedData):
-        raise TypeError("data must be PreparedData")
-    if not any(value is context.dataset for value in context.project.datasets):
-        raise ValueError("dataset must belong to project")
-
-
-def _validate_data_identity(context: DatasetExportData) -> None:
-    if context.data.source_sha256 != context.dataset.source_sha256:
-        raise ValueError("prepared data source hash does not match dataset")
-    if context.data.beam != context.dataset.beam:
-        raise ValueError("prepared data beam does not match dataset")
-    observed = tuple(bool(value) for value in context.data.fit_mask)
-    if observed != context.dataset.fit_mask:
-        raise ValueError("prepared data fit mask does not match dataset")
-
-
-def _validate_mapping_order(
-    context: DatasetExportData,
-    mapping: tuple[tuple[str, str], ...],
-) -> None:
-    expected = tuple(value.dataset_id for value in context.project.datasets)
-    if tuple(value[0] for value in mapping) != expected:
-        raise ValueError("directory_mapping must follow project dataset order")
-
-
-def _validate_selected_axis(context: DatasetExportData) -> None:
-    if context.selected.qz_a_inv.size != context.data.two_theta_deg.size:
-        raise ValueError("selected candidate arrays do not align with prepared data")
-
-
-def _validate_selected_ownership(context: DatasetExportData) -> None:
-    if not isinstance(context.selected, FitCandidate):
-        raise TypeError("selected must be a FitCandidate")
-    if not any(value is context.selected for value in context.result.candidates):
-        raise ValueError("selected candidate must belong to persisted result")
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,14 +112,12 @@ class DatasetExportData:
     replay_identity: ExportReplayIdentity
     matching_surface_oxide_rejection: bool
     project_reference: ExportFileRecord
+    statistics: ExportStatistics | None = None
 
     def __post_init__(self) -> None:
-        _validate_export_roots(self)
-        _validate_data_identity(self)
-        mapping = _directory_mapping(self.directory_mapping)
-        _validate_mapping_order(self, mapping)
-        _validate_selected_ownership(self)
-        _validate_selected_axis(self)
+        export_context.validate_source(self.project, self.dataset, self.data)
+        mapping = export_context.directory_mapping(self.project, self.directory_mapping)
+        export_context.validate_selection(self.result, self.selected, self.data)
         if not isinstance(self.replay_identity, ExportReplayIdentity):
             raise TypeError("replay_identity must be an ExportReplayIdentity")
         if not isinstance(self.matching_surface_oxide_rejection, bool):
@@ -211,21 +144,19 @@ class DatasetExportData:
     @property
     def selected_uncertainty(self) -> UncertaintyReport | None:
         report = self.result.uncertainty
-        if report is None or report.candidate_id != self.selected.candidate_id:
+        if self.uncertainty_absent_reason is not None:
             return None
+        if self.mcmc_absent_reason is not None:
+            return replace(report, mcmc=None, sld_bands=None)
         return report
 
     @property
+    def mcmc_absent_reason(self) -> str | None:
+        return export_context.mcmc_absent_reason(self.result.uncertainty, self.selected.candidate_id)
+
+    @property
     def uncertainty_absent_reason(self) -> str | None:
-        report = self.result.uncertainty
-        selected = self.selected.candidate_id
-        if report is None:
-            return "uncertainty not estimated for this fit result"
-        if report.candidate_id is None:
-            return f"uncertainty candidate is unowned: selected={selected}"
-        if report.candidate_id != selected:
-            return f"uncertainty candidate mismatch: selected={selected}, owner={report.candidate_id}"
-        return None
+        return export_context.uncertainty_absent_reason(self.result.uncertainty, self.selected.candidate_id)
 
 
 def _project_dataset_document(context: DatasetExportData) -> dict[str, Any]:
@@ -301,7 +232,7 @@ def _model_residuals_payload(context: DatasetExportData) -> dict[str, object]:
     }
 
 
-def automatic_metadata(context: DatasetExportData) -> dict[str, str | None]:
+def publication_fields(context: DatasetExportData) -> dict[str, str | None]:
     """Keep dataset publication separate from the selected candidate's confidence."""
     automation = context.dataset.automation
     return {
@@ -310,6 +241,14 @@ def automatic_metadata(context: DatasetExportData) -> dict[str, str | None]:
         "automatic_reason": automation.reason,
         "automatic_reason_text": automation.reason_text,
     }
+
+
+def automatic_metadata(context: DatasetExportData) -> dict[str, object]:
+    """Structured publication and execution evidence for JSON and the ORSO header."""
+    fields = {**publication_fields(context), **execution_metadata(context)}
+    if reason := context.mcmc_absent_reason:
+        fields["mcmc_absent_reason"] = reason
+    return fields
 
 
 def _run_info_payload(
@@ -382,20 +321,16 @@ def _convergence_payload(result: FitResult) -> dict[str, object]:
     }
 
 
-def _project_reference(record: ExportFileRecord) -> dict[str, object]:
-    return {
-        "path": record.path,
-        "size": record.size,
-        "sha256": record.sha256,
-    }
-
-
 def dataset_payload(context: DatasetExportData) -> dict[str, object]:
     """Build the complete strict-JSON payload for one selected dataset."""
     if not isinstance(context, DatasetExportData):
         raise TypeError("context must be DatasetExportData")
     dataset_document = _project_dataset_document(context)
-    fit_result, candidates = _candidate_views(context.result)
+    result = context.result
+    report = context.selected_uncertainty
+    if report is not result.uncertainty:
+        result = replace(result, uncertainty=report)
+    fit_result, candidates = _candidate_views(result)
     return {
         "export_schema_version": EXPORT_SCHEMA_VERSION,
         "dataset_id": context.dataset.dataset_id,
@@ -409,7 +344,7 @@ def dataset_payload(context: DatasetExportData) -> dict[str, object]:
         "raw_data": _raw_data_payload(context, dataset_document),
         "model_residuals": _model_residuals_payload(context),
         "fit_result": fit_result,
-        "project": _project_reference(context.project_reference),
+        "project": record_value(context.project_reference),
         "candidates": candidates,
         "convergence": _convergence_payload(context.result),
         "run_info": _run_info_payload(context, dataset_document),
@@ -437,6 +372,7 @@ def dataset_json_bytes(context: DatasetExportData) -> bytes:
 
 
 def _parameter_frame(context: DatasetExportData) -> pd.DataFrame:
+    execution = execution_cells(context, json_text)
     columns = [
         "parameter_name",
         "value",
@@ -445,6 +381,7 @@ def _parameter_frame(context: DatasetExportData) -> pd.DataFrame:
         *RESIDUAL_METADATA_FIELDS,
         *PARAMETER_UNCERTAINTY_FIELDS,
         "inference_json",
+        *execution,
     ]
     report = context.selected_uncertainty
     inference = json_text(inference_metadata(report, context.uncertainty_absent_reason))
@@ -459,6 +396,7 @@ def _parameter_frame(context: DatasetExportData) -> pd.DataFrame:
                 report, value.name, context.uncertainty_absent_reason, dataset_id=context.dataset.dataset_id
             ),
             "inference_json": inference,
+            **execution,
         }
         for value in context.selected.parameters
     ]
@@ -590,6 +528,16 @@ def _raw_data_frame(context: DatasetExportData) -> pd.DataFrame:
     return pd.DataFrame(columns)
 
 
+def _curve_fields(context: DatasetExportData) -> dict[str, object]:
+    if context.result.execution is None:
+        return {}
+    return {
+        "selected_candidate_id": context.selected.candidate_id,
+        "region_weight": context.result.region_weights,
+        "region_label": context.result.region_labels,
+    }
+
+
 def _model_frame(context: DatasetExportData) -> pd.DataFrame:
     selected = context.selected
     size = context.data.two_theta_deg.size
@@ -604,6 +552,7 @@ def _model_frame(context: DatasetExportData) -> pd.DataFrame:
             "fit_included": context.dataset.fit_mask,
             "residuals": selected.residuals,
             **residual_metadata(selected),
+            **_curve_fields(context),
         }
     )
 
@@ -691,7 +640,8 @@ def _run_info_frame(context: DatasetExportData) -> pd.DataFrame:
         "jacobian_version": info["jacobian_version"],
         **residual_metadata(context.selected),
         "inference": json_text(info["inference"]),
-        **automatic_metadata(context),
+        **publication_fields(context),
+        **execution_cells(context, json_text),
     }
     return pd.DataFrame([row])
 
@@ -759,6 +709,8 @@ def _summary_frame(contexts: tuple[DatasetExportData, ...]) -> pd.DataFrame:
         *RESIDUAL_METADATA_FIELDS,
         "inference",
         *AUTOMATIC_METADATA_FIELDS,
+        *execution_columns(contexts),
+        *([] if not any(context.statistics for context in contexts) else STATISTICS_COLUMNS),
     ]
     rows = [
         {
@@ -769,11 +721,36 @@ def _summary_frame(contexts: tuple[DatasetExportData, ...]) -> pd.DataFrame:
             "warnings": json_text(context.result.warnings),
             **residual_metadata(context.selected),
             "inference": json_text(inference_metadata(context.selected_uncertainty, context.uncertainty_absent_reason)),
-            **automatic_metadata(context),
+            **publication_fields(context),
+            **execution_cells(context, json_text),
+            **_statistics_cells(context),
         }
         for context in contexts
     ]
     return pd.DataFrame(rows, columns=columns)
+
+
+STATISTICS_COLUMNS = (
+    "import_batch_id",
+    "fit_group_id",
+    "role",
+    "statistics_member",
+    "joint_member",
+    "selected_count",
+    "actual_joint_count",
+    "isolated_retry_count",
+    "passed_count",
+    "layer_statistics_counts",
+    "independent_thickness_count",
+)
+
+
+def _statistics_cells(context: DatasetExportData) -> dict[str, object]:
+    if context.statistics is None:
+        return {}
+    fields = publication_evidence(context)
+    fields["layer_statistics_counts"] = json_text(fields["layer_statistics_counts"])
+    return {name: fields[name] for name in STATISTICS_COLUMNS}
 
 
 def _parameters_nm_frame(contexts: tuple[DatasetExportData, ...]) -> pd.DataFrame:
@@ -807,6 +784,7 @@ def _curves_frame(contexts: tuple[DatasetExportData, ...]) -> pd.DataFrame:
                 "intensity_normalized": context.data.intensity_normalized,
                 "model_normalized": context.selected.model_normalized,
                 "fit_included": context.dataset.fit_mask,
+                **_curve_fields(context),
             }
         )
         for context in contexts
@@ -852,6 +830,7 @@ def _batch_parameter_row(
     parameter: ParameterValue,
 ) -> dict[str, object]:
     definition = context.parameter_definition(parameter.name)
+    shared = {} if context.statistics is None else dict(context.statistics.shared_thickness)
     return {
         "dataset_id": context.dataset.dataset_id,
         "parameter_name": parameter.name,
@@ -861,6 +840,7 @@ def _batch_parameter_row(
         "lower": parameter.lower,
         "upper": parameter.upper,
         "unit": definition.unit,
+        "shared_thickness_axis": shared.get(parameter.name),
         **parameter_uncertainty(
             context.selected_uncertainty,
             parameter.name,
@@ -883,6 +863,7 @@ def batch_workbook_bytes(contexts: object) -> bytes:
         "upper",
         "unit",
         *PARAMETER_UNCERTAINTY_FIELDS,
+        *(["shared_thickness_axis"] if any(context.statistics for context in values) else []),
     ]
     rows = [_batch_parameter_row(context, parameter) for context in values for parameter in context.selected.parameters]
     parameters = pd.DataFrame(rows, columns=columns)

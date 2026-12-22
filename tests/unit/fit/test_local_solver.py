@@ -20,6 +20,78 @@ def _api():
     return import_module("xrr_fitter.fit.local_search")
 
 
+def test_declared_start_uses_compiled_values():
+    from xrr_fitter.evaluation import encode_physical_vector
+    from xrr_fitter.fit.direct_refinement import declared_start
+
+    problem = _problem()
+    np.testing.assert_array_equal(declared_start(problem), encode_physical_vector(problem, {}))
+
+
+@pytest.mark.parametrize("different", ["budget", "final_seed_count"])
+def test_joint_requires_a_common_solve_budget_not_a_common_master_seed(different):
+    left, right = _problem(seed=701), _problem(seed=702)
+    keys = ("left", "right")
+    compile_joint_problem(keys, (left, right), ())
+    values = {"budget": replace(right.config.budget, local_min_nfev=80), "final_seed_count": 1}
+    config = replace(right.config, **{different: values[different]})
+    with pytest.raises(ValueError, match="joint.*budget"):
+        compile_joint_problem(keys, (left, replace(right, config=config)), ())
+
+
+def test_strategy_preserves_legacy_identity_but_binds_explicit_intent():
+    from xrr_fitter.fit.checkpoint import checkpoint_identity
+    from xrr_fitter.model.provenance import _identity_sha256
+
+    original = _problem()
+    # Recorded from 1948d8d with this fixture, before strategy fields existed.
+    expected = "b08ee3a91a1a102dae75537ff83ef436df3d651bdaf81fbbf128cde9a11b887f"
+    assert checkpoint_identity(original).config_fingerprint == expected
+    assert _identity_sha256(original.config) == "c511f6ff52bd76e240f74137206fa55e973721dc5d98de162fa6bb84240f39b1"
+    local = replace(original, config=replace(original.config, manual_strategy="local"))
+    assert checkpoint_identity(local).config_fingerprint != expected
+    assert _identity_sha256(local.config) != _identity_sha256(original.config)
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_local_search_publishes_one_real_candidate_without_global_or_checkpoint(monkeypatch, locked):
+    from xrr_fitter.fit import pipeline
+
+    problem = _fixed_problem() if locked else _problem()
+    monkeypatch.setattr(pipeline, "_advance_stage_a", lambda *a, **kw: pytest.fail("unexpected stage A"))
+    progress = []
+    result = pipeline.run_fit_search(
+        pipeline.FitSearchRequest("sample", problem, strategy="local"),
+        progress=progress.append,
+        checkpoint=lambda _: pytest.fail("unexpected global checkpoint"),
+    )
+    assert tuple(summary.stage for summary in result.stage_summaries) == ("local",)
+    assert result.skipped_stages == () and not result.terminated_early
+    assert len(result.candidates) == 1
+    winner = result.best_candidate
+    assert winner.candidate_id == "local-0"
+    assert winner.search_evidence[0].optimizer_nfev == winner.nfev
+    assert progress[-1].preview_model_normalized is not None
+
+
+def test_locked_direct_refinement_is_one_evaluation():
+    from xrr_fitter.fit import pipeline
+
+    request = pipeline.FitSearchRequest("fixed", _fixed_problem(), strategy="local")
+    winner = pipeline.run_fit_search(request).best_candidate
+    assert winner.nfev == 1
+    assert winner.stop_reason == "no_free_parameters"
+
+
+def test_local_search_honors_cancellation_before_solving():
+    from xrr_fitter.fit import pipeline
+
+    with pytest.raises(_api().SearchCancelled):
+        pipeline.run_fit_search(
+            pipeline.FitSearchRequest("sample", _problem(), strategy="local"), cancelled=lambda: True
+        )
+
+
 def _problem(*, seed: int = 701, scale_prior: bool = False):
     config = replace(
         FitConfig.fast(seed),

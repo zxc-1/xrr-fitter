@@ -1114,6 +1114,12 @@ coherence. A mismatch preserves the previous valid result/checkpoint and
 returns an untrusted failure. It never silently drops evidence and starts a
 fresh fit; joint failure never falls back to independent fitting.
 
+An execution snapshot binds the entry point, search strategy, actual stages,
+declared sources and adopted history values to the ordered candidates, seed,
+member roles and sharing layout. Resume validates that binding without querying
+the current history directory. Old records without replay data are not given
+invented identities. A local or multistart solve is not an A-E prefix.
+
 ## Export Publication Model
 
 Export preflight validates the persisted project graph, selected candidates,
@@ -1124,6 +1130,12 @@ allocating a run. Export schema version 2 writes one shared
 SHA-256 instead of embedding the complete project. Relative source paths in the
 snapshot are resolved to absolute paths, so the snapshot can be loaded directly
 with its fit results and selected candidates intact.
+
+`run_info.fit_execution` distinguishes stages actually executed from those
+supporting the retained winner. Execution provenance uses anonymous history
+identifiers, not paths into the recipe store. Mask digests cover Boolean bytes;
+weight digests cover little-endian float64 bytes. Membership in a joint solve,
+an isolated retry and eligibility for each layer statistic are separate facts.
 
 Candidate-owned evidence is exported only when its `candidate_id` matches the
 explicitly selected candidate. A mismatch omits MCMC seed/diagnostics,

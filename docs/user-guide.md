@@ -345,9 +345,16 @@ B/E 等 generation seeds 再由 `SeedSequence(runtime_master_seed).spawn(count)`
 
 ### 独立拟合
 
-`batch_mode="independent"` 是默认值。每个 dataset 独立编译参数、搜索、生成
+明确选择 `batch_fit_mode="independent"` 时，每个 dataset 独立编译参数、搜索、生成
 confidence/uncertainty；一个 dataset 的失败不会伪装成成功，也不会覆盖另一个
 dataset 的有效结果。
+
+手动入口的最小示例可以从一个约 `100 Å` 的膜厚初值开始。先在参数表把该层的
+`thickness_a` 设为 `100`，确认上下界和锁定状态，再运行 `strategy="local"` 的
+精修。局部精修从给定初值出发，在有效边界内可能走得很远，不会自行增加其他起点；需要全局搜索
+时必须明确选择 `smart` 或 `global`。结果只有在候选有限、物理约束通过、关键 profile
+闭合且没有系统性残差等降级证据时才标为 `可信`。预览曲线、局部中间候选和恢复中的
+候选都只能用于复核，不能当作最终发布证据。
 
 ### 联合拟合
 
@@ -372,6 +379,30 @@ compile。joint 不合法或 resume 失败时不得静默 fallback 到 independe
 SLD；吸收项仅在每个出现位置都有显式释放证据时归组。粗糙度按相同结构路径
 可选共享，thickness 与 instrument 参数不会自动共享。因此手动与自动结果或
 耗时不能直接当作相同共享约束下的比较。
+
+周期膜不靠文件名或单个频谱峰识别。导入曲线后可在一个测点建好周期模型，再用
+`project = api.bind_periodic_template(project, dataset_ids, template)` 将它应用于选定测点。
+`template` 可以是已建的 `StructureSpec`，也可以是来源测点 ID。应先核对成员和层序；
+绑定会逐点校验，遇到不兼容项则整批拒绝。选择「自动联合」时，20 次重复的 Mo/Si
+按一个周期块的两个子层处理，不会产生 40 个独立厚度样本。重复次数、层序或测量条件
+不兼容的测点不会强行并入原组。预拟合异常的测点可被隔离，其结果单独判定。
+
+批量模式有三种：
+
+- `independent`：每个 dataset 单独拟合和判定。适合不希望跨曲线共享参数的批次。
+- `auto-joint`：只在同一个 `import_batch_id` 内按物理签名分组。签名包含有序膜层、
+  已确认基底、测量预设和影响物理模型的结构状态；文件路径、dataset ID、显示名、导入
+  顺序和旧结果不会改变分组。单成员组走自动单点，多成员同签名组先做逐点预拟合，再
+  进行联合精修。
+- `custom-joint`：按显式 `SharingRule` 联合，至少需要两个 dataset 和一组可编译的
+  共享规则。规则必须通过 joint compile；缺少成员、锁定参数、参数不兼容或只提供一条
+  曲线时，前置检查拒绝启动。
+
+自动联合的统计只包括同一 `fit_group_id` 中状态为 `PASSED` 且
+`statistics_member=true` 的结果，并按相同 layer index/material 分开统计。报告显示
+每组逐点结果、厚度均值、总体标准差、CV 和相对极差；`REVIEW`、`FAILED`、预拟合中和
+被排除的点不进入统计。周期结构额外显示周期块的重复次数和适用的漂移结果；统计仍按
+同一组、同一基础层路径计数，不把周期重复次数误当作独立 dataset 数量。
 
 ### 单 dataset 与 joint objective
 
@@ -556,6 +587,21 @@ print(manifest.run_directory)
 把四个 example 文件一起复制到另一目录后，JSON 无需编辑；`load_project()` 会把
 新目录设为 runtime `base_directory`，source status 仍应为 `ok`。
 
+### 12 文件批量示例
+
+例如一次导入 `sample_01.xy` 到 `sample_12.xy` 共 12 个文件，并为它们保存同一
+`import_batch_id`。选择 `--batch-fit independent` 时会得到 12 条独立拟合记录，
+统计不跨文件共享。选择 `--batch-fit auto-joint` 时，程序先按物理签名拆成若干组：
+同签名且只有一个文件的组走自动单点，同签名有两个或更多文件的组先逐点预拟合，再做
+联合精修；不同膜层、基底或测量预设的文件不会因为同批导入而被合并。选择
+`--batch-fit custom-joint` 时，必须明确列出至少两个文件对应的共享参数规则，不能
+用“12 个文件”本身代替共享声明。
+
+每个文件仍有自己的候选、置信度和状态。只有 `PASSED` 且标为统计成员的同组结果参与
+均值、总体标准差、CV 和相对极差；预拟合、`REVIEW`、`FAILED` 和未纳入统计的文件会
+显示在结果中，但不会进入总体统计。周期膜会在结果中报告周期块、重复次数和周期漂移
+参数，周期重复次数不会被计作额外文件。
+
 ## 11. 导出文件和语义
 
 `api.export_result(result, output_dir, *, formats=api.DEFAULT_FORMATS)` 接受 fitted `XrrProject` 或
@@ -660,15 +706,57 @@ record_oxide_decision(project, dataset_id, decision)
 
 preflight_fit(project)
 preflight_automatic_fit(project, import_batch_id)
-fit_project(project, progress_callback, checkpoint_callback)
-fit_automatically(project, import_batch_id, progress_callback, checkpoint_callback)
+fit_project(project, progress_callback, checkpoint_callback, *, strategy=None,
+            batch_fit_mode=None, history_read=True, history_write=True)
+fit_automatically(project, import_batch_id, progress_callback, checkpoint_callback,
+                  *, strategy=None, batch_fit_mode=None,
+                  history_read=True, history_write=True)
 run_mcmc(project, dataset_id, candidate_id, config, progress_callback)
-start_fit_job(project, checkpoint_path)
-start_automatic_fit_job(project, import_batch_id, checkpoint_path)
+start_fit_job(project, checkpoint_path, *, strategy=None, batch_fit_mode=None,
+              history_read=True, history_write=True)
+start_automatic_fit_job(project, import_batch_id, checkpoint_path, *, strategy=None,
+                        batch_fit_mode=None, history_read=True, history_write=True)
 start_mcmc_job(project, dataset_id, candidate_id, config)
 summarize_automatic_results(project, import_batch_id)
 export_result(result, output_dir, *, formats=DEFAULT_FORMATS)
 ```
+
+`strategy` 可选 `local`、`smart`、`global`；`batch_fit_mode` 可选
+`independent`、`auto-joint`、`custom-joint`。新 GUI 工程保存
+`strategy_defaults="v1"`，手动默认 `local`、自动默认 `smart`，并默认
+`batch_fit_mode="independent"`。旧工程的 `None` 配置保持原有全局策略和启动路由，
+不会因为打开新版 GUI 而改写成新选择。预检和后台入口只有在调用方真正给出选择时才接收
+对应参数。
+
+历史初值只在调用方显式提供 `XRR_HISTORY_DIR` 时读写。应把它指向一次性临时目录，
+例如 `XRR_HISTORY_DIR="$(mktemp -d)"`；软件不会启用或创建任何本机默认历史目录。
+同步 `fit_project()` 和 `fit_automatically()` 均支持 `history_read` 与
+`history_write`，可以分别关闭读取或写入。历史只补允许优化且来源为默认值的结构参数，
+不会覆盖手填值、固定项、表达式或来源不明的旧初值。先在本次数据、掩码和权重下比较
+补值与原声明，平分保留声明。显式 `global` 保留原全局搜索。独立批次可使用同结构的
+合格首片；联合记录按组校验并重新评分，不能把未通过的联合成员拆成合格单片。
+后台作业也接受这两个开关。调用方接收最终结果后、关闭作业前调用
+`result = job.accept_fit_result(event.fit_result)` 确认留档，可从 `result.warnings`
+查看写入错误。直接关闭、取消或异常退出均不会发布。GUI 在工程接纳最终结果后自动确认。
+拟合卡中「自动查找」和「自动留档」只控制本次打开的项目。可从「历史」查看、排除或
+确认删除记录。两项都关闭即可让本次拟合不读写历史。合格联合记录可跨批参考，但自动
+组队只使用本次范围内同一导入批次的兼容测点。恢复检查点时用冻结的起点、分组及种子，
+不因历史记录新增或删除而重新选值。
+
+使用新策略或批量方式的结果可在工程的 `FitResult.execution`、JSON 的
+`run_info.fit_execution`、CSV、ORT、工作簿、运行清单和日志中核对。实际执行阶段按进度记录，
+与最终候选保留的阶段摘要分开；未执行的跳过阶段不计入。采用历史补值时只记录匿名
+来源 ID 和本次采用的初值，不导出历史库目录。旧工程没有执行记录时不会补造。
+
+### 回到原搜索路径
+
+升级前先另存工程，保留一份未经新版保存的原件。用副本核对文件范围、批量方式、共享
+约束、种子和边界，撤销不需要的临时窄窗；选择「深度全局」，关闭「自动查找」和
+「自动留档」。命令行为 `xrr-fitter-cli fit <副本> --strategy global --no-history-read --no-history-write`。
+要回到串行求解，把副本的 `fit_config.local_workers` 设为 `1`。不要继续不同设置下的
+检查点；选择重新开始，并在结果中核对实际阶段。快速卷积仅用于离线实验，生产路径仍用
+精确积分。以上设置不会删除历史。要恢复旧版实现，请用已验证的旧版构建打开升级前的
+原件，另存结果；不要让旧版覆盖新版工程，也不要假定它能读取新增字段。
 
 `OperationJob` 提供只读 `pid`/`is_running` 以及 `poll()`、`cancel()`、
 `force_stop()`、`close()`。调用者应显式处理异常、`ProjectValidation`、`FitReadiness`、
@@ -713,8 +801,8 @@ Tab 聚焦）后才响应滚轮；未聚焦时滚轮滚动外层面板，不会�
    预填猜测值。
 4. 有效 dataset 导入后保持 `PENDING`，工作台不会自动启动拟合。先检查或修改膜层、
    基底、自动 SiO2 和参数；在默认的「独立」批量模式且未开启高级选项时，点击顶栏
-   “一键拟合”或控制区“自动拟合”，运行项目中全部可运行的自动数据集。自动路由仍以
-   各自 `import_batch_id` 为边界：单条物理签名走单样品路径，
+   “一键拟合”或控制区“自动拟合”，逐条独立拟合项目中可运行的自动数据集。选择
+   「自动联合」时，以 `import_batch_id` 为边界：单成员组走单样品路径，
    同批同签名多点先并行预拟合，再联合精修。预拟合只有未通过阻断判定时才隔离重拟合，
    只有提示项的点照常进入联合精修和统计；不同曲线的目标值不互相比较。
 5. 进度显示 dataset、stage、完成数和 best objective。worker 的部分快照会立即更新
@@ -809,12 +897,22 @@ Tab 聚焦）后才响应滚轮；未聚焦时滚轮滚动外层面板，不会�
 在右侧参数区勾选“显示高级选项”，或使用「视图 ▸ 显示高级选项」。这个项目级
 `expert_mode` 与顶栏「引导 / 专家」界面切换彼此独立。开启后显示完整
 bounds/lock/sharing、背景模型 `constant|linear|powerlaw`、分辨率域 `q|theta`、
-scale weak prior 和控制区手动“开始拟合”按钮。顶栏的「批量 独立 / 联合」选择器
-在反射率视图中可见，不由这个高级开关控制。顶栏“一键拟合”仅在「独立」、未开启
-高级选项且所有数据集都属于自动导入角色时使用自动路由；其余情况走项目级手动
-`preflight_fit()` / `start_fit_job()`，不会改写自动路由规则。联合模式要求显式且可
-编译的 `SharingRule`。若要按导入批次自动路由，应保持「独立」；此时可关闭高级选项
-使用顶栏“一键拟合”，或直接使用控制区“自动拟合”。
+scale weak prior。顶栏和拟合控制区的批量方式与搜索策略分别保存：
+
+- 「独立」逐条拟合。所有数据集都属于自动导入角色且未开启高级选项时，“一键拟合”
+  使用自动入口；开启高级选项后可按参数表手动启动，也可单独选择自动入口。
+- 「自动联合」始终使用自动入口。无可用自动成员时由预检说明原因，不改走手动路线。
+- 「自定义联合」使用参数表和共享编辑区，要求至少两个数据集，并在运行前声明能通过
+  编译的跨数据集 `SharingRule`。切换方式及由此产生的布局变化可以一起撤销。
+
+旧工程未指定批量方式时沿用原路由：原「独立」布局下的自动入口仍按批次和物理签名
+分组，原「联合」保留已有共享规则。要让同批曲线各自独立求解，请明确选择「独立」。
+
+点「预检」可查看本次范围、可运行和排除的文件、预计分组、共享与独立参数、声明起点和
+求值预算，预检本身不查库。参数表中的「临时窄窗」先显示与现有边界的交集，确认后才
+应用。它改变确定性求解范围，和 MCMC 先验是两件事。手动精修需要复核时，可以「调整参数」、
+「尝试多个初值」或「扩大搜索」。多初值只复核一次，不会自行进入全局；扩大搜索时可选择
+还原临时窄窗或保留现有边界。已有检查点时可按原设置继续、按新设置重跑或取消切换。
 
 profile likelihood 证据位于结果不确定度区；开启高级选项还会显示中央下方的
 SLD 深度剖面窗格（与反射率图上下并置，可用分隔条调整高度）。选择具有当前
@@ -948,7 +1046,9 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src \
 
 ```text
 xrr-fitter-cli validate <project>
-xrr-fitter-cli fit <project> [--auto] [--output PATH] [--json-progress]
+xrr-fitter-cli fit <project> [--auto] [--output PATH] [--json-progress] \
+    [--strategy local|smart|global] [--batch-fit independent|auto-joint|custom-joint] \
+    [--no-history-read] [--no-history-write] [--skip-profiles]
 xrr-fitter-cli mcmc <project> --dataset ID --candidate ID \
     --walkers N --burn-in N --steps N [--output PATH] [--json-progress]
 xrr-fitter-cli export <project> <output_dir> [--ort]
@@ -960,6 +1060,8 @@ xrr-fitter-cli export <project> <output_dir> [--ort]
   各层厚度（Å）；警告在 stderr 使用与 GUI 相同的中文解释，并保留原始警告码。
   `--json-progress` 把进度写成 stdout 的 JSON Lines，并在最后追加 `type="fit_summary"`
   的摘要记录；否则进度写成 stderr 的文本行。原进度记录字段保持不变。
+  `--strategy` 控制搜索深度，`--batch-fit` 控制分组；`--no-history-read` 和
+  `--no-history-write` 分别禁用查找与留档。`--skip-profiles` 是预览，不是正式通过。
 - `mcmc` 对选定候选运行采样并持久化增广后的工程。
 - `export` 原子发布已有结果，并在 stdout 打印运行目录；`--ort` 额外生成每个
   dataset 的 ORSO `fit_result.ort`。
@@ -968,14 +1070,16 @@ xrr-fitter-cli export <project> <output_dir> [--ort]
 
 | 退出码 | 名称 | 含义 |
 | --- | --- | --- |
-| 0 | SUCCESS | 拟合有发布结果且工程内所有自动数据集均为 PASSED（自动模式），或所有手动结果均为 trusted/correlated 且残差诊断正常（手动模式）。其他命令成功也返回 0 |
+| 0 | SUCCESS | 拟合有发布结果且本次范围内所有自动数据集均为 PASSED（自动模式），或所有手动结果均为 trusted/correlated 且残差诊断正常（手动模式）。其他命令成功也返回 0 |
 | 1 | NOT_CONVERGED | 拟合取消、无发布结果、自动拟合有未通过项，或手动拟合存在 multiple/untrusted、残差异常或诊断不完整 |
 | 2 | INVALID_INPUT | 工程文件缺失、不合法，或拟合前置检查未就绪 |
 | 3 | STALE_SOURCE | 源文件相对工程记录已变化，拒绝在陈旧数据上拟合 |
 
-自动拟合的退出码以工程内所有自动数据集的质量状态为准。即使置信度显示“可用但相关”，
-REVIEW 仍返回 1。重试时，先前 FAILED 的曲线不会自动重跑。即使本次重试的曲线全部
-通过，工程内仍有 FAILED 时也返回 1，stderr 列出未重跑的失败项及原因。
+自动拟合默认检查工程内所有自动数据集。重开限定导入批次的冻结任务时，只检查原批次，
+其他批次不参与本次拟合和退出码判定。已有全局检查点的测点从检查点继续，尚未完成的
+局部精修从冻结起点重算，不恢复局部迭代，也不重新查库。
+即使置信度显示“可用但相关”，REVIEW 仍返回 1。先前 FAILED 的曲线不会自动重跑。
+即使重试的曲线全部通过，本次范围内仍有 FAILED 时也返回 1，stderr 列出未重跑的失败项及原因。
 stdout 摘要只包含本次发布的曲线。没有可运行的自动数据集时，拟合前置检查返回 2。
 手动拟合（含联合拟合）中，任一数据集检出系统性残差、残差自相关或缺少任一诊断时，
 即使置信度为“可用但相关”，也会返回 1 并在 stderr 列出数据集和原因。

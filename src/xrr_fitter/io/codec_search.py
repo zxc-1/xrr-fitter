@@ -8,6 +8,8 @@ from math import isfinite
 from xrr_fitter.io.codec_common import ProjectSchemaError, _finite_number, _mapping, _sequence
 from xrr_fitter.model.fitting import GridReview, SearchAllocation, SearchEvidence
 
+REUSE_FIELDS = {"full_reuses", "reuse_reason"}
+
 
 def search_evidence_to_list(values: tuple[SearchEvidence, ...]) -> list[dict[str, object]]:
     return [_evidence_to_dict(value) for value in values]
@@ -21,6 +23,9 @@ def _evidence_to_dict(value: SearchEvidence) -> dict[str, object]:
 
 
 def _review_to_dict(review: dict[str, object]) -> dict[str, object]:
+    if review["reuse_reason"] is None:
+        for name in REUSE_FIELDS:
+            del review[name]
     for name in ("candidate_ids", "grid_points"):
         review[name] = list(review[name])
     for name in ("coarse_objectives", "full_objectives"):
@@ -38,8 +43,11 @@ def _review_costs(values: object) -> tuple[float, ...]:
 
 
 def _review_from_dict(value: object) -> GridReview:
-    """Require the current GridReview fields, including grid_evaluations."""
-    payload = dict(_mapping(value, {item.name for item in fields(GridReview)}, "grid review"))
+    """Accept pre-reuse reviews unchanged; new counts and reasons travel together."""
+    required = {item.name for item in fields(GridReview)} - REUSE_FIELDS
+    payload = dict(_mapping(value, required, "grid review", optional=REUSE_FIELDS))
+    if REUSE_FIELDS.intersection(payload) and ("full_reuses" not in payload or payload.get("reuse_reason") is None):
+        raise ProjectSchemaError("grid review requires both full_reuses and reuse_reason")
     for name in ("candidate_ids", "grid_points"):
         payload[name] = tuple(_sequence(payload[name], name))
     for name in ("coarse_objectives", "full_objectives"):

@@ -13,7 +13,9 @@ from xrr_fitter.analysis.boundaries import derived_joint_boundary_hits, joint_bo
 from xrr_fitter.analysis.classification import (
     classify_candidate_evidence_with_reasons,
     converged_numerical_witness,
+    insufficient_fringe_sampling,
     profile_closure_flags,
+    sampling_confidence,
 )
 from xrr_fitter.analysis.covariance import covariance_method, covariance_summary, joint_covariance
 from xrr_fitter.analysis.diagnostics import aggregate_residual_flag, build_residual_evidence
@@ -52,6 +54,7 @@ class JointPointEvidence:
     covariance: CovarianceEvidence
     residuals: tuple[ResidualEvidence, ...]
     boundary_hits: tuple[str, ...]
+    insufficient_sampling: bool = False
 
 
 def _matrix(rows: object, count: int, width: int, field: str) -> np.ndarray:
@@ -163,7 +166,7 @@ def _uncertainty_report(
     ensemble: _JointEnsemble,
     thresholds: ConfidenceThresholds,
     point_evidence: Callable[[np.ndarray], JointPointEvidence] | None,
-) -> UncertaintyReport:
+) -> tuple[UncertaintyReport, bool]:
     eligible = _eligible_indices(ensemble)
     values = ensemble.physical[np.asarray(eligible, dtype=int)] if eligible else ensemble.physical[:0]
     best_index = min(
@@ -176,7 +179,7 @@ def _uncertainty_report(
     point = _joint_calibration(ensemble.names, best_vector, thresholds.boundary_fraction, point_evidence)
     residuals = point.residuals
     correlation, sigma = covariance_summary(point.covariance)
-    return UncertaintyReport(
+    report = UncertaintyReport(
         correlation_names=ensemble.names,
         correlation_matrix=correlation,
         profiles=(),
@@ -199,6 +202,7 @@ def _uncertainty_report(
         member_residuals=residuals,
         search_parameter_spread=spread,
     )
+    return report, point.insufficient_sampling
 
 
 def _with_bootstrap(report, vectors, candidate_ids, bootstrap, bootstrap_owner):
@@ -258,7 +262,7 @@ def analyze_joint_ensemble(
         valid,
         diagnostics,
     )
-    report = _uncertainty_report(ensemble, thresholds, point_evidence)
+    report, insufficient = _uncertainty_report(ensemble, thresholds, point_evidence)
     stop_evidence = _optimizer_stop_evidence(ensemble, report.candidate_id, stop_reasons)
     if ensemble.count == 0:
         return report, ConfidenceClass.UNTRUSTED, ("no_active_candidates",)
@@ -287,6 +291,7 @@ def analyze_joint_ensemble(
     )
     if stop_evidence == ("optimizer_budget_exhausted",):
         return report, ConfidenceClass.UNTRUSTED, (*evidence, *stop_evidence)
+    confidence, evidence = sampling_confidence(confidence, evidence, insufficient)
     return report, confidence, (*evidence, *stop_evidence)
 
 
@@ -375,7 +380,8 @@ def analyze_joint_point(
     except (EvaluationConstraintError, FloatingPointError, np.linalg.LinAlgError) as error:
         method = covariance_method(tuple(problem.config.noise_model for problem in problems))
         covariance = CovarianceEvidence(names, None, method, 0, (), f"{type(error).__name__}:{error}")
-    return JointPointEvidence(covariance, evidence, hits)
+    insufficient = insufficient_fringe_sampling(problems, local_evaluations, scatter_maps)
+    return JointPointEvidence(covariance, evidence, hits, insufficient)
 
 
 __all__ = ["JointPointEvidence", "analyze_joint_ensemble", "analyze_joint_point"]

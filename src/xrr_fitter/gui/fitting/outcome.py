@@ -71,6 +71,18 @@ def _combined_feedback(members: tuple[FitFeedback, ...], warnings: tuple[str, ..
     return FitFeedback(_message(title, (*details, *warnings)), kind, failed == 0)
 
 
+def _preview_notice(feedback: FitFeedback, skip_profiles: bool) -> FitFeedback:
+    if feedback.completed and skip_profiles:
+        return FitFeedback(f"预览（已跳过似然剖面）：{feedback.text}", "warn", True)
+    return feedback
+
+
+def _was_preview(result: api.FitResult, configured: bool) -> bool:
+    if result.execution is not None and result.execution.preview is not None:
+        return result.execution.preview
+    return configured
+
+
 def fit_result_feedback(result: api.ProjectFitResult) -> FitFeedback:
     """Use only this operation's members, not unrelated historical failures."""
     datasets = {dataset.dataset_id: dataset for dataset in result.updated_project.datasets}
@@ -78,4 +90,6 @@ def fit_result_feedback(result: api.ProjectFitResult) -> FitFeedback:
         _member_feedback(row.dataset_id, row.fit_result, datasets.get(row.dataset_id), result.mode == "automatic")
         for row in result.datasets
     )
-    return _combined_feedback(members, result.warnings)
+    configured = result.updated_project.fit_config.skip_profiles
+    preview = any(_was_preview(row.fit_result, configured) for row in result.datasets)
+    return _preview_notice(_combined_feedback(members, result.warnings), preview)

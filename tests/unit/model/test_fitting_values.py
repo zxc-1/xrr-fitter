@@ -198,8 +198,10 @@ def test_result_type_names_preserve_public_final_result_schema() -> None:
         "uncertainty",
         "classification_evidence",
         "skipped_stages",
+        "execution",
     ]
-    assert fields(analysis.FitResult)[-1].default == ()
+    assert fields(analysis.FitResult)[-2].default == ()
+    assert fields(analysis.FitResult)[-1].default is None
 
 
 @pytest.mark.parametrize(

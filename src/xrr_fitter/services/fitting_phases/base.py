@@ -15,6 +15,7 @@ from xrr_fitter.model.fitting import (
 from xrr_fitter.model.parameters import _iter_references
 from xrr_fitter.model.project import ScalePriorState, XrrProject
 from xrr_fitter.services.datasets import _prepared_current
+from xrr_fitter.services.fit_strategy import effective_strategy
 from xrr_fitter.services.parallel import OrderedTaskRunner
 
 from .common import CancellationProbe, PreparedDatasetFit, ProgressCallback
@@ -223,11 +224,13 @@ def _search_with_profile_recovery(
     recover_profile_basin: Callable,
     continue_profile_basin: Callable,
 ):
+    strategy = effective_strategy(prepared.problem.config, False)
     search = run_fit_search(
         fit_search_request(
             prepared.dataset_id,
             prepared.problem,
             prepared.updated_dataset.checkpoint,
+            strategy=strategy,
         ),
         cancelled=cancelled,
         progress=progress,
@@ -236,6 +239,8 @@ def _search_with_profile_recovery(
     )
     candidate = search.best_candidate
     if candidate is None or search.terminated_early or prepared.problem.config.skip_profiles:
+        return search
+    if strategy != "global" and search.stage_summaries[-1].stage != "E":
         return search
     objective = candidate_selection_objective(candidate)
     if progress is not None:

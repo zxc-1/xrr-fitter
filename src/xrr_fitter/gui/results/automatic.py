@@ -12,6 +12,8 @@ STATUS_TEXT = {
     "pending": "待处理",
     "not_run": "未运行",
 }
+PERIODIC_HEADERS = ("层路径", "周期数", "数值基准")
+DRIFT_LABELS = {"thickness": "基准单元（厚度漂移）", "roughness": "基准单元（粗糙度漂移）"}
 
 
 def automatic_status_text(status: object) -> str:
@@ -26,6 +28,19 @@ def _number(value: float | None) -> str:
 def _set_row(table: QTableWidget, row: int, values: tuple[str, ...]) -> None:
     for column, value in enumerate(values):
         table.setItem(row, column, QTableWidgetItem(value))
+
+
+def _set_headers(table: QTableWidget, headers: tuple[str, ...]) -> None:
+    if table.columnCount() != len(headers):
+        table.setColumnCount(len(headers))
+        table.setHorizontalHeaderLabels(headers)
+
+
+def _periodic_columns(layer: object) -> tuple[str, ...]:
+    if layer.repeats is None:
+        return layer.layer_path, "", ""
+    basis = "重复单元" if layer.drift_target is None else DRIFT_LABELS[layer.drift_target]
+    return layer.layer_path, str(layer.repeats), basis
 
 
 class AutomaticPointLayerTable(QTableWidget):
@@ -54,9 +69,13 @@ class AutomaticPointLayerTable(QTableWidget):
 
     def project_summary(self, summary: object) -> None:
         rows = tuple((dataset, layer) for dataset in summary.datasets for layer in dataset.layers)
+        periodic = any(layer.repeats is not None for _, layer in rows)
+        extra = ("顶界面粗糙度 (Å)", *PERIODIC_HEADERS) if periodic else ()
+        _set_headers(self, self.HEADERS + extra)
         self.setRowCount(len(rows))
         self.setVisible(bool(rows))
         for row, (dataset, layer) in enumerate(rows):
+            values = (_number(layer.top_roughness_a), *_periodic_columns(layer)) if periodic else ()
             _set_row(
                 self,
                 row,
@@ -72,6 +91,7 @@ class AutomaticPointLayerTable(QTableWidget):
                     _number(layer.electron_density_a3),
                     _number(layer.fitted_density_g_cm3),
                     layer.density_note or "",
+                    *values,
                 ),
             )
 
@@ -99,9 +119,12 @@ class AutomaticUniformityTable(QTableWidget):
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
 
     def project_summary(self, summary: object) -> None:
+        periodic = any(layer.repeats is not None for layer in summary.uniformity)
+        _set_headers(self, self.HEADERS + (PERIODIC_HEADERS if periodic else ()))
         self.setRowCount(len(summary.uniformity))
         self.setVisible(bool(summary.uniformity))
         for row, value in enumerate(summary.uniformity):
+            values = _periodic_columns(value) if periodic else ()
             _set_row(
                 self,
                 row,
@@ -115,5 +138,6 @@ class AutomaticUniformityTable(QTableWidget):
                     _number(value.population_std_a),
                     _number(value.cv_percent),
                     _number(value.relative_range_percent),
+                    *values,
                 ),
             )

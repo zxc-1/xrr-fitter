@@ -57,6 +57,7 @@ CLASSIFICATION_LABELS = {
     "distinct_equivalent_clusters": "存在相互分离的近等价候选簇",
     "gauss_hermite_unconverged": "Gauss-Hermite 积分未收敛",
     "insufficient_cluster_support": "最佳聚类支持不足",
+    "insufficient_fringe_sampling": "条纹采样不足，厚度需复核",
     "invalid_candidate_evidence": "候选证据无效",
     "missing_candidate_clusters": "缺少候选聚类证据",
     "nevot_croce_applicability_exceeded": "Nevot-Croce 适用范围超限",
@@ -79,6 +80,7 @@ INCOMPLETE_SEARCH_PREFIX = "incomplete search: skipped stages "
 PHYSICAL_DIAGNOSTIC_PREFIX = "physical_diagnostic:"
 
 DIAGNOSTIC_LABELS = {
+    "gaussian_residual_excess": "标准化残差整体超出高斯测量误差范围",
     "gauss_hermite_unconverged": "Gauss-Hermite 积分未收敛",
     "ideal_reflectivity_above_one": "理想反射率超过 1",
     "nevot_croce_applicability_exceeded": "Nevot-Croce 适用范围超限",

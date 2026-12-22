@@ -37,6 +37,7 @@ from xrr_fitter.io.codec_declarations import (
     _structure_from_dict,
     _structure_to_dict,
 )
+from xrr_fitter.io.codec_restart import restart_from_dict, restart_to_dict
 from xrr_fitter.io.codec_results import (
     _checkpoint_from_dict,
     _checkpoint_to_dict,
@@ -140,7 +141,7 @@ def _oxide_from_dict(value: object) -> OxideDecision:
 
 
 SETTING_REQUIRED_FIELDS = frozenset({"name", "initial", "lower", "upper"})
-SETTING_OPTIONAL_FIELDS = frozenset({"freedom"})
+SETTING_OPTIONAL_FIELDS = frozenset({"freedom", "initial_source"})
 
 
 def _setting_to_dict(value: ParameterSetting) -> dict[str, object]:
@@ -152,6 +153,8 @@ def _setting_to_dict(value: ParameterSetting) -> dict[str, object]:
     }
     if value.freedom is not ParameterFreedom.FREE:
         payload["freedom"] = value.freedom.value
+    if value.initial_source is not None:
+        payload["initial_source"] = value.initial_source
     return payload
 
 
@@ -172,12 +175,15 @@ def _setting_from_dict(value: object) -> ParameterSetting:
         "parameter setting",
         optional=set(SETTING_OPTIONAL_FIELDS),
     )
+    if "initial_source" in payload and payload["initial_source"] is None:
+        raise ProjectSchemaError("initial_source cannot be null")
     return ParameterSetting(
         name=payload["name"],
         initial=payload["initial"],
         lower=payload["lower"],
         upper=payload["upper"],
         freedom=_setting_freedom(payload),
+        initial_source=payload.get("initial_source"),
     )
 
 
@@ -523,6 +529,8 @@ def project_to_dict(project: XrrProject) -> dict[str, object]:
     # before expression constraints existed keep a byte-identical encoding.
     if project.constraint_rules:
         document["constraint_rules"] = [_constraint_rule_to_dict(item) for item in project.constraint_rules]
+    if project.refinement_restart is not None:
+        document["refinement_restart"] = restart_to_dict(project.refinement_restart)
     return _native_json_document(document)
 
 
@@ -585,7 +593,7 @@ def _validated_document(value: object) -> dict[str, Any]:
     # constraint_rules rides an optional channel: the curated _project_fields()
     # set stays unchanged (修正 5) and the key is accepted only as an extra so a
     # document that never carried it still passes the exact field-set check.
-    payload = _mapping(value, _project_fields(), "project", {"constraint_rules"})
+    payload = _mapping(value, _project_fields(), "project", {"constraint_rules", "refinement_restart"})
     _validate_nulls(payload)
     _validate_version(payload["schema_version"])
     datasets = _sequence(payload["datasets"], "datasets")
@@ -622,6 +630,7 @@ def project_from_dict(value: object) -> XrrProject:
             ),
             ui_state=_ui_from_dict(payload["ui_state"]),
             measurement_preset=_measurement_preset_from_dict(payload["measurement_preset"]),
+            refinement_restart=restart_from_dict(payload.get("refinement_restart")),
         )
     except ProjectSchemaError:
         raise
